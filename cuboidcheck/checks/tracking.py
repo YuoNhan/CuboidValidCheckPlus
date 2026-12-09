@@ -12,6 +12,7 @@ from .ratio import normalize_sub_class
 from .roi import (
     ROI_DEFAULT_EDGE_MARGIN_M,
     ROI_DIAG_HINT_MARGIN_M,
+    ROI_STRADDLE_TOL_M,
     _cuboid_roi_metrics,
     _project_step_clearance,
 )

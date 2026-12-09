@@ -1,0 +1,453 @@
+"""Full-stack static + end-to-end verifier for `cuboid-valid-check-plus`.
+
+Run anytime after edits:
+    python -m cuboidcheck.self_check
+"""
+
+import ast
+import builtins
+import importlib
+import json
+import math
+import py_compile
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parent.parent
+PKG_DIR = ROOT / "cuboidcheck"
+EXT_DIR = ROOT / "extension"
+WEB_DIR = ROOT / "web"
+
+BUILTIN_NAMES = set(dir(builtins)) | {
+    "__name__",
+    "__file__",
+    "__doc__",
+    "__package__",
+    "__all__",
+}
+
+
+def check_py_compile():
+    py_files = sorted(
+        p for p in PKG_DIR.rglob("*.py")
+        if "__pycache__" not in p.parts
+    )
+    for p in py_files:
+        py_compile.compile(str(p), doraise=True)
+    return len(py_files)
+
+
+def _audit_ast_file(path: Path):
+    src = path.read_text(encoding="utf-8")
+    tree = ast.parse(src, filename=str(path))
+    errors = []
+
+    def check_block(stmts, parent_scopes, scope_label):
+        local_defs = set()
+
+        def scan_binds(node):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                local_defs.add(node.name)
+                return
+            if isinstance(node, ast.ClassDef):
+                local_defs.add(node.name)
+                return
+            if isinstance(node, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+                return
+            if isinstance(node, ast.Import):
+                for a in node.names:
+                    local_defs.add(a.asname or a.name.split(".")[0])
+                return
+            if isinstance(node, ast.ImportFrom):
+                for a in node.names:
+                    if a.name != "*":
+                        local_defs.add(a.asname or a.name)
+                return
+            if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+                local_defs.add(node.id)
+            if isinstance(node, ast.ExceptHandler) and node.name:
+                local_defs.add(node.name)
+            if isinstance(node, (ast.Global, ast.Nonlocal)):
+                local_defs.update(node.names)
+            for child in ast.iter_child_nodes(node):
+                scan_binds(child)
+
+        for st in stmts:
+            scan_binds(st)
+
+        all_visible = [local_defs] + parent_scopes
+
+        def is_defined(name):
+            return name in BUILTIN_NAMES or any(name in sc for sc in all_visible)
+
+        def visit_expr(node, extra_scopes=()):
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                if not any(node.id in sc for sc in extra_scopes) and not is_defined(node.id):
+                    errors.append(f"{path.relative_to(ROOT)}:{node.lineno} ({scope_label}): undefined name '{node.id}'")
+                return
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for d in node.decorator_list:
+                    visit_expr(d, extra_scopes)
+                for d in node.args.defaults + [x for x in node.args.kw_defaults if x is not None]:
+                    visit_expr(d, extra_scopes)
+                arg_names = {a.arg for a in node.args.posonlyargs + node.args.args + node.args.kwonlyargs}
+                if node.args.vararg:
+                    arg_names.add(node.args.vararg.arg)
+                if node.args.kwarg:
+                    arg_names.add(node.args.kwarg.arg)
+                check_block(node.body, [arg_names] + list(extra_scopes) + all_visible, f"{scope_label}.{node.name}")
+                return
+            if isinstance(node, ast.ClassDef):
+                for d in node.decorator_list + node.bases:
+                    visit_expr(d, extra_scopes)
+                check_block(node.body, list(extra_scopes) + all_visible, f"{scope_label}.{node.name}")
+                return
+            if isinstance(node, ast.Lambda):
+                arg_names = {a.arg for a in node.args.posonlyargs + node.args.args + node.args.kwonlyargs}
+                if node.args.vararg:
+                    arg_names.add(node.args.vararg.arg)
+                if node.args.kwarg:
+                    arg_names.add(node.args.kwarg.arg)
+                visit_expr(node.body, (arg_names,) + tuple(extra_scopes))
+                return
+            if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+                comp_scopes = list(extra_scopes)
+                for gen in node.generators:
+                    visit_expr(gen.iter, comp_scopes)
+                    bound = {
+                        n.id for n in ast.walk(gen.target)
+                        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
+                    }
+                    comp_scopes = [bound] + comp_scopes
+                    for cond in gen.ifs:
+                        visit_expr(cond, comp_scopes)
+                if isinstance(node, ast.DictComp):
+                    visit_expr(node.key, comp_scopes)
+                    visit_expr(node.value, comp_scopes)
+                else:
+                    visit_expr(node.elt, comp_scopes)
+                return
+            if isinstance(node, ast.NamedExpr):
+                visit_expr(node.value, extra_scopes)
+                local_defs.add(node.target.id)
+                return
+            for child in ast.iter_child_nodes(node):
+                visit_expr(child, extra_scopes)
+
+        for st in stmts:
+            visit_expr(st)
+
+    check_block(tree.body, [], path.name)
+
+    # Check local module attribute accesses like `tracking_attr.check_outside_roi`
+    mod_aliases = {}
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and node.module is not None:
+            for a in node.names:
+                alias = a.asname or a.name
+                if node.level > 0:
+                    pkg_parts = list(path.relative_to(ROOT).with_suffix("").parts[:-node.level])
+                    if node.module:
+                        pkg_parts.extend(node.module.split("."))
+                    full_mod = ".".join(pkg_parts)
+                else:
+                    full_mod = node.module
+                if full_mod.startswith("cuboidcheck"):
+                    mod_aliases[alias] = (full_mod, a.name)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            if node.value.id in mod_aliases:
+                full_mod, orig_name = mod_aliases[node.value.id]
+                try:
+                    mod = importlib.import_module(f"{full_mod}.{orig_name}")
+                    if not hasattr(mod, node.attr):
+                        errors.append(
+                            f"{path.relative_to(ROOT)}:{node.lineno}: missing attribute {full_mod}.{orig_name}.{node.attr}"
+                        )
+                except ModuleNotFoundError:
+                    pass
+
+    return errors
+
+
+def check_python_ast_and_isolation():
+    py_files = sorted(p for p in PKG_DIR.rglob("*.py") if "__pycache__" not in p.parts)
+    all_errors = []
+    for p in py_files:
+        all_errors.extend(_audit_ast_file(p))
+        src = p.read_text(encoding="utf-8")
+        if "write_json" in src and p.name not in ("bridge.py", "autofix.py", "self_check.py"):
+            all_errors.append(f"Unauthorized write_json reference in {p.relative_to(ROOT)}")
+    if all_errors:
+        raise AssertionError("Python AST / isolation errors:\n  " + "\n  ".join(all_errors))
+
+
+def _make_mock_calib():
+    # Minimal valid camera calibration matching occlusion.cameras_from_calib & validation.build_calib
+    cams = []
+    for name in ("Camera1", "Camera2", "Camera3", "Camera4"):
+        cams.append({
+            "name": name,
+            "intrinsic": {"Mu": 800.0, "Mv": 800.0, "U0": 640.0, "V0": 360.0, "skew": 0.0, "distortion": {}},
+            "lidar_to_camera": {
+                "rotation": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                "translation": [0.0, 0.0, 0.0],
+            },
+            "src_size": [1280, 720],
+        })
+    return {"cameras": cams}
+
+
+def _make_obj(
+    tid,
+    category,
+    sub_class,
+    loc,
+    dims=(4.5, 1.85, 1.5),
+    yaw_rad=0.0,
+    occlusion=0,
+    truncation=0,
+    cams=("front",),
+):
+    L, W, H = dims
+    qz = math.sin(yaw_rad / 2.0)
+    qw = math.cos(yaw_rad / 2.0)
+    return {
+        "tracking_id": tid,
+        "category": category,
+        "sub_class": sub_class,
+        "length": L,
+        "width": W,
+        "height": H,
+        "pose_in_lidar": {
+            "location": list(loc),
+            "orientation": [0.0, 0.0, qz, qw],
+        },
+        "pose_in_vehicle": {
+            "location": list(loc),
+            "orientation": [0.0, 0.0, yaw_rad],
+            "order": "EXYZ",
+        },
+        "pose_in_lidar_target": {
+            "orientation": [0.0, 0.0, yaw_rad],
+            "order": "EXYZ",
+        },
+        "cameras": [
+            {
+                "name": cam,
+                "bbox": [100, 100, 220, 220],
+                "occlusion": occlusion,
+                "truncation": truncation,
+            }
+            for cam in cams
+        ],
+    }
+
+
+def check_e2e_pipeline():
+    from . import ado_rows, pipeline
+    from .checks import autofix
+
+    pkg_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    seq_id = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    seq_name = "20261209_000000_00"
+
+    frames_data = {
+        "calib": _make_mock_calib(),
+        # Frame 1: outside_roi (x=28), tc_null (truncation=None), class_change (sedan->suv),
+        # size_sync+ratio_class, heading_rule (stopper wrong L>W), id_missing starts
+        "ann_1": {
+            "object_list": [
+                _make_obj(1, "vehicle", "sedan", (10.0, 0.0, 0.0), dims=(6.2, 1.85, 1.5), truncation=None),
+                _make_obj(2, "vehicle", "sedan", (28.0, 0.0, 0.0), dims=(4.5, 1.85, 1.5)),
+                _make_obj(3, "parking_obstacle", "stopper", (8.0, 2.0, 0.0), dims=(1.2, 0.25, 0.15)),
+                _make_obj(4, "vehicle", "sedan", (12.0, -3.0, 0.0), dims=(4.5, 1.85, 1.5), yaw_rad=0.0),
+            ]
+        },
+        # Frame 2: ID 1 missing (triggers id_missing + ROI_STRADDLE_TOL_M path!), ID 4 yaw flip pi
+        "ann_2": {
+            "object_list": [
+                _make_obj(2, "vehicle", "sedan", (28.0, 0.0, 0.0), dims=(4.5, 1.85, 1.5)),
+                _make_obj(4, "vehicle", "sedan", (12.0, -3.0, 0.0), dims=(4.5, 1.85, 1.5), yaw_rad=math.pi),
+            ]
+        },
+        # Frame 3: ID 1 back as suv & changed dims (triggers class_change + ratio_class+size_sync!), ID 4 yaw back to 0
+        "ann_3": {
+            "object_list": [
+                _make_obj(1, "vehicle", "suv", (10.0, 0.0, 0.0), dims=(4.5, 1.85, 1.5)),
+                _make_obj(2, "vehicle", "sedan", (28.0, 0.0, 0.0), dims=(4.5, 1.85, 1.5)),
+                _make_obj(4, "vehicle", "sedan", (12.0, -3.0, 0.0), dims=(4.5, 1.85, 1.5), yaw_rad=0.0),
+            ]
+        },
+    }
+
+    class MockBridge:
+        def get_package(self, pid):
+            return {"packageId": pid, "packageName": "Cuboid_SelfCheck"}
+
+        def list_sequences(self, pid):
+            return [{"sequenceId": seq_id, "sequenceName": seq_name}]
+
+        def list_files(self, sid):
+            return {
+                "CALIBRATION": [{"fileId": "calib", "fileName": "calib.json"}],
+                "ANNOTATION": [
+                    {"fileId": "ann_1", "fileName": "0000_ann.json"},
+                    {"fileId": "ann_2", "fileName": "0001_ann.json"},
+                    {"fileId": "ann_3", "fileName": "0002_ann.json"},
+                ],
+                "PCD": [
+                    {"fileId": "p1", "fileName": "0000_pcd.pcd"},
+                    {"fileId": "p2", "fileName": "0001_pcd.pcd"},
+                    {"fileId": "p3", "fileName": "0002_pcd.pcd"},
+                ],
+                "IMAGE": [
+                    {"fileId": "i1", "fileName": "0000_IMG_Camera1.jpg"},
+                    {"fileId": "i2", "fileName": "0001_IMG_Camera1.jpg"},
+                    {"fileId": "i3", "fileName": "0002_IMG_Camera1.jpg"},
+                ],
+            }
+
+        def read_json(self, file_id):
+            return frames_data[file_id]
+
+        def read_json_files(self, files, on_item=None):
+            out = []
+            tot = len(files)
+            for idx, entry in enumerate(files, 1):
+                out.append((entry, self.read_json(entry["fileId"]), None))
+                if on_item is not None:
+                    on_item(idx, tot, entry)
+            return out
+
+    res = pipeline.run_all_checks(MockBridge(), {"package_id": pkg_id})
+    for kind in ("cuboid", "ratio", "po_dim", "occlusion"):
+        ado_rows.to_ado(res[kind], kind)
+
+    cub_types = {r["error_type"] for r in res["cuboid"]["rows"]}
+    rat_types = {r["error_type"] for r in res["ratio"]["rows"]}
+    tr_types = {r["error_type"] for r in res["tracking_attr"]["rows"]}
+    add_types = {r["error_type"] for r in res["addition"]["rows"]}
+    out_types = {r["error_type"] for r in res["outside_roi"]["rows"]}
+
+    assert "tc_null" in cub_types, cub_types
+    assert "ratio_class+size_sync" in rat_types, rat_types
+    assert "class_change" in tr_types and "id_missing" in tr_types, tr_types
+    assert "heading_rule" in add_types and "vehicle_yaw_flip" in add_types, add_types
+    assert "outside_roi" in out_types, out_types
+
+    # Test pure autofix helpers in-memory (no Bridge write)
+    tc_obj = json.loads(json.dumps(frames_data["ann_1"]["object_list"][0]))
+    tc_fixed, tc_changed = autofix.zero_object_null_truncation(tc_obj)
+    assert tc_changed is True
+    assert tc_fixed["cameras"][0]["truncation"] == 0
+
+    hd_obj = json.loads(json.dumps(frames_data["ann_1"]["object_list"][2]))
+    hd_fixed, hd_changed = autofix.align_object_heading(hd_obj, _make_mock_calib(), {})
+    assert hd_changed is True
+    assert hd_fixed["length"] <= hd_fixed["width"] + 1e-6
+
+
+def check_server_security_and_cache():
+    from . import server as srv
+
+    class CountingClient:
+        def __init__(self):
+            self.seq_calls = 0
+            self.file_calls = 0
+            self.read_calls = 0
+
+        def list_sequences(self, pkg_id):
+            self.seq_calls += 1
+            return [{"sequenceId": "sc-seq-1", "sequenceName": "seq_sc"}]
+
+        def list_files(self, seq_id):
+            self.file_calls += 1
+            return {"ANNOTATION": [{"fileId": "f1", "fileName": "0000_ann.json"}]}
+
+        def read_json(self, file_id):
+            self.read_calls += 1
+            return {"object_list": [{"tracking_id": 42}]}
+
+    app_cli = srv.app.test_client()
+    r_home = app_cli.get("/")
+    assert r_home.status_code == 200
+    csp = r_home.headers.get("Content-Security-Policy", "")
+    assert "script-src 'self'" in csp and "'unsafe-inline'" not in csp.split("script-src")[1].split(";")[0]
+
+    r_evil = app_cli.get("/api/last_result", headers={"Host": "evil.example.com"})
+    assert r_evil.status_code == 403
+
+    fake = CountingClient()
+    with srv._SEQ_META_CACHE_LOCK:
+        srv._PKG_SEQS_CACHE.clear()
+        srv._SEQ_ANN_CACHE.clear()
+    with patch.object(srv, "client", fake), patch.object(srv.datastorage, "resolve_task_or_uuid", return_value=("cccccccc-cccc-cccc-cccc-cccccccccccc", "Task_SC")):
+        c1 = app_cli.get("/api/check_frame_object?package_id=Task_SC&sequence=seq_sc&frame=1&tracking_id=42")
+        c2 = app_cli.get("/api/check_frame_object?package_id=Task_SC&sequence=seq_sc&frame=1&tracking_id=99")
+        assert c1.status_code == 200 and c1.get_json()["exists"] is True
+        assert c2.status_code == 200 and c2.get_json()["exists"] is False
+        assert fake.seq_calls == 1 and fake.file_calls == 1 and fake.read_calls == 2
+
+
+def check_extension_and_web_contracts():
+    manifest = json.loads((EXT_DIR / "manifest.json").read_text(encoding="utf-8"))
+    assert "storage" in (manifest.get("permissions") or [])
+    ado_cs = [cs for cs in manifest["content_scripts"] if "https://ado.treed.ai/*" in cs["matches"]][0]
+    assert ado_cs["js"] == ["ado-dom.js", "ado-actions.js", "content-ado.js"]
+
+    ado_dom = (EXT_DIR / "ado-dom.js").read_text(encoding="utf-8")
+    ado_act = (EXT_DIR / "ado-actions.js").read_text(encoding="utf-8")
+    ado_cnt = (EXT_DIR / "content-ado.js").read_text(encoding="utf-8")
+    ext_bg = (EXT_DIR / "background.js").read_text(encoding="utf-8")
+    ext_cvc = (EXT_DIR / "content-cvc.js").read_text(encoding="utf-8")
+    web_br = (WEB_DIR / "js" / "06-ado-bridge.js").read_text(encoding="utf-8")
+
+    dom_exports = set(re.findall(r"\b([A-Za-z0-9_$]+)\s*[,:]", ado_dom.split("window.__CVC_ADO_DOM__ = {")[1].split("};")[0]))
+    act_exports = set(re.findall(r"\b([A-Za-z0-9_$]+)\s*[,:]", ado_act.split("window.__CVC_ADO_ACTIONS__ = {")[1].split("};")[0]))
+    for src in (ado_act, ado_cnt):
+        used_d = set(re.findall(r"\bD\.([A-Za-z0-9_$]+)", src))
+        missing = sorted(used_d - dom_exports)
+        if missing:
+            raise AssertionError(f"Missing D.* exports: {missing}")
+    missing_a = sorted(set(re.findall(r"\bA\.([A-Za-z0-9_$]+)", ado_cnt)) - act_exports)
+    if missing_a:
+        raise AssertionError(f"Missing A.* exports: {missing_a}")
+
+    web_actions = set(re.findall(r"sendAdoBridgeRequest\(\s*'([^']+)'", web_br))
+    cvc_allow = set(re.findall(r"'([^']+)'", re.search(r"ALLOWED_ACTIONS\s*=\s*new Set\(\[([^\]]+)\]\)", ext_cvc).group(1)))
+    bg_handlers = set(re.findall(r"msg\.action\s*===\s*'([^']+)'", ext_bg))
+    assert not (web_actions - cvc_allow), web_actions - cvc_allow
+    assert not (web_actions - bg_handlers), web_actions - bg_handlers
+
+    srv_routes = set(re.findall(r'@app\.route\("([^"]+)"', (PKG_DIR / "server.py").read_text(encoding="utf-8")))
+    web_all = "\n".join(p.read_text(encoding="utf-8") for p in sorted((WEB_DIR / "js").glob("*.js")))
+    for api in set(re.findall(r"['\"](/api/[a-zA-Z0-9_/-]+)", web_all)):
+        if not any(r == api or ("<" in r and api.startswith(r.split("<")[0])) for r in srv_routes):
+            raise AssertionError(f"Web calls unknown Flask route: {api}")
+
+    node_bin = shutil.which("node")
+    if node_bin:
+        js_files = list(EXT_DIR.glob("*.js")) + list((WEB_DIR / "js").glob("*.js"))
+        for jf in js_files:
+            subprocess.run([node_bin, "--check", str(jf)], check=True)
+        return len(js_files)
+    return 0
+
+
+def main():
+    n_py = check_py_compile()
+    check_python_ast_and_isolation()
+    check_e2e_pipeline()
+    check_server_security_and_cache()
+    n_js = check_extension_and_web_contracts()
+    print(f"SELF_CHECK_PASSED: {n_py} py files, {n_js} js files, E2E pipeline + security + contracts OK.")
+
+
+if __name__ == "__main__":
+    main()

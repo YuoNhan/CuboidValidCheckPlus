@@ -5,6 +5,7 @@ import math
 from .common import (
     extract_object_list,
     format_class_subclass,
+    qrot as _qrot,
     resolve_class,
     safe_float,
     visible_cameras_str,
