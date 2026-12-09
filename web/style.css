@@ -2809,12 +2809,6 @@ button.primary.is-stopping:hover:not(:disabled) {
   background: var(--ok-bg);
   color: var(--ok);
 }
-.server-upload-btn {
-  height: 28px;
-  padding: 0 10px;
-  font-size: 12px;
-  gap: 6px;
-}
 
 .server-loader-bars {
   display: grid;
@@ -3091,7 +3085,7 @@ button.primary.is-stopping:hover:not(:disabled) {
   white-space: nowrap;
 }
 
-.json-drop-panel {
+.csv-drop-panel {
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -3105,19 +3099,19 @@ button.primary.is-stopping:hover:not(:disabled) {
   cursor: pointer;
   transition: border-color 0.15s ease, background-color 0.15s ease;
 }
-.json-drop-panel:hover,
-.json-drop-panel:focus-visible,
-.json-drop-panel.drag-over {
+.csv-drop-panel:hover,
+.csv-drop-panel:focus-visible,
+.csv-drop-panel.drag-over {
   border-color: var(--accent);
   background: var(--accent-soft);
   outline: none;
 }
-.json-drop-title {
+.csv-drop-title {
   font-size: 14px;
   font-weight: 700;
   color: var(--text);
 }
-.json-drop-sub {
+.csv-drop-sub {
   font-size: 12px;
   color: var(--muted);
 }

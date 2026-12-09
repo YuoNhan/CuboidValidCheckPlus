@@ -6492,50 +6492,40 @@
     var dsBadge = $('dsActiveBadge');
     if (dsBadge) dsBadge.addEventListener('click', function () { switchTab('storage'); });
 
-    var quickBtn = $('quickCsvUploadBtn');
-    var quickInput = $('dsQuickFileInput');
-    if (quickBtn && quickInput) {
-      quickBtn.addEventListener('click', function () {
-        quickInput.value = '';
-        quickInput.click();
+    function wireCsvDropZone(dropEl, inputEl) {
+      if (!dropEl || !inputEl) return;
+      dropEl.addEventListener('click', function () {
+        inputEl.value = '';
+        inputEl.click();
       });
-      quickInput.addEventListener('change', function () {
-        if (quickInput.files && quickInput.files[0]) uploadDataStorageFile(quickInput.files[0]);
-      });
-    }
-
-    var dsDrop = $('dsDropZone');
-    var dsInput = $('dsFileInput');
-    if (dsDrop && dsInput) {
-      dsDrop.addEventListener('click', function () {
-        dsInput.value = '';
-        dsInput.click();
-      });
-      dsDrop.addEventListener('keydown', function (e) {
+      dropEl.addEventListener('keydown', function (e) {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
-          dsInput.value = '';
-          dsInput.click();
+          inputEl.value = '';
+          inputEl.click();
         }
       });
-      dsDrop.addEventListener('dragover', function (e) {
+      dropEl.addEventListener('dragover', function (e) {
         e.preventDefault();
-        dsDrop.classList.add('drag-over');
+        dropEl.classList.add('drag-over');
       });
-      dsDrop.addEventListener('dragleave', function (e) {
-        if (!dsDrop.contains(e.relatedTarget)) dsDrop.classList.remove('drag-over');
+      dropEl.addEventListener('dragleave', function (e) {
+        if (!dropEl.contains(e.relatedTarget)) dropEl.classList.remove('drag-over');
       });
-      dsDrop.addEventListener('drop', function (e) {
+      dropEl.addEventListener('drop', function (e) {
         e.preventDefault();
-        dsDrop.classList.remove('drag-over');
+        dropEl.classList.remove('drag-over');
         if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) {
           uploadDataStorageFile(e.dataTransfer.files[0]);
         }
       });
-      dsInput.addEventListener('change', function () {
-        if (dsInput.files && dsInput.files[0]) uploadDataStorageFile(dsInput.files[0]);
+      inputEl.addEventListener('change', function () {
+        if (inputEl.files && inputEl.files[0]) uploadDataStorageFile(inputEl.files[0]);
       });
     }
+
+    wireCsvDropZone($('modernCsvDropZone'), $('dsQuickFileInput'));
+    wireCsvDropZone($('dsDropZone'), $('dsFileInput'));
 
     var dsSearch = $('dsSearchInput');
     if (dsSearch) {
@@ -6666,34 +6656,6 @@
           dsEditingTask = null;
           renderStorageTab();
         }
-      });
-    }
-
-    var modernJsonDrop = $('modernJsonDropZone');
-    var fileInput = $('fileInput');
-    if (modernJsonDrop && fileInput) {
-      modernJsonDrop.addEventListener('click', function () {
-        fileInput.value = '';
-        fileInput.click();
-      });
-      modernJsonDrop.addEventListener('keydown', function (e) {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          fileInput.value = '';
-          fileInput.click();
-        }
-      });
-      modernJsonDrop.addEventListener('dragover', function (e) {
-        e.preventDefault();
-        modernJsonDrop.classList.add('drag-over');
-      });
-      modernJsonDrop.addEventListener('dragleave', function (e) {
-        if (!modernJsonDrop.contains(e.relatedTarget)) modernJsonDrop.classList.remove('drag-over');
-      });
-      modernJsonDrop.addEventListener('drop', function (e) {
-        e.preventDefault();
-        modernJsonDrop.classList.remove('drag-over');
-        if (e.dataTransfer && e.dataTransfer.files) handleFiles(e.dataTransfer.files);
       });
     }
 
