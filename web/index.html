@@ -11,13 +11,10 @@
         var rawTab = localStorage.getItem('cvc_active_tab');
         var tab = rawTab === 'old' ? 'old' : (rawTab === 'storage' ? 'storage' : 'modern');
         var theme = localStorage.getItem('cvc_theme') || 'dark';
-        var oldInvert = localStorage.getItem('cvc_old_invert') === 'dark' ? 'dark' : 'light';
         document.documentElement.dataset.activeTab = tab;
-        document.documentElement.dataset.oldInvert = oldInvert;
         document.documentElement.dataset.theme = tab === 'old' ? 'light' : (theme === 'light' ? 'light' : 'dark');
       } catch (e) {
         document.documentElement.dataset.activeTab = 'modern';
-        document.documentElement.dataset.oldInvert = 'light';
         document.documentElement.dataset.theme = 'dark';
       }
     })();
@@ -187,7 +184,10 @@
     <section id="oldView" class="view-pane old-view" role="tabpanel" aria-labelledby="tabOld">
       <div class="old-header">
         <h1>Cuboid 검수 도구</h1>
-        <button type="button" class="old-theme-toggle" id="oldThemeToggle" title="Filter Invert 라이트/다크 전환">다크</button>
+        <button type="button" class="old-back-modern-btn" id="oldHeaderBackBtn" title="Switch back to New Interface">
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="13" y1="8" x2="3" y2="8"></line><polyline points="7.5 3.5 3 8 7.5 12.5"></polyline></svg>
+          <span>New Interface</span>
+        </button>
       </div>
 
       <div class="old-panel">

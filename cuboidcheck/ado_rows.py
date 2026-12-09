@@ -41,6 +41,15 @@ CUBOID_MSG = {
     "invalid_category": "invalid category",
     "invalid_subclass": "invalid sub_class",
 }
+OLD_CUBOID_MSG = {
+    "oc_null": "occlusion is empty",
+    "tc_null": "truncation is empty",
+    "inside_ego_mask": "box is inside the ego vehicle area",
+    "empty_json": "no objects in this frame",
+    "set_not_changed": "frame is the same as the previous frame",
+    "invalid_category": "category is invalid",
+    "invalid_subclass": "sub_class is invalid",
+}
 RATIO_WORD = {
     "length": ("too short", "too long"),
     "width": ("too narrow", "too wide"),
@@ -74,7 +83,20 @@ def to_ado(result, kind):
     names = resolve_package_name_map(result.get("package_names_by_id"))
     groups = OrderedDict()
 
-    def add(pid, seq, frame, tid, etype, msg, cam="", sub="", obj_cls="Unspecified", sub_cls="", old_msg=None):
+    def add(
+        pid,
+        seq,
+        frame,
+        tid,
+        etype,
+        msg,
+        cam="",
+        sub="",
+        obj_cls="Unspecified",
+        sub_cls="",
+        old_msg=None,
+        old_etype=None,
+    ):
         key = (str(pid), str(seq), int(frame), str(tid if tid is not None else "")) + (
             (sub,) if sub else ()
         )
@@ -85,6 +107,7 @@ def to_ado(result, kind):
             key,
             {
                 "types": [],
+                "old_types": [],
                 "msgs": OrderedDict(),
                 "old_msgs": OrderedDict(),
                 "cams": [],
@@ -101,8 +124,14 @@ def to_ado(result, kind):
             g["class_subclass"] = f"{g['class']} {sub_val}"
         if etype not in g["types"]:
             g["types"].append(etype)
+        old_et = etype if old_etype is None else old_etype
+        if old_et and old_et not in g["old_types"]:
+            g["old_types"].append(old_et)
         g["msgs"].setdefault(msg, set())
-        g["old_msgs"].setdefault(old_msg or msg, set())
+        if old_msg is None:
+            g["old_msgs"].setdefault(msg, set())
+        elif old_msg != "":
+            g["old_msgs"].setdefault(old_msg, set())
         if cam:
             g["msgs"][msg].add(cam)
             if cam not in g["cams"]:
@@ -125,42 +154,27 @@ def to_ado(result, kind):
                 r.get("channel") or "",
                 obj_cls=obj_cls,
                 sub_cls=sub_cls,
+                old_msg=OLD_CUBOID_MSG.get(et, et),
             )
     elif kind == "ratio":
         _, _, ranges, _ = load_resources()
+        ratio_rows = []
+        size_sync_rows = []
         for r in rows_in:
             if r.get("error_type") == "size_sync":
-                tid = "" if r.get("tracking_id") is None else str(r.get("tracking_id")).strip()
-                sub_cls = str(r.get("sub_class") or "").strip().lower()
-                obj_cls = r.get("class") or resolve_class(r.get("category"), sub_cls)
-                msg = str(r.get("message") or "")
-                add(
-                    r["delivery"],
-                    r["sequence"],
-                    r["set_num"],
-                    tid,
-                    "size_sync",
-                    msg,
-                    sub="size_sync",
-                    obj_cls=obj_cls,
-                    sub_cls=sub_cls,
-                    old_msg=msg,
-                )
-                key = (str(r["delivery"]), str(r["sequence"]), int(r["set_num"]), tid, "size_sync")
-                for c in [x.strip() for x in str(r.get("camera") or "").split(",") if x.strip()]:
-                    if c not in groups[key]["cams"]:
-                        groups[key]["cams"].append(c)
-                if r.get("size_groups"):
-                    groups[key]["size_groups"] = r["size_groups"]
-                if r.get("all_frames"):
-                    groups[key]["all_frames"] = r["all_frames"]
-                continue
+                size_sync_rows.append(r)
+            else:
+                ratio_rows.append(r)
 
+        ratio_ids = set()
+        ratio_group_keys_by_id = {}
+        for r in ratio_rows:
             dim = r["out_of_range_dim"]
             sub_upper = str(r.get("sub_class") or "").upper()
             lo, hi = (ranges.get(r["sub_class"]) or ranges.get(sub_upper) or {}).get(dim, (None, None))
             small, big = RATIO_WORD.get(dim, ("too small", "too large"))
             word = small if (lo is not None and float(r["value"]) < lo) else big
+            old_ratio_msg = f"[{r['sub_class']}] {dim} is {word}"
             short_msg = f"[{r['sub_class']}] {dim} {word}"
             if lo is not None and hi is not None:
                 msg = f"[{r['sub_class']}] {dim} {word} ({_fmt_bound(lo)}–{_fmt_bound(hi)}m)"
@@ -178,17 +192,63 @@ def to_ado(result, kind):
                 msg,
                 obj_cls=obj_cls,
                 sub_cls=sub_cls,
-                old_msg=short_msg,
+                old_msg=old_ratio_msg,
             )
+            if tid:
+                id_key = (str(r["delivery"]), str(r["sequence"]), tid)
+                ratio_ids.add(id_key)
+                gkey = (str(r["delivery"]), str(r["sequence"]), int(r["set_num"]), tid)
+                ratio_group_keys_by_id.setdefault(id_key, []).append(gkey)
+
+        for sr in size_sync_rows:
+            tid = "" if sr.get("tracking_id") is None else str(sr.get("tracking_id")).strip()
+            id_key = (str(sr["delivery"]), str(sr["sequence"]), tid)
+            if tid and id_key in ratio_ids:
+                sync_note = str(sr.get("size_diff_msg") or "").strip()
+                if not sync_note:
+                    raw_ss = str(sr.get("message") or "").strip()
+                    if raw_ss.startswith("[") and "] " in raw_ss:
+                        raw_ss = raw_ss.split("] ", 1)[1].strip()
+                    sync_note = raw_ss or "size diff"
+                for gkey in dict.fromkeys(ratio_group_keys_by_id[id_key]):
+                    g = groups[gkey]
+                    if "size_sync" not in g["types"]:
+                        g["types"].append("size_sync")
+                    g["msgs"].setdefault(sync_note, set())
+                continue
+
+            sub_cls = str(sr.get("sub_class") or "").strip().lower()
+            obj_cls = sr.get("class") or resolve_class(sr.get("category"), sub_cls)
+            msg = str(sr.get("message") or "")
+            add(
+                sr["delivery"],
+                sr["sequence"],
+                sr["set_num"],
+                tid,
+                "size_sync",
+                msg,
+                sub="size_sync",
+                obj_cls=obj_cls,
+                sub_cls=sub_cls,
+                old_msg=msg,
+            )
+            key = (str(sr["delivery"]), str(sr["sequence"]), int(sr["set_num"]), tid, "size_sync")
+            for c in [x.strip() for x in str(sr.get("camera") or "").split(",") if x.strip()]:
+                if c not in groups[key]["cams"]:
+                    groups[key]["cams"].append(c)
+            if sr.get("size_groups"):
+                groups[key]["size_groups"] = sr["size_groups"]
+            if sr.get("all_frames"):
+                groups[key]["all_frames"] = sr["all_frames"]
     elif kind == "occlusion":
         by_name = {}
         for uid, nm in (result.get("package_names_by_id") or {}).items():
             by_name.setdefault(nm, uid)
         for r in rows_in:
             cams = [c for c in str(r.get("camera") or "").split(",") if c]
-            msg = "[%s] occlusion too low (hidden)" % (
-                r.get("gt_class") or ""
-            )
+            gt_cls = r.get("gt_class") or ""
+            msg = "[%s] occlusion too low (hidden)" % gt_cls
+            old_occ_msg = "[%s] occlusion is too low (hidden by another object)" % gt_cls
             pid = by_name.get(r["package"], r["package"])
             tid = "" if r.get("tracking_id") is None else str(r.get("tracking_id"))
             sub_cls = str(r.get("gt_class") or r.get("sub_class") or "").strip().lower()
@@ -202,6 +262,7 @@ def to_ado(result, kind):
                 msg.strip(),
                 obj_cls=obj_cls,
                 sub_cls=sub_cls,
+                old_msg=old_occ_msg.strip(),
             )
             key = (str(pid), str(r["sequence"]), int(r["frame"]), tid)
             for c in cams:
@@ -224,6 +285,7 @@ def to_ado(result, kind):
                 "[%s] inconsistent size across sequence" % gt,
                 obj_cls=obj_cls,
                 sub_cls=sub_cls,
+                old_msg="[%s] sizes are not the same in this sequence" % gt,
             )
             key = (pid, str(r["sequence"]), int(r["frame"]), tid)
             for c in cams:
@@ -251,6 +313,8 @@ def to_ado(result, kind):
         )
         cls_val = g.get("class") or "Unspecified"
         sub_val = g.get("sub_class") or ""
+        etype_str = "+".join(g["types"])
+        old_etype_str = "+".join(g["old_types"]) if g["old_types"] else etype_str
         row_out = {
             "package_id": pid,
             "package": names.get(pid.lower(), pid),
@@ -260,11 +324,13 @@ def to_ado(result, kind):
             "class": cls_val,
             "sub_class": sub_val,
             "class_subclass": g.get("class_subclass") or format_class_subclass(cls_val, sub_val),
-            "error_type": "+".join(g["types"]),
+            "error_type": etype_str,
             "message": " · ".join(msgs),
             "old_message": " · ".join(old_msgs),
             "camera": ",".join(cams),
         }
+        if old_etype_str != etype_str:
+            row_out["old_error_type"] = old_etype_str
         if "size_groups" in g:
             row_out["size_groups"] = g["size_groups"]
         if "all_frames" in g:

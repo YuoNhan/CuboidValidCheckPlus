@@ -2,7 +2,6 @@
   'use strict';
 
   var THEME_STORAGE_KEY = 'cvc_theme';
-  var OLD_INVERT_STORAGE_KEY = 'cvc_old_invert';
   var TAB_STORAGE_KEY = 'cvc_active_tab';
   var RAW_FILES_STORAGE_KEY = 'cvc_raw_files';
   var SELECTED_SEQ_STORAGE_KEY = 'cvc_selected_sequence';
@@ -62,6 +61,7 @@
     {
       key: 'cuboid',
       title: '1. Cuboid 검수 결과',
+      csvSuffix: 'errors',
       filterKey: 'error_type',
       filterAllLabel: '전체 error_type',
       emptyMsg: '오류가 없습니다. ✅',
@@ -70,6 +70,7 @@
     {
       key: 'ratio',
       title: '2. Ratio/Class 검수 결과',
+      csvSuffix: 'ratio_class',
       filterKey: 'error_type',
       filterAllLabel: '전체 error_type',
       emptyMsg: '오류가 없습니다. ✅',
@@ -78,6 +79,7 @@
     {
       key: 'po_dim',
       title: '3. PO dim 확인 대상',
+      csvSuffix: 'POdim',
       filterKey: 'error_type',
       filterAllLabel: '전체 error_type',
       emptyMsg: 'PO dim 확인 대상이 없습니다. ✅',
@@ -87,10 +89,12 @@
     {
       key: 'occlusion',
       title: '4. Occlusion 오류',
+      csvSuffix: 'occlusion',
       filterKey: 'package',
       filterAllLabel: '전체 패키지',
       emptyMsg: '오류가 없습니다. ✅',
       statLabelLast: '오류 객체(행)',
+      hideJsonCountStat: true,
     },
   ];
 
@@ -182,7 +186,6 @@
   var rawSavedTab = localStorage.getItem(TAB_STORAGE_KEY);
   var activeTab = rawSavedTab === 'old' ? 'old' : (rawSavedTab === 'storage' ? 'storage' : 'modern');
   var savedModernTheme = localStorage.getItem(THEME_STORAGE_KEY) === 'light' ? 'light' : 'dark';
-  var oldInvertMode = localStorage.getItem(OLD_INVERT_STORAGE_KEY) === 'dark' ? 'dark' : 'light';
   var loadedRawFiles = [];
   var lastData = null;
   var sequenceList = [];
@@ -462,23 +465,11 @@
     }
   }
 
-  function updateOldThemeToggleUi(mode) {
-    var btn = $('oldThemeToggle');
-    if (!btn) return;
-    var toLight = mode === 'dark';
-    btn.innerHTML =
-      '<span class="theme-toggle-icon" aria-hidden="true">' + (toLight ? THEME_SUN_SVG : THEME_MOON_SVG) + '</span>' +
-      '<span>' + (toLight ? '라이트' : '다크') + '</span>';
-    btn.title = toLight ? '라이트 모드로 전환 (Invert 해제)' : '다크 모드로 전환 (Filter Invert)';
-  }
-
   function applyEffectiveTheme() {
     var effective = activeTab === 'old' ? 'light' : savedModernTheme;
     document.documentElement.dataset.activeTab = activeTab;
-    document.documentElement.dataset.oldInvert = oldInvertMode;
     document.documentElement.dataset.theme = effective;
     updateThemeToggleUi(savedModernTheme);
-    updateOldThemeToggleUi(oldInvertMode);
   }
 
   function toggleModernTheme() {
@@ -486,15 +477,6 @@
     savedModernTheme = savedModernTheme === 'dark' ? 'light' : 'dark';
     try {
       localStorage.setItem(THEME_STORAGE_KEY, savedModernTheme);
-    } catch (e) {}
-    applyEffectiveTheme();
-  }
-
-  function toggleOldInvertTheme() {
-    if (activeTab !== 'old') return;
-    oldInvertMode = oldInvertMode === 'dark' ? 'light' : 'dark';
-    try {
-      localStorage.setItem(OLD_INVERT_STORAGE_KEY, oldInvertMode);
     } catch (e) {}
     applyEffectiveTheme();
   }
@@ -2498,7 +2480,7 @@
   function formatRatioMessageHtml(val) {
     return renderHighlightedMessage(
       val,
-      /\b(length|width|height)(?=\s+is\s+too\b)|(\bfrom\s+)(\d+(?:\.\d+)?\s*~\s*\d+(?:\.\d+)?)(\s+instead\b)|(\bsize not synced\s*\()([^)]+)(\))|(\bframes?\s*:?\s*)(\d+(?:\s*[,~-]\s*\d+)*)|(\d+(?:\.\d+)?×\d+(?:\.\d+)?×\d+(?:\.\d+)?m)/gi,
+      /\b(length|width|height)(?=\s+(?:is\s+)?too\b)|(\()(F\d+(?:\s*[,~-]\s*\d+)*)(\))|(\bfrom\s+)(\d+(?:\.\d+)?\s*~\s*\d+(?:\.\d+)?)(\s+instead\b)|(\bsize not synced\s*\()([^)]+)(\))|(\bframes?\s*:?\s*)(\d+(?:\s*[,~-]\s*\d+)*)|(\d+(?:\.\d+)?×\d+(?:\.\d+)?×\d+(?:\.\d+)?m)/gi,
       function (m) {
         if (m[1]) {
           return '<span class="msg-frame-hl">' + esc(m[1]) + '</span>';
@@ -2510,9 +2492,12 @@
           return esc(m[5]) + '<span class="msg-frame-hl">' + esc(m[6]) + '</span>' + esc(m[7]);
         }
         if (m[8]) {
-          return esc(m[8]) + '<span class="msg-frame-hl">' + esc(m[9]) + '</span>';
+          return esc(m[8]) + '<span class="msg-frame-hl">' + esc(m[9]) + '</span>' + esc(m[10]);
         }
-        return '<span class="msg-frame-hl">' + esc(m[10]) + '</span>';
+        if (m[11]) {
+          return esc(m[11]) + '<span class="msg-frame-hl">' + esc(m[12]) + '</span>';
+        }
+        return '<span class="msg-frame-hl">' + esc(m[13]) + '</span>';
       }
     );
   }
@@ -2976,8 +2961,19 @@
     }
 
     if (!clauses.length) return '';
-    var leadHead = clauses[0].head || head;
-    return clauses.map(function (c, idx) {
+    // Keep "size diff most used: ..." / "not sync size..." clauses at the end after dimension size errors.
+    var nonSync = [];
+    var syncClauses = [];
+    for (var ci = 0; ci < clauses.length; ci++) {
+      if (/^(?:not sync size|size diff most used)\b/i.test(clauses[ci].body || clauses[ci].raw || '')) {
+        syncClauses.push(clauses[ci]);
+      } else {
+        nonSync.push(clauses[ci]);
+      }
+    }
+    var orderedClauses = nonSync.concat(syncClauses);
+    var leadHead = orderedClauses[0].head || head;
+    return orderedClauses.map(function (c, idx) {
       if (idx === 0) {
         return c.head ? (c.head + c.body) : c.raw;
       }
@@ -5151,15 +5147,90 @@
     return parts.join('');
   }
 
+  function getOldSectionRows(secKey, allPayloadRows) {
+    var list = Array.isArray(allPayloadRows) ? allPayloadRows : [];
+    if (secKey === 'po_dim') {
+      var poGroups = Object.create(null);
+      var poOut = [];
+      for (var pi = 0; pi < list.length; pi++) {
+        var pr = list[pi];
+        if (!pr) continue;
+        var pid = pr.package_id != null ? String(pr.package_id) : '';
+        var pkg = pr.package != null ? String(pr.package) : pid;
+        var seq = pr.sequence != null ? String(pr.sequence) : '';
+        var rawMsg = pr.old_message != null ? String(pr.old_message) : String(pr.message || '');
+        var gt = pr.sub_class ? String(pr.sub_class).trim().toUpperCase() : '';
+        if (!gt) {
+          var bm = /^\[([^\]]+)\]/.exec(rawMsg);
+          gt = bm ? bm[1].toUpperCase() : '';
+        }
+        var gKey = [pid, seq, gt].join('\u0000');
+        var frNum = parseInt(String(pr.frame != null ? pr.frame : 0), 10);
+        if (isNaN(frNum)) frNum = 0;
+        var existing = poGroups[gKey];
+        if (!existing) {
+          existing = {
+            package_id: pid,
+            package: pkg,
+            sequence: seq,
+            frame: frNum,
+            tracking_id: '',
+            error_type: 'po_dim',
+            message: '[' + gt + '] sizes are not the same in this sequence',
+            camera: '',
+          };
+          poGroups[gKey] = existing;
+          poOut.push(existing);
+        } else if (frNum < existing.frame) {
+          existing.frame = frNum;
+        }
+      }
+      poOut.sort(function (a, b) {
+        return (
+          String(a.package).localeCompare(String(b.package)) ||
+          String(a.sequence).localeCompare(String(b.sequence)) ||
+          (a.frame - b.frame) ||
+          String(a.message).localeCompare(String(b.message))
+        );
+      });
+      return poOut;
+    }
+
+    var out = [];
+    for (var i = 0; i < list.length; i++) {
+      var r = list[i];
+      if (!r) continue;
+      if (secKey === 'ratio' && String(r.error_type || '') === 'size_sync') {
+        continue;
+      }
+      out.push(
+        cloneRowWithOverrides(r, {
+          error_type: r.old_error_type || r.error_type || '',
+          message: r.old_message != null ? r.old_message : (r.message || ''),
+        })
+      );
+    }
+    return out;
+  }
+
   function renderOldSection(sec) {
     var payload = (lastData && lastData[sec.key]) || { rows: [], error_count: 0 };
     var allPayloadRows = Array.isArray(payload.rows) ? payload.rows : [];
-    var rows = selectedSequence
-      ? allPayloadRows.filter(function (r) {
-          return String((r && r.sequence) || '') === String(selectedSequence);
-        })
-      : allPayloadRows;
+    var rows = getOldSectionRows(sec.key, allPayloadRows);
     var errCount = rows.length;
+
+    var seqTargetCount = 0;
+    if (sec.showSeqTargetStat) {
+      var seqSet = Object.create(null);
+      for (var si = 0; si < rows.length; si++) {
+        var sr = rows[si] || {};
+        var sk = (sr.package_id != null ? String(sr.package_id) : '') + '\u0000' + (sr.sequence != null ? String(sr.sequence) : '');
+        if (!seqSet[sk]) {
+          seqSet[sk] = true;
+          seqTargetCount += 1;
+        }
+      }
+    }
 
     var counts = {};
     for (var i = 0; i < rows.length; i++) {
@@ -5179,10 +5250,12 @@
     var statHtml =
       '<div class="old-summary-grid">' +
         '<div class="old-stat"><div class="num">' + Number(lastData.package_count || 0) + '</div><div class="label">검수한 패키지</div></div>' +
-        '<div class="old-stat"><div class="num">' + (selectedSequence ? 1 : Number(lastData.sequence_count || 0)) + '</div><div class="label">검수한 시퀀스</div></div>' +
-        '<div class="old-stat"><div class="num">' + Number(lastData.json_count || 0) + '</div><div class="label">검사한 JSON 파일</div></div>' +
+        '<div class="old-stat"><div class="num">' + Number(lastData.sequence_count || 0) + '</div><div class="label">검수한 시퀀스</div></div>' +
+        (sec.hideJsonCountStat
+          ? ''
+          : '<div class="old-stat"><div class="num">' + Number(lastData.json_count || 0) + '</div><div class="label">검사한 JSON 파일</div></div>') +
         (sec.showSeqTargetStat
-          ? '<div class="old-stat"><div class="num">' + (selectedSequence ? (rows.length > 0 ? 1 : 0) : Number(payload.error_sequence_count || 0)) + '</div><div class="label">대상 시퀀스</div></div>'
+          ? '<div class="old-stat"><div class="num">' + seqTargetCount + '</div><div class="label">대상 시퀀스</div></div>'
           : '') +
         '<div class="old-stat ' + (errCount > 0 ? 'error' : 'ok') + '"><div class="num">' + errCount + '</div><div class="label">' + esc(sec.statLabelLast) + '</div></div>' +
       '</div>';
@@ -5212,9 +5285,7 @@
         var rSeq = r && r.sequence != null ? String(r.sequence) : '';
         return '<tr data-old-seq="' + esc(rSeq) + '">' + OLD_COLS.map(function (c) {
           var cls = c === 'message' ? ' class="old-msg-cell"' : '';
-          var val = c === 'message' && r && r.old_message != null
-            ? r.old_message
-            : (r && r[c] != null ? r[c] : '');
+          var val = r && r[c] != null ? r[c] : '';
           return '<td' + cls + '>' + esc(val) + '</td>';
         }).join('') + '</tr>';
       }).join('') + '</tbody>';
@@ -5268,14 +5339,7 @@
     if (csvBtn) {
       csvBtn.addEventListener('click', function () {
         var pkgPart = lastData.package_name || 'raw_check';
-        var oldCsvRows = filtered.map(function (r) {
-          if (!r || r.old_message == null) return r;
-          var copy = {};
-          Object.keys(r).forEach(function (k) { copy[k] = r[k]; });
-          copy.message = r.old_message;
-          return copy;
-        });
-        downloadCsv(sec.key + '_' + pkgPart + '.csv', oldCsvRows, OLD_COLS);
+        downloadCsv((sec.csvSuffix || sec.key) + '_' + pkgPart + '.csv', filtered, OLD_COLS);
       });
     }
 
@@ -7393,11 +7457,11 @@
     var tabModern = $('tabModern');
     var tabOld = $('tabOld');
     var themeToggle = $('themeToggle');
-    var oldThemeToggle = $('oldThemeToggle');
+    var oldHeaderBackBtn = $('oldHeaderBackBtn');
     if (tabModern) tabModern.addEventListener('click', function () { switchTab('modern'); });
     if (tabOld) tabOld.addEventListener('click', function () { switchTab('old'); });
     if (themeToggle) themeToggle.addEventListener('click', toggleModernTheme);
-    if (oldThemeToggle) oldThemeToggle.addEventListener('click', toggleOldInvertTheme);
+    if (oldHeaderBackBtn) oldHeaderBackBtn.addEventListener('click', function () { switchTab('modern'); });
 
     wireMetaDropTarget($('metaPanel'), $('fileInput'));
     wireDropZone($('oldDropZone'), $('oldFileInput'));

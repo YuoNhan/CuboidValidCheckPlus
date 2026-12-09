@@ -218,26 +218,33 @@ def check_sequence_size_sync(numbered_frames, seq_name, delivery, aliases):
         if len(buckets) < 2:
             continue
 
-        # Jump QC to the earliest outlier/changed frame (non-majority bucket, or 2nd bucket on tie)
-        max_len = max(len(b["frames"]) for b in buckets)
-        majority_idx = next(i for i, b in enumerate(buckets) if len(b["frames"]) == max_len)
+        # Pick the most-used size bucket; on exact ties (e.g. 10 vs 10 frames), pick the earliest starting frames
+        majority_idx = min(
+            range(len(buckets)),
+            key=lambda i: (-len(buckets[i]["frames"]), buckets[i]["frames"][0]),
+        )
         outlier_buckets = [b for i, b in enumerate(buckets) if i != majority_idx]
         report_frame = min(b["frames"][0] for b in outlier_buckets) if outlier_buckets else buckets[1]["frames"][0]
+        outlier_frames_list = sorted(
+            f for b in (outlier_buckets if outlier_buckets else [buckets[1]]) for f in b["frames"]
+        )
+        outlier_frames_str = _format_compact_frames(outlier_frames_list)
 
         sub_label = recs[0]["sub_norm"]
         size_groups = []
-        group_strs = []
         for b in buckets:
             dims_lbl = _fmt_dims_triplet(b["rep"])
-            fr_lbl = _format_compact_frames(b["frames"])
             size_groups.append({
                 "dims": dims_lbl,
                 "frames": list(b["frames"]),
             })
-            group_strs.append(f"{dims_lbl} (F{fr_lbl})")
 
+        maj = buckets[majority_idx]
+        maj_dims = _fmt_dims_triplet(maj["rep"])
+        maj_frames = _format_compact_frames(maj["frames"])
+        size_diff_body = f"size diff most used: {maj_dims} (F{maj_frames})"
         axes_str = ", ".join(diff_axes)
-        msg = f"[{sub_label}] size diff ({axes_str}): " + " | ".join(group_strs)
+        msg = f"[{sub_label}] {size_diff_body}"
 
         cam_set = set()
         for r in recs:
@@ -257,9 +264,11 @@ def check_sequence_size_sync(numbered_frames, seq_name, delivery, aliases):
             "error_type": "size_sync",
             "out_of_range_dim": f"size_sync:{axes_str}",
             "message": msg,
+            "size_diff_msg": size_diff_body,
             "camera": ",".join(ordered_cams),
             "size_groups": size_groups,
             "all_frames": [r["frame"] for r in recs],
+            "outlier_frames": outlier_frames_str,
         })
 
     return out
