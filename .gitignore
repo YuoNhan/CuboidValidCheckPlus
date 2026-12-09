@@ -1,0 +1,6 @@
+pcd_cache/
+vis_output/
+annotation_download/
+.venv/
+__pycache__/
+*.pyc

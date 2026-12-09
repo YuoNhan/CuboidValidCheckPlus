@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Cuboid &amp; Ratio Validation Check+</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none'%3E%3Crect width='24' height='24' rx='6' fill='%232563eb'/%3E%3Cpath d='M12 4.5L18.5 8.2v7.6L12 19.5l-6.5-3.7V8.2L12 4.5z' stroke='%23fff' stroke-width='1.7' stroke-linejoin='round'/%3E%3Cpath d='M12 12l6.5-3.8M12 12v7.5M12 12L5.5 8.2' stroke='%23fff' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+  <script>
+    (function () {
+      try {
+        var rawTab = localStorage.getItem('cvc_active_tab');
+        var tab = rawTab === 'old' ? 'old' : (rawTab === 'storage' ? 'storage' : 'modern');
+        var theme = localStorage.getItem('cvc_theme') || 'dark';
+        var oldInvert = localStorage.getItem('cvc_old_invert') === 'dark' ? 'dark' : 'light';
+        document.documentElement.dataset.activeTab = tab;
+        document.documentElement.dataset.oldInvert = oldInvert;
+        document.documentElement.dataset.theme = tab === 'old' ? 'light' : (theme === 'light' ? 'light' : 'dark');
+      } catch (e) {
+        document.documentElement.dataset.activeTab = 'modern';
+        document.documentElement.dataset.oldInvert = 'light';
+        document.documentElement.dataset.theme = 'dark';
+      }
+    })();
+  </script>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div class="wrap">
+    <nav class="tabs" id="mainTabs" role="tablist" aria-label="Interface Views">
+      <button type="button" class="tab active" id="tabModern" data-tab="modern" role="tab" aria-selected="true">
+        <svg class="ui-ico" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg>
+        <span>New Interface</span>
+      </button>
+      <button type="button" class="tab" id="tabOld" data-tab="old" role="tab" aria-selected="false">
+        <svg class="ui-ico" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="3" width="11" height="10" rx="1.5"/><line x1="2.5" y1="6.5" x2="13.5" y2="6.5"/><line x1="6" y1="9.5" x2="10" y2="9.5"/></svg>
+        <span>Old Interface</span>
+      </button>
+      <button type="button" class="tab" id="tabStorage" data-tab="storage" role="tab" aria-selected="false">
+        <svg class="ui-ico" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="8" cy="4" rx="5" ry="2"/><path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4"/><path d="M3 8c0 1.1 2.2 2 5 2s5-.9 5-2"/></svg>
+        <span>Data Storage</span>
+      </button>
+    </nav>
+
+    <!-- Tab 1: Unified Modern Interface -->
+    <section id="modernView" class="view-pane is-active" role="tabpanel" aria-labelledby="tabModern">
+      <div class="header-bar">
+        <div>
+          <h1 class="app-title">
+            <span class="app-logo-mark" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 3l8 4.6v8.8L12 21l-8-4.6V7.6L12 3z"/>
+                <path d="M12 12l8-4.4M12 12v9M12 12L4 7.6"/>
+              </svg>
+            </span>
+            <span>Cuboid &amp; Ratio Validation Check+</span>
+          </h1>
+        </div>
+        <div class="header-right-tools">
+          <button type="button" class="ado-bridge-pill is-disconnected" id="adoBridgeStatusBtn" title="Vivaldi ADO Extension status — click for details / setup">
+            <span class="ado-bridge-dot" aria-hidden="true"></span>
+            <span class="ado-bridge-lbl">ADO Bridge: Not Connected</span>
+          </button>
+          <button type="button" class="theme-toggle" id="themeToggle" aria-label="Toggle color theme" title="Switch to Light mode">
+            <span class="theme-toggle-icon" aria-hidden="true"></span>
+            <span class="theme-toggle-label">Light</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="card">
+        <input type="file" id="fileInput" accept=".json,application/json" multiple hidden />
+        <input type="file" id="dsQuickFileInput" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden />
+
+        <div class="action-bar">
+          <span class="reload-stamp" id="reloadStamp"></span>
+          <button type="button" class="danger is-stop-btn" id="stopBtn" hidden>
+            <svg class="ui-ico" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.2" fill="currentColor" stroke="none"/></svg>
+            <span>Stop</span>
+          </button>
+          <button type="button" class="danger" id="resetBtn">
+            <svg class="ui-ico" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9L2.5 5.7"/><polyline points="2.5 2.5 2.5 5.7 5.7 5.7"/></svg>
+            <span>Reset</span>
+          </button>
+          <button type="button" class="secondary" id="csvBtn" disabled>
+            <svg class="ui-ico" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.5v7.5"/><polyline points="5 7.5 8 10.5 11 7.5"/><path d="M2.5 11.5v1.5a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-1.5"/></svg>
+            <span>Export All CSV</span>
+          </button>
+        </div>
+
+        <div class="source-split-grid">
+          <div class="server-loader-panel">
+            <div class="server-loader-head">
+              <div class="server-loader-title-wrap">
+                <span class="server-loader-title">Load from Server (Task / Package ID)</span>
+                <button type="button" class="ds-active-badge" id="dsActiveBadge" title="Open Data Storage tab">No CSV loaded</button>
+              </div>
+              <button type="button" class="secondary server-upload-btn" id="quickCsvUploadBtn" title="Upload .csv or .xlsx into Data Storage">
+                <svg class="ui-ico" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 10.5v2.5a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-2.5"/><polyline points="11 5.5 8 2.5 5 5.5"/><line x1="8" y1="2.5" x2="8" y2="10.5"/></svg>
+                <span>Upload .csv / .xlsx</span>
+              </button>
+            </div>
+
+            <div class="server-loader-bars">
+              <div class="combo-field" id="taskCombo">
+                <label class="combo-label" for="pkgTaskInput">Task</label>
+                <div class="combo-input-wrap">
+                  <input type="text" id="pkgTaskInput" class="combo-input" autocomplete="off" spellcheck="false" placeholder="Search Task or paste 'Cuboid_D1206 20261015_235217_00'..." />
+                  <button type="button" class="combo-icon-btn" id="pkgTaskClearBtn" title="Clear task" aria-label="Clear task" hidden>&times;</button>
+                </div>
+                <div class="combo-dropdown" id="pkgTaskDropdown" hidden></div>
+              </div>
+
+              <div class="combo-field" id="seqCombo">
+                <label class="combo-label" for="pkgSeqInput">Sequence</label>
+                <div class="combo-input-wrap">
+                  <input type="text" id="pkgSeqInput" class="combo-input" autocomplete="off" spellcheck="false" placeholder="Search / paste Sequence (reverse lookup)..." />
+                  <button type="button" class="combo-icon-btn" id="pkgSeqRefreshBtn" title="Reload sequence list from Bridge" aria-label="Refresh sequences" disabled>
+                    <svg class="ui-ico" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9L2.5 5.7"/><polyline points="2.5 2.5 2.5 5.7 5.7 5.7"/></svg>
+                  </button>
+                </div>
+                <div class="combo-dropdown" id="pkgSeqDropdown" hidden></div>
+              </div>
+            </div>
+
+            <div class="server-loader-foot">
+              <div class="pkg-selected-area">
+                <div class="pkg-selected-chips" id="pkgSelectedChips"></div>
+                <div class="pkg-loader-hint" id="pkgLoaderHint">Select a Task to list its Bridge sequences, or paste <code>Task Sequence</code> directly.</div>
+              </div>
+              <button type="button" class="primary pkg-apply-btn" id="pkgApplyBtn" disabled>Apply</button>
+            </div>
+          </div>
+
+          <div class="json-drop-panel" id="modernJsonDropZone" role="button" tabindex="0" title="Drag &amp; drop raw .json sequence file(s) here or click to browse">
+            <div class="meta-empty-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+            </div>
+            <div class="json-drop-title">Drag &amp; Drop <code>.json</code></div>
+            <div class="json-drop-sub">Drop raw sequence <code>.json</code> file(s) here or click to browse</div>
+          </div>
+        </div>
+
+        <div id="metaPanel" class="meta-panel">
+          <div class="meta-head-bar">
+            <div class="meta-pkg-summary">
+              <span class="meta-block-title" style="margin:0;">Sequence Info (0)</span>
+              <span class="pill">Total Frame Check: 0 / 0</span>
+              <span class="ffp-hint">Click any row to inspect</span>
+            </div>
+            <div class="meta-done-summary">
+              <button type="button" class="meta-add-files-btn" title="Drop .json files onto Sequence Info or click to add">
+                <svg class="ui-ico" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="3.5" x2="8" y2="12.5"/><line x1="3.5" y1="8" x2="12.5" y2="8"/></svg>
+                <span>Add .json</span>
+              </button>
+            </div>
+          </div>
+          <div class="meta-table-wrap">
+            <table class="meta-seq-table">
+              <thead><tr>
+                <th>#</th><th>SEQUENCE</th><th>PACKAGE</th><th>TOTAL FRAMES</th><th>MISS FRAMES</th><th>CHECK FRAMES</th><th>ERRORS</th><th>START → END</th><th>STATUS</th><th>ACTION</th>
+              </tr></thead>
+              <tbody>
+                <tr>
+                  <td colspan="10" class="meta-empty-drop-cell">
+                    <div class="meta-empty-drop" role="button" tabindex="0" title="Drag &amp; drop raw .json file(s) here or click to browse">
+                      <div class="meta-drop-progress-fill" id="metaDropProgressFill"></div>
+                      <div class="meta-empty-icon" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                      </div>
+                      <div class="meta-empty-title">Drag &amp; Drop or Add <code>.json</code></div>
+                      <div class="meta-empty-sub">Drop raw <code>.json</code> sequence file(s) here or click to browse — checks run automatically</div>
+                    </div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="error-box" id="errorBox" role="alert"></div>
+      </div>
+
+      <div id="summary" hidden>
+        <div id="warnings"></div>
+        <div id="filterFrameProcess" class="card ffp-card"></div>
+        <div id="resultsContainer" class="split-sections"></div>
+      </div>
+    </section>
+
+    <!-- Tab 2: Old Interface (Original Korean UI, Strictly Light Mode) -->
+    <section id="oldView" class="view-pane old-view" role="tabpanel" aria-labelledby="tabOld">
+      <div class="old-header">
+        <h1>Cuboid 검수 도구</h1>
+        <button type="button" class="old-theme-toggle" id="oldThemeToggle" title="Filter Invert 라이트/다크 전환">다크</button>
+      </div>
+
+      <div class="old-panel">
+        <h2>시퀀스 JSON 파일로 검수 실행</h2>
+        <div class="drop-zone" id="oldDropZone" tabindex="0" role="button" aria-label="Raw JSON 파일 드래그 앤 드롭 또는 클릭하여 선택">
+          <input type="file" id="oldFileInput" accept=".json,application/json" multiple />
+          <div id="oldDropZoneContent">
+            <div class="drop-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+            </div>
+            <div class="drop-title">여기에 raw 시퀀스 <code>.json</code> 파일을 드래그 앤 드롭하세요</div>
+            <div class="drop-sub">또는 클릭하여 파일 선택 — 로드된 시퀀스만 자동으로 검수합니다</div>
+          </div>
+        </div>
+
+        <div class="old-row" style="margin-top: 14px;">
+          <button type="button" class="old-btn-primary" id="oldRunBtn">검수 실행</button>
+          <button type="button" class="old-btn-secondary" id="oldClearBtn" style="display:none">파일 초기화</button>
+        </div>
+
+        <div class="old-status" id="oldStatusLine"></div>
+
+        <div class="old-close-warning" id="oldCloseWarning" hidden>
+          <span class="dot"></span>
+          <span>진행 중입니다 — 이 창(브라우저 탭)과 서버 콘솔 창을 닫지 마세요. 닫으면 검수가 중단됩니다.</span>
+        </div>
+
+        <div class="old-progress-line" id="oldProgressLine"></div>
+        <div class="old-progress-bar-track" id="oldProgressBarTrack" hidden>
+          <div class="old-progress-bar-fill" id="oldProgressBarFill"></div>
+        </div>
+      </div>
+
+      <div id="oldResultsContainer"></div>
+    </section>
+
+    <!-- Tab 3: Data Storage (Uploaded CSV/XLSX Package ID History & Directory) -->
+    <section id="storageView" class="view-pane" role="tabpanel" aria-labelledby="tabStorage">
+      <div class="header-bar">
+        <div>
+          <h1 class="app-title">
+            <span class="app-logo-mark" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.66 3.58 3 8 3s8-1.34 8-3V6"/><path d="M4 12c0 1.66 3.58 3 8 3s8-1.34 8-3"/></svg>
+            </span>
+            <span>Data Storage</span>
+          </h1>
+        </div>
+        <button type="button" class="theme-toggle" id="storageThemeToggle" aria-label="Toggle color theme" title="Switch to Light mode">
+          <span class="theme-toggle-icon" aria-hidden="true"></span>
+          <span class="theme-toggle-label">Light</span>
+        </button>
+      </div>
+
+      <div class="card">
+        <input type="file" id="dsFileInput" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden />
+        <div class="ds-dropzone" id="dsDropZone" role="button" tabindex="0" title="Drag &amp; drop .csv or .xlsx Package ID sheet here or click to upload">
+          <div class="meta-empty-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+          </div>
+          <div class="meta-empty-title">Upload <code>.csv</code> or <code>.xlsx</code> to Data Storage</div>
+          <div class="meta-empty-sub">Supports multi-vendor <code>PackID</code> sheets (e.g. <code>INS_PJT64_Cuboid_Outsource</code>) or 2-column <code>Task, PackageID</code> CSVs. Uploading sets only the newest file active.</div>
+        </div>
+        <div class="ds-feedback" id="dsFeedback" hidden></div>
+      </div>
+
+      <div class="card ds-section-card">
+        <div class="ds-card-head">
+          <div>
+            <h2 class="ds-card-title">Upload History</h2>
+            <p class="ds-card-sub">Stored in <code>DataStorage/</code>. Only the active file feeds Task search; click <strong>Use</strong> on any older file to switch back.</p>
+          </div>
+          <span class="pill" id="dsHistoryCountPill">0 file(s)</span>
+        </div>
+        <div class="meta-table-wrap">
+          <table class="meta-seq-table ds-history-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>FILE NAME</th>
+                <th>UPLOADED AT</th>
+                <th>TASKS</th>
+                <th>VENDORS</th>
+                <th>STATUS</th>
+                <th>ACTION</th>
+              </tr>
+            </thead>
+            <tbody id="dsHistoryBody">
+              <tr><td colspan="7" class="meta-empty">No files uploaded yet.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card ds-section-card">
+        <div class="ds-card-head">
+          <div>
+            <h2 class="ds-card-title">Task → Package ID Directory</h2>
+            <p class="ds-card-sub" id="dsPreviewLabel">Upload or select a file above to inspect Task mappings.</p>
+          </div>
+          <div class="ds-dir-tools">
+            <span class="pill ds-index-status-pill" id="dsIndexStatusPill" title="Bridge Sequence Index coverage for reverse search">Seq Index: 0/0</span>
+            <button type="button" class="secondary ds-row-btn" id="dsSyncIndexBtn" title="Fetch/refresh sequence lists from Bridge for reverse lookup">Sync Index</button>
+            <button type="button" class="primary ds-row-btn" id="dsAddTaskToggleBtn" title="Add a new Task -> Package ID entry to this file" disabled>+ Add Task</button>
+            <input type="text" id="dsSearchInput" class="combo-input ds-search-input" placeholder="Filter by Task, Vendor, or UUID..." />
+            <span class="pill" id="dsTaskCountPill">0 task(s)</span>
+          </div>
+        </div>
+        <div class="ds-add-form" id="dsAddTaskForm" hidden>
+          <input type="text" id="dsNewTaskInput" class="combo-input ds-add-input" autocomplete="off" spellcheck="false" placeholder="Task (e.g. Cuboid_D1207)" />
+          <input type="text" id="dsNewVendorInput" class="combo-input ds-add-input" autocomplete="off" spellcheck="false" placeholder="Vendor (optional)" />
+          <input type="text" id="dsNewPkgInput" class="combo-input ds-add-input ds-add-uuid" autocomplete="off" spellcheck="false" placeholder="Package ID (UUID)" />
+          <button type="button" class="primary ds-row-btn" id="dsSaveNewTaskBtn">Save</button>
+          <button type="button" class="secondary ds-row-btn" id="dsCancelNewTaskBtn">Cancel</button>
+        </div>
+        <div class="meta-table-wrap ds-dir-table-wrap">
+          <table class="meta-seq-table ds-dir-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>TASK</th>
+                <th>VENDOR</th>
+                <th>PACKAGE ID</th>
+                <th>ACTION</th>
+              </tr>
+            </thead>
+            <tbody id="dsTaskTableBody">
+              <tr><td colspan="5" class="meta-empty">No Task mappings loaded.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card ds-section-card">
+        <div class="ds-card-head">
+          <div>
+            <h2 class="ds-card-title">Edit Log</h2>
+            <p class="ds-card-sub">All edits are recorded strictly inside <code>DataStorage/</code> (original uploaded files remain untouched).</p>
+          </div>
+          <div class="ds-dir-tools">
+            <label class="ds-log-scope-lbl"><input type="checkbox" id="dsLogScopeToggle" /> Current file only</label>
+            <span class="pill" id="dsLogCountPill">0 log(s)</span>
+          </div>
+        </div>
+        <div class="meta-table-wrap ds-log-table-wrap">
+          <table class="meta-seq-table ds-log-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>TIME</th>
+                <th>ACTION</th>
+                <th>FILE</th>
+                <th>DETAILS</th>
+              </tr>
+            </thead>
+            <tbody id="dsLogTableBody">
+              <tr><td colspan="5" class="meta-empty">No edit logs yet.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,86 @@
+# Allowed dimension ranges per sub_class (unit: meters)
+#
+# Ratio/Class check flags objects whose width/height/length fall outside these bounds.
+# Restart the server after editing values for changes to take effect.
+# If an axis is omitted, that axis is not checked.
+#
+# 2026-09-28: Applied min/max values from OD_inspect_tool_v6/config/dimensions.yaml.
+#   - Legacy classes not in dimensions.yaml (BARRIER_GATE/SITTING/RIDER_CYCLE/SINGLE/STACKED) keep previous values.
+#   - Classes added from dimensions.yaml: NO_PARKING_SIGN_CIRCLE/SQUARE, UNKNOWN_PILLAR.
+#   - min values are enforced as active lower bounds.
+#
+# 2026-10-20: Aligned with labeling config.json (OD_config_only/20260618_split_v3_config/*/98_config/config.json) size_ranges.
+#   Legacy names not present in config.json (SITTING/RIDER_CYCLE/SINGLE/STACKED/BARRIER_GATE) are preserved.
+# 2026-12-02: Synced new/relaxed subclasses & aliases with updated ToolOrg (`index-web-tool.js` `sizeRanges`).
+
+ranges:
+  # Vehicles
+  UNKNOWN_VEHICLE:  { width: [1.0, 2.8], height: [1.2, 3], length: [3.3, 5] }
+  SEDAN:            { width: [1.5, 2.1], height: [1.2, 1.8], length: [3.937, 4.663] }
+  SUV:              { width: [1.6, 2.2], height: [1.349, 1.971], length: [4.4, 5] }
+  VAN:              { width: [1.61, 2.21], height: [1.393, 2.327], length: [3.99, 5.65] }
+  COMPACT:          { width: [1.338, 1.982], height: [1.157, 1.883], length: [2.924, 4.276] }
+  TRUCK:            { width: [1.4, 3.3], height: [1.4, 4.7], length: [3, 22] }
+  BUS:              { width: [1.474, 4.18], height: [1.86, 4.86], length: [6.044, 19.782] }
+  SPECIAL:          { width: [1.4, 3.3], height: [1.4, 4.7], length: [3, 22] }
+
+  # Persons
+  UNKNOWN_PERSON:   { width: [0.2, 1.5], height: [0.7, 2.2], length: [0.2, 1.5] }
+  SITTING:          { width: [0.2, 1.5], height: [0.7, 2.2], length: [0.2, 1.5] }
+  ADULT_PEDESTRIAN: { width: [0.2, 1.2], height: [0.8, 2.1], length: [0.2, 1.2] }
+  CHILD_PEDESTRIAN: { width: [0.2, 1.2], height: [0.8, 2.1], length: [0.2, 1.2] }
+  MOTORCYCLE_RIDER: { width: [0.253, 1.187], height: [0.715, 2.027], length: [0.23, 1.301] }
+  BICYCLE_RIDER:    { width: [0.253, 1.187], height: [0.715, 2.027], length: [0.23, 1.301] }
+  RIDER_CYCLE:      { width: [0.3, 1.5], height: [0.6, 2.2], length: [0.3, 1.5] }
+  MOBILITY_RIDER:   { width: [0.253, 1.187], height: [0.715, 2.027], length: [0.23, 1.301] }
+
+  # Two-wheelers (Cycles)
+  UNKNOWN_CYCLE:    { width: [0.3, 1.3], height: [0.5, 2], length: [0.3, 3] }
+  MOTORCYCLE:       { width: [0.2, 1.3], height: [0.5, 2], length: [0.8, 2.7] }
+  BICYCLE:          { width: [0.2, 1.3], height: [0.5, 1.9], length: [0.8, 2.7] }
+
+  # Personal Mobility
+  UNKNOWN_MOBILITY: { width: [0.2, 1.1], height: [0.4, 1.5], length: [0.7, 1.5] }
+  KICK_SCOOTER:     { width: [0.109, 0.731], height: [0.88, 1.48], length: [0.775, 1.605] }
+  WHEELCHAIR:       { width: [0.39, 0.99], height: [0.54, 1.14], length: [0.565, 1.395] }
+
+  # Carts
+  UNKNOWN_CART:     { width: [0.3, 1.8], height: [0.3, 1.5], length: [0.3, 2.2] }
+  SHOPPING_SINGLE:  { width: [0.333, 1.116], height: [0.76, 1.36], length: [0.625, 1.675] }
+  SINGLE:           { width: [0.6, 1.0], height: [0.9, 1.4], length: [0.9, 1.5] }
+  SHOPPING_STACKED: { width: [0.323, 1.257], height: [0.78, 1.38], length: [1.2, 5] }
+  STACKED:          { width: [0.6, 1.0], height: [0.9, 1.4] }
+
+  # Parking Obstacles
+  UNKNOWN_PARKING_OBSTACLE: { width: [0.1, 3.2], height: [0.05, 2.2], length: [0.1, 3.2] }
+  CONE:             { width: [0.1, 0.68], height: [0.42, 1.02], length: [0.1, 0.68] }
+  BOLLARD:          { width: [0.1, 0.5], height: [0.477, 1.077], length: [0.1, 0.5] }
+  BOLLARD_CIRCLE:   { width: [0.1, 0.8], height: [0.3, 1.5], length: [0.1, 0.8] }
+  BOLLARD_SQUARE:   { width: [0.1, 1.0], height: [0.3, 1.3], length: [0.1, 1.0] }
+  BOLLARD_U:        { width: [0.737, 2.378], height: [0.337, 0.937], length: [0.1, 0.48] }
+  NO_PARKING_SIGN:  { width: [0.25, 0.6], height: [0.5, 1.4], length: [0.25, 0.6] }
+  NO_PARKING_SIGN_CIRCLE: { width: [0.05, 0.94], height: [0.4, 1.7], length: [0.05, 0.9] }
+  NO_PARKING_SIGN_SQUARE: { width: [0.05, 0.94], height: [0.4, 1.7], length: [0.05, 0.9] }
+  PILLAR:           { width: [0.37, 1.556], height: [1.5, 100], length: [0.22, 1.296] }
+  PILLAR_CIRCLE:    { width: [0.39, 0.99], height: [1.5, 100], length: [0.369, 0.991] }
+  UNKNOWN_PILLAR:   { width: [0.2, 4.0], height: [1.75, 100], length: [0.2, 4.0] }
+  STOPPER:          { width: [0, 1.2], height: [0, 0.6], length: [0, 0.7] }
+  SPEED_BUMP:       { width: [2.53, 8.28], height: [0.1, 0.4], length: [1.029, 3.666] }
+  BARRIER_GATE:     { width: [0.3, 4.0], height: [1.0, 5.0], length: [0.6, 3.0] }
+  PARKING_LOCKER:   { width: [0.19, 1.242], height: [0.1, 0.4], length: [0.1, 0.9] }
+
+  # Gate arms (open/close/moving_bar) rotate horizontally, so the longest axis
+  # is stored as height rather than length (measured height 2.3~3.9m, length 0.1~0.5m).
+  PARKING_GATE_BODY: { width: [0, 1], height: [0, 1.7], length: [0, 1] }
+  OPEN_BAR:         { width: [0.2, 2], height: [1, 8], length: [0.1, 0.6] }
+  CLOSE_BAR:        { width: [1, 6], height: [0, 2], length: [0.1, 0.6] }
+  MOVING_BAR:       { width: [0.3, 6], height: [1, 4.5], length: [0.1, 0.6] }
+  STOPPER_LONG:     { width: [0.6, 2.2], height: [0.1, 0.24], length: [0.1, 0.3] }
+
+# Map legacy or variant class names to the canonical names above.
+aliases:
+  NO_PARK_SIGN: NO_PARKING_SIGN
+  NO_PARK_SIGN_CIRCLE: NO_PARKING_SIGN_CIRCLE
+  NO_PARK_SIGN_SQUARE: NO_PARKING_SIGN_SQUARE
+  PILLAR_UNKNOWN: UNKNOWN_PILLAR
+  SPEEDBUMP: SPEED_BUMP

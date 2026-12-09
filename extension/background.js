@@ -1,0 +1,366 @@
+'use strict';
+
+const ADO_URL_MATCHES = ['https://ado.treed.ai/*'];
+const CVC_URL_MATCHES = ['http://127.0.0.1:5050/*', 'http://localhost:5050/*'];
+const ADO_HOME_URL = 'https://ado.treed.ai/';
+
+const adoStateByTab = new Map(); // tabId -> { sequenceName, frameText, hasIdentityModal, updatedAt }
+const openingByTab = new Map();  // tabId -> sequenceName
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function parseVivaldiGroup(tab, stackLabels) {
+  let groupId = typeof tab.groupId === 'number' ? tab.groupId : -1;
+  let groupTitle = '';
+  let groupColor = '';
+
+  if (groupId >= 0 && chrome.tabGroups && typeof chrome.tabGroups.get === 'function') {
+    try {
+      const grp = await chrome.tabGroups.get(groupId);
+      if (grp) {
+        groupTitle = String(grp.title || '').trim() || `Group #${groupId}`;
+        groupColor = String(grp.color || '');
+      }
+    } catch {
+      // Vivaldi may report unsupported groupId or non-Chromium group state.
+    }
+  }
+
+  // Vivaldi native Tab Stacks expose `vivExtData` with a JSON payload containing `group`
+  if (!groupTitle && typeof tab.vivExtData === 'string' && tab.vivExtData) {
+    try {
+      const ext = JSON.parse(tab.vivExtData);
+      if (ext && ext.group) {
+        const key = String(ext.group);
+        if (!stackLabels.has(key)) {
+          stackLabels.set(key, `Stack ${stackLabels.size + 1}`);
+        }
+        groupTitle = stackLabels.get(key);
+      }
+    } catch {
+      // Ignore unparseable vivExtData.
+    }
+  }
+
+  return { groupId, groupTitle, groupColor };
+}
+
+async function focusVivaldiTab(tabId) {
+  const tab = await chrome.tabs.get(tabId);
+  if (tab && typeof tab.windowId === 'number') {
+    await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+  }
+  await chrome.tabs.update(tabId, { active: true });
+  return tab;
+}
+
+function waitForTabComplete(tabId, timeoutMs = 22000) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let timer = null;
+
+    function cleanup() {
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      chrome.tabs.onRemoved.removeListener(onRemoved);
+      if (timer) clearTimeout(timer);
+    }
+
+    function done(tab) {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(tab);
+    }
+
+    function fail(err) {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    }
+
+    function onUpdated(updatedId, changeInfo, tab) {
+      if (updatedId !== tabId) return;
+      if ((changeInfo.status === 'complete' || (tab && tab.status === 'complete')) && tab && !tab.discarded) {
+        done(tab);
+      }
+    }
+
+    function onRemoved(removedId) {
+      if (removedId === tabId) {
+        fail(new Error('Target ado.treed.ai tab was closed.'));
+      }
+    }
+
+    chrome.tabs.onUpdated.addListener(onUpdated);
+    chrome.tabs.onRemoved.addListener(onRemoved);
+
+    timer = setTimeout(() => {
+      chrome.tabs.get(tabId)
+        .then((tab) => {
+          if (tab && !tab.discarded) done(tab);
+          else fail(new Error('Timed out waiting for ado.treed.ai tab to finish loading.'));
+        })
+        .catch(() => fail(new Error('Target ado.treed.ai tab is no longer available.')));
+    }, timeoutMs);
+
+    chrome.tabs.get(tabId)
+      .then((tab) => {
+        if (tab && tab.status === 'complete' && !tab.discarded) {
+          done(tab);
+        }
+      })
+      .catch((err) => fail(err));
+  });
+}
+
+function sendTabMessageWithTimeout(tabId, message, timeoutMs = 1000) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve(null);
+      }
+    }, timeoutMs);
+
+    try {
+      chrome.tabs.sendMessage(tabId, message, (resp) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (chrome.runtime.lastError) {
+          resolve(null);
+          return;
+        }
+        resolve(resp || null);
+      });
+    } catch {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve(null);
+      }
+    }
+  });
+}
+
+async function ensureAdoContentScript(tabId) {
+  const tab = await chrome.tabs.get(tabId);
+  if (tab.discarded) {
+    await focusVivaldiTab(tabId);
+    await waitForTabComplete(tabId, 25000);
+    await sleep(500);
+  } else if (tab.status !== 'complete') {
+    await waitForTabComplete(tabId, 25000);
+    await sleep(500);
+  }
+
+  let ping = await sendTabMessageWithTimeout(tabId, { action: 'ado_ping' }, 1200);
+  if (ping && ping.ok) {
+    if (ping.state) adoStateByTab.set(tabId, { ...ping.state, updatedAt: Date.now() });
+    return ping.state || {};
+  }
+
+  await chrome.scripting.executeScript({
+    target: { tabId },
+    files: ['content-ado.js'],
+  });
+  await sleep(180);
+
+  ping = await sendTabMessageWithTimeout(tabId, { action: 'ado_ping' }, 2500);
+  if (ping && ping.ok) {
+    if (ping.state) adoStateByTab.set(tabId, { ...ping.state, updatedAt: Date.now() });
+    return ping.state || {};
+  }
+  throw new Error('Could not attach to ado.treed.ai tab script. Try refreshing that tab once.');
+}
+
+async function collectAdoTabs(senderWindowId) {
+  const rawTabs = await chrome.tabs.query({ url: ADO_URL_MATCHES });
+  const stackLabels = new Map();
+
+  // First pass collects Vivaldi stack IDs deterministically in window/index order
+  const ordered = [...rawTabs].sort((a, b) => (a.windowId - b.windowId) || (a.index - b.index));
+  const results = await Promise.all(ordered.map(async (tab) => {
+    const grp = await parseVivaldiGroup(tab, stackLabels);
+    let st = adoStateByTab.get(tab.id) || null;
+    if (!tab.discarded && tab.status === 'complete') {
+      const ping = await sendTabMessageWithTimeout(tab.id, { action: 'ado_ping' }, 800);
+      if (ping && ping.ok && ping.state) {
+        st = { ...ping.state, updatedAt: Date.now() };
+        adoStateByTab.set(tab.id, st);
+      }
+    }
+    return {
+      tabId: tab.id,
+      windowId: tab.windowId,
+      index: tab.index,
+      title: tab.title || 'ado.treed.ai',
+      url: tab.url || ADO_HOME_URL,
+      active: Boolean(tab.active),
+      pinned: Boolean(tab.pinned),
+      discarded: Boolean(tab.discarded),
+      sameWindow: typeof senderWindowId === 'number' ? tab.windowId === senderWindowId : false,
+      groupId: grp.groupId,
+      groupTitle: grp.groupTitle,
+      groupColor: grp.groupColor,
+      sequenceName: (st && st.sequenceName) || '',
+      frameText: (st && st.frameText) || '',
+      hasIdentityModal: Boolean(st && st.hasIdentityModal),
+      openingSequence: openingByTab.get(tab.id) || '',
+    };
+  }));
+
+  results.sort((a, b) => {
+    if (a.sameWindow !== b.sameWindow) return a.sameWindow ? -1 : 1;
+    if (a.windowId !== b.windowId) return a.windowId - b.windowId;
+    return a.index - b.index;
+  });
+  return results;
+}
+
+let broadcastTimer = null;
+async function broadcastTabsStateNow() {
+  try {
+    const cvcTabs = await chrome.tabs.query({ url: CVC_URL_MATCHES });
+    if (!cvcTabs.length) return;
+    const senderWin = cvcTabs[0].windowId;
+    const tabs = await collectAdoTabs(senderWin);
+    for (const ct of cvcTabs) {
+      chrome.tabs.sendMessage(ct.id, { type: 'ado_tabs_state', tabs }, () => {
+        void chrome.runtime.lastError;
+      });
+    }
+  } catch {
+    // Ignore errors during browser startup/shutdown.
+  }
+}
+
+function scheduleBroadcastTabsState() {
+  if (broadcastTimer) return;
+  broadcastTimer = setTimeout(() => {
+    broadcastTimer = null;
+    broadcastTabsStateNow();
+  }, 150);
+}
+
+async function handleOpenSequence(payload, senderWindowId) {
+  const packageId = String((payload && payload.packageId) || '').trim();
+  const sequenceName = String((payload && payload.sequenceName) || '').trim();
+  const startFrame = Math.max(1, Number((payload && payload.startFrame) || 1) || 1);
+  const createNewTab = Boolean(payload && payload.createNewTab);
+  const forceReload = Boolean(payload && payload.forceReload);
+  const targetTabId = payload && payload.targetTabId != null ? Number(payload.targetTabId) : null;
+
+  if (!packageId || !sequenceName) {
+    return { ok: false, error: 'Missing packageId or sequenceName.' };
+  }
+
+  let tabId = null;
+  if (createNewTab || !targetTabId) {
+    const created = await chrome.tabs.create({
+      url: ADO_HOME_URL,
+      windowId: typeof senderWindowId === 'number' ? senderWindowId : undefined,
+      active: true,
+    });
+    tabId = created.id;
+    await focusVivaldiTab(tabId);
+    await waitForTabComplete(tabId, 25000);
+    await sleep(500);
+  } else {
+    tabId = targetTabId;
+    await focusVivaldiTab(tabId);
+    await sleep(250);
+  }
+
+  const curState = await ensureAdoContentScript(tabId);
+  if (!forceReload && curState && curState.sequenceName && curState.sequenceName.toLowerCase() === sequenceName.toLowerCase()) {
+    await broadcastTabsStateNow();
+    return { ok: true, tabId, alreadyOpen: true, sequenceName: curState.sequenceName, state: curState };
+  }
+
+  openingByTab.set(tabId, sequenceName);
+  scheduleBroadcastTabsState();
+
+  try {
+    const resp = await sendTabMessageWithTimeout(
+      tabId,
+      { action: 'ado_open_sequence', packageId, sequenceName, startFrame, forceReload },
+      75000
+    );
+    if (!resp) {
+      return { ok: false, error: 'Timed out waiting for ado.treed.ai tab to open sequence.' };
+    }
+    if (resp.state) {
+      adoStateByTab.set(tabId, { ...resp.state, updatedAt: Date.now() });
+    }
+    return { ...resp, tabId };
+  } finally {
+    openingByTab.delete(tabId);
+    scheduleBroadcastTabsState();
+  }
+}
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  const had = adoStateByTab.delete(tabId) || openingByTab.delete(tabId);
+  if (had) scheduleBroadcastTabsState();
+  else scheduleBroadcastTabsState();
+});
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (changeInfo.url && !String(changeInfo.url).startsWith('https://ado.treed.ai/')) {
+    if (adoStateByTab.delete(tabId) || openingByTab.delete(tabId)) {
+      scheduleBroadcastTabsState();
+    }
+    return;
+  }
+  if (tab && String(tab.url || '').startsWith('https://ado.treed.ai/') && (changeInfo.status === 'complete' || changeInfo.discarded === false)) {
+    scheduleBroadcastTabsState();
+  }
+});
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!msg || !msg.action) return false;
+  const senderTabId = sender && sender.tab ? sender.tab.id : null;
+  const senderWinId = sender && sender.tab ? sender.tab.windowId : undefined;
+
+  if (msg.action === 'ado_state_update' && senderTabId != null) {
+    const st = msg.state || {};
+    adoStateByTab.set(senderTabId, { ...st, updatedAt: Date.now() });
+    if (st.sequenceName && openingByTab.get(senderTabId) === st.sequenceName) {
+      openingByTab.delete(senderTabId);
+    }
+    scheduleBroadcastTabsState();
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  if (msg.action === 'list_ado_tabs') {
+    collectAdoTabs(senderWinId)
+      .then((tabs) => sendResponse({ ok: true, version: '1.0.0', tabs }))
+      .catch((err) => sendResponse({ ok: false, error: (err && err.message) || 'Failed to list Vivaldi tabs.' }));
+    return true;
+  }
+
+  if (msg.action === 'focus_ado_tab') {
+    const tabId = Number(msg.payload && msg.payload.tabId);
+    if (!tabId) {
+      sendResponse({ ok: false, error: 'Missing tabId.' });
+      return false;
+    }
+    focusVivaldiTab(tabId)
+      .then(() => sendResponse({ ok: true, tabId }))
+      .catch((err) => sendResponse({ ok: false, error: (err && err.message) || 'Failed to focus tab.' }));
+    return true;
+  }
+
+  if (msg.action === 'open_sequence') {
+    handleOpenSequence(msg.payload || {}, senderWinId)
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: (err && err.message) || 'Failed to open sequence on ado.treed.ai.' }));
+    return true;
+  }
+
+  return false;
+});

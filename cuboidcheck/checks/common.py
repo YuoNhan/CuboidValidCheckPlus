@@ -1,0 +1,261 @@
+"""Shared decision rules and sorting helpers used across validation modules."""
+
+import re
+
+
+def extract_object_list(data):
+    """Return None if data does not follow the object_list schema."""
+    if isinstance(data, dict) and isinstance(data.get("object_list"), list):
+        return data["object_list"]
+    return None
+
+
+def is_visible(obj) -> bool:
+    """Consider an object visible if at least one camera bbox is present."""
+    cameras = obj.get("cameras")
+    if not cameras:
+        return False
+    return any(cam.get("bbox") is not None for cam in cameras)
+
+
+CAM_ORDER = ("front", "rear", "left", "right")
+
+CLASS_LABELS = (
+    "Unspecified",
+    "Vehicle",
+    "Person",
+    "Cycle",
+    "Mobility",
+    "Cart",
+    "Parking Obstacle",
+)
+
+CATEGORY_TO_CLASS = {
+    "vehicle": "Vehicle",
+    "person": "Person",
+    "cycle": "Cycle",
+    "mobility": "Mobility",
+    "cart": "Cart",
+    "parking_obstacle": "Parking Obstacle",
+    "parking obstacle": "Parking Obstacle",
+    "parking_outside": "Parking Obstacle",
+    "parking outside": "Parking Obstacle",
+    "traffic_facility": "Parking Obstacle",
+}
+
+SUBCLASS_TO_CLASS = {
+    # Vehicle
+    "unknown_vehicle": "Vehicle",
+    "sedan": "Vehicle",
+    "suv": "Vehicle",
+    "van": "Vehicle",
+    "compact": "Vehicle",
+    "truck": "Vehicle",
+    "bus": "Vehicle",
+    "special": "Vehicle",
+    # Person
+    "unknown_person": "Person",
+    "sitting": "Person",
+    "adult_pedestrian": "Person",
+    "child_pedestrian": "Person",
+    "unknown_rider": "Person",
+    "motorcycle_rider": "Person",
+    "bicycle_rider": "Person",
+    "rider_cycle": "Person",
+    "mobility_rider": "Person",
+    # Cycle
+    "unknown_cycle": "Cycle",
+    "motorcycle": "Cycle",
+    "bicycle": "Cycle",
+    # Mobility
+    "unknown_mobility": "Mobility",
+    "kick_scooter": "Mobility",
+    "wheelchair": "Mobility",
+    # Cart
+    "unknown_cart": "Cart",
+    "shopping_single": "Cart",
+    "single": "Cart",
+    "shopping_stacked": "Cart",
+    "stacked": "Cart",
+    # Parking Obstacle
+    "unknown_parking_obstacle": "Parking Obstacle",
+    "cone": "Parking Obstacle",
+    "bollard": "Parking Obstacle",
+    "bollard_circle": "Parking Obstacle",
+    "bollard_square": "Parking Obstacle",
+    "bollard_u": "Parking Obstacle",
+    "no_parking_sign": "Parking Obstacle",
+    "no_park_sign": "Parking Obstacle",
+    "no_parking_sign_circle": "Parking Obstacle",
+    "no_park_sign_circle": "Parking Obstacle",
+    "no_parking_sign_square": "Parking Obstacle",
+    "no_park_sign_square": "Parking Obstacle",
+    "pillar": "Parking Obstacle",
+    "pillar_circle": "Parking Obstacle",
+    "unknown_pillar": "Parking Obstacle",
+    "pillar_unknown": "Parking Obstacle",
+    "stopper": "Parking Obstacle",
+    "stopper_long": "Parking Obstacle",
+    "speed_bump": "Parking Obstacle",
+    "speedbump": "Parking Obstacle",
+    "barrier_gate": "Parking Obstacle",
+    "parking_locker": "Parking Obstacle",
+    "parking_gate": "Parking Obstacle",
+    "parking_gate_body": "Parking Obstacle",
+    "open_bar": "Parking Obstacle",
+    "close_bar": "Parking Obstacle",
+    "moving_bar": "Parking Obstacle",
+}
+
+
+def resolve_class(category="", sub_class="") -> str:
+    """Resolve raw category/sub_class into the 7 ToolOrg object classes."""
+    cat = str(category or "").strip().lower()
+    if cat in CATEGORY_TO_CLASS:
+        return CATEGORY_TO_CLASS[cat]
+    sub = str(sub_class or "").strip().lower()
+    if sub in SUBCLASS_TO_CLASS:
+        return SUBCLASS_TO_CLASS[sub]
+    return "Unspecified"
+
+
+def format_class_subclass(category="", sub_class="") -> str:
+    """Return '<Class> <subclass>' (or just '<Class>' when subclass is empty)."""
+    cls_name = resolve_class(category, sub_class)
+    sub = str(sub_class or "").strip().lower()
+    return f"{cls_name} {sub}" if sub else cls_name
+
+
+def visible_cameras_str(obj) -> str:
+    """Return ordered comma-separated visible camera names for an object."""
+    cams = {
+        c.get("name")
+        for c in (obj.get("cameras") or [])
+        if isinstance(c, dict) and c.get("bbox") is not None and c.get("name")
+    }
+    ordered = [c for c in CAM_ORDER if c in cams] + sorted(c for c in cams if c not in CAM_ORDER)
+    return ",".join(ordered)
+
+
+def safe_float(x):
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return None
+
+
+def natural_sort_key(file_name: str):
+    """Sort key ordering embedded numbers numerically (e.g. 9_ before 10_)."""
+    return [
+        int(part) if part.isdigit() else part.lower()
+        for part in re.split(r"(\d+)", str(file_name or ""))
+    ]
+
+
+def qrot(q, v):
+    """Rotate 3D vector `v` by quaternion `q = [x, y, z, w]`."""
+    tx, ty, tz = q[0], q[1], q[2]
+    w = q[3]
+    vx, vy, vz = v
+    cx = ty * vz - tz * vy
+    cy = tz * vx - tx * vz
+    cz = tx * vy - ty * vx
+    mx = cx + vx * w
+    my = cy + vy * w
+    mz = cz + vz * w
+    sx = ty * mz - tz * my
+    sy = tz * mx - tx * mz
+    sz = tx * my - ty * mx
+    return [vx + 2.0 * sx, vy + 2.0 * sy, vz + 2.0 * sz]
+
+
+def error_row_sort_key(row: dict, *, include_error_type: bool = False):
+    """Canonical sort key for validation error rows."""
+    pkg = row.get("package") or row.get("delivery") or ""
+    seq = row.get("sequence") or ""
+    frame = row.get("frame") if row.get("frame") is not None else (row.get("set_num") or 0)
+    tid_raw = row.get("tracking_id")
+    tid_str = "" if tid_raw is None else str(tid_raw)
+    tid_num = int(tid_str) if tid_str.isdigit() else 10 ** 9
+    if include_error_type:
+        return (pkg, seq, frame, tid_num, tid_str, row.get("error_type") or "")
+    return (pkg, seq, frame, tid_num, tid_str)
+
+
+_NON_CALIB_FILE_GROUPS = frozenset(
+    {"ANNOTATION", "IMAGE", "PCD", "REVIEW_BOX", "GT", "DESKEWING_PCD"}
+)
+
+
+def find_calibration_entries(files):
+    """Locate calibration file entries in a Bridge sequence `files` dict."""
+    if not isinstance(files, dict):
+        return []
+
+    direct = files.get("CALIBRATION")
+    if isinstance(direct, list):
+        valid = [e for e in direct if isinstance(e, dict) and e.get("fileId")]
+        if valid:
+            return valid
+
+    for key, entries in files.items():
+        if not isinstance(entries, list):
+            continue
+        ukey = str(key or "").strip().upper()
+        if ukey == "CALIBRATION" or "CALIB" in ukey:
+            valid = [e for e in entries if isinstance(e, dict) and e.get("fileId")]
+            if valid:
+                return valid
+
+    search_groups = []
+    if isinstance(files.get("CONFIG"), list):
+        search_groups.append(files.get("CONFIG"))
+    for key, entries in files.items():
+        ukey = str(key or "").strip().upper()
+        if ukey != "CONFIG" and ukey not in _NON_CALIB_FILE_GROUPS and isinstance(entries, list):
+            search_groups.append(entries)
+
+    matched = []
+    for entries in search_groups:
+        for entry in entries:
+            if not isinstance(entry, dict) or not entry.get("fileId"):
+                continue
+            fname = str(entry.get("fileName") or "").strip().lower()
+            if fname.endswith(".json") and "calib" in fname and fname != "config.json":
+                matched.append(entry)
+    return matched
+
+
+def resolve_live_files_map(client, seq_id, raw_files_map=None):
+    """Fetch live Bridge `files` map when `seq_id` is available, merging fallback calibration if needed."""
+    from ..bridge import BridgeError
+
+    seq_id_str = str(seq_id or "").strip()
+    fallback = raw_files_map if isinstance(raw_files_map, dict) else None
+    if not seq_id_str:
+        return fallback or {}
+
+    try:
+        live_files = client.list_files(seq_id_str)
+    except BridgeError:
+        if fallback and fallback.get("ANNOTATION"):
+            return fallback
+        raise
+
+    if isinstance(live_files, dict) and live_files.get("ANNOTATION"):
+        merged = dict(live_files)
+        if not find_calibration_entries(merged) and fallback:
+            fb_calib = find_calibration_entries(fallback)
+            if fb_calib:
+                merged["CALIBRATION"] = fb_calib
+        return merged
+
+    if fallback:
+        merged = dict(fallback)
+        if not find_calibration_entries(merged) and isinstance(live_files, dict):
+            live_calib = find_calibration_entries(live_files)
+            if live_calib:
+                merged["CALIBRATION"] = live_calib
+        return merged
+
+    return live_files if isinstance(live_files, dict) else {}
