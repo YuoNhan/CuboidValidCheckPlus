@@ -21,9 +21,15 @@ from urllib.parse import urlparse
 from flask import Flask, jsonify, redirect, request, send_from_directory
 
 from . import ado_rows, datastorage, seqfilter, settings
-from .bridge import BridgeClient, BridgeError, CheckCancelled
+from .bridge import BridgeClient, BridgeError, CheckCancelled, FileNotStored
 from .checks import autofix
-from .checks.common import error_row_sort_key
+from .checks.common import (
+    error_row_sort_key,
+    extract_object_list,
+    natural_sort_key,
+    resolve_live_files_map,
+)
+from .checks.validation import set_num_from_name
 from .pipeline import (
     load_resources,
     run_all_checks,
@@ -108,16 +114,17 @@ def _page_of_request():
 
 @app.before_request
 def _security_and_running_guard():
-    if request.method in ("POST", "PUT", "DELETE") and request.path.startswith("/api/"):
+    if request.path.startswith("/api/"):
         host_only = (request.host or "").split(":")[0].strip().lower()
         if host_only not in _ALLOWED_LOCAL_HOSTS:
             return jsonify({"error": "Non-local Host header blocked."}), 403
-        origin = request.headers.get("Origin")
-        referer = request.headers.get("Referer")
-        if origin and not _is_allowed_origin_or_referer(origin):
-            return jsonify({"error": "Cross-origin write request blocked."}), 403
-        if not origin and referer and not _is_allowed_origin_or_referer(referer):
-            return jsonify({"error": "Cross-origin write request blocked."}), 403
+        if request.method in ("POST", "PUT", "DELETE"):
+            origin = request.headers.get("Origin")
+            referer = request.headers.get("Referer")
+            if origin and not _is_allowed_origin_or_referer(origin):
+                return jsonify({"error": "Cross-origin write request blocked."}), 403
+            if not origin and referer and not _is_allowed_origin_or_referer(referer):
+                return jsonify({"error": "Cross-origin write request blocked."}), 403
 
     if request.method == "POST" and request.path in _CHECK_API_PATHS:
         _RUNNING["page"] = _page_of_request()
@@ -164,6 +171,13 @@ def _remember_result(resp):
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
     resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
     resp.headers.setdefault("Referrer-Policy", "same-origin")
+    if resp.mimetype == "text/html":
+        resp.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data:; font-src 'self' data:; connect-src 'self'; "
+            "object-src 'none'; base-uri 'self'; frame-ancestors 'self'",
+        )
 
     if resp.mimetype in _NO_CACHE_ASSET_MIMES:
         resp.headers.setdefault("Cache-Control", "no-cache")
@@ -785,6 +799,185 @@ def api_package_sequences():
         })
     except (ValueError, BridgeError) as e:
         return jsonify({"error": str(e)}), 400
+
+
+_SEQ_META_CACHE_LOCK = threading.Lock()
+_PKG_SEQS_CACHE = {}   # pkg_id -> (monotonic_ts, {seq_name_lower: sequenceId})
+_SEQ_ANN_CACHE = {}    # seq_id -> (monotonic_ts, sorted_ann_entries)
+_META_CACHE_TTL = 90.0
+_META_CACHE_MAX = 64
+
+
+def _trim_ttl_cache(cache_dict):
+    if len(cache_dict) <= _META_CACHE_MAX:
+        return
+    oldest = sorted(cache_dict.items(), key=lambda kv: kv[1][0])[: len(cache_dict) - _META_CACHE_MAX]
+    for k, _ in oldest:
+        cache_dict.pop(k, None)
+
+
+def _cached_seq_id(package_id: str, seq_name: str, force_refresh: bool = False):
+    now = time.monotonic()
+    pkg_key = str(package_id or "").strip().lower()
+    seq_low = str(seq_name or "").strip().lower()
+    if not pkg_key or not seq_low:
+        return None
+    if not force_refresh:
+        with _SEQ_META_CACHE_LOCK:
+            cached = _PKG_SEQS_CACHE.get(pkg_key)
+            if cached and (now - cached[0]) <= _META_CACHE_TTL:
+                return cached[1].get(seq_low)
+
+    seqs = client.list_sequences(package_id) or []
+    seq_map = {}
+    for s in seqs:
+        sn = str(s.get("sequenceName") or "").strip().lower()
+        sid = s.get("sequenceId")
+        if sn and sid:
+            seq_map[sn] = sid
+    with _SEQ_META_CACHE_LOCK:
+        _PKG_SEQS_CACHE[pkg_key] = (time.monotonic(), seq_map)
+        _trim_ttl_cache(_PKG_SEQS_CACHE)
+    return seq_map.get(seq_low)
+
+
+def _cached_ann_files(seq_id: str, force_refresh: bool = False):
+    now = time.monotonic()
+    sid_key = str(seq_id or "").strip()
+    if not sid_key:
+        return []
+    if not force_refresh:
+        with _SEQ_META_CACHE_LOCK:
+            cached = _SEQ_ANN_CACHE.get(sid_key)
+            if cached and (now - cached[0]) <= _META_CACHE_TTL:
+                return cached[1]
+
+    files = resolve_live_files_map(client, sid_key)
+    ann_files = sorted(
+        files.get("ANNOTATION") or [],
+        key=lambda f: natural_sort_key(f.get("fileName") or ""),
+    )
+    with _SEQ_META_CACHE_LOCK:
+        _SEQ_ANN_CACHE[sid_key] = (time.monotonic(), ann_files)
+        _trim_ttl_cache(_SEQ_ANN_CACHE)
+    return ann_files
+
+
+@app.route("/api/check_frame_object", methods=["GET"])
+def api_check_frame_object():
+    """Read-only live check for whether a tracking_id exists at a 1-based frame on Bridge."""
+    pkg_token = (request.args.get("package_id") or "").strip()
+    seq_name = (request.args.get("sequence") or "").strip()
+    tid_str = (request.args.get("tracking_id") or "").strip()
+    try:
+        frame_num = int((request.args.get("frame") or "").strip())
+    except ValueError:
+        return jsonify({"ok": False, "error": "Invalid frame number."}), 400
+
+    if not seq_name or frame_num < 1 or not tid_str:
+        return jsonify({"ok": False, "error": "Missing sequence, frame, or tracking_id."}), 400
+
+    if not pkg_token:
+        return jsonify({
+            "ok": False,
+            "fallback": True,
+            "reason": "no_package_id",
+            "frame": frame_num,
+            "tracking_id": tid_str,
+        })
+
+    try:
+        package_id, _ = datastorage.resolve_task_or_uuid(pkg_token)
+        seq_id = _cached_seq_id(package_id, seq_name)
+        if not seq_id:
+            return jsonify({
+                "ok": True,
+                "exists": False,
+                "frame_exists": False,
+                "total_frames": 0,
+                "frame": frame_num,
+                "tracking_id": tid_str,
+                "reason": "sequence_not_found",
+            })
+
+        def _find_entry(entries):
+            hit = next(
+                (f for f in entries if set_num_from_name(f.get("fileName") or "") == frame_num),
+                None,
+            )
+            if hit is None and 1 <= frame_num <= len(entries):
+                hit = entries[frame_num - 1]
+            return hit
+
+        ann_files = _cached_ann_files(seq_id)
+        target_entry = _find_entry(ann_files)
+        if not target_entry or not target_entry.get("fileId"):
+            ann_files = _cached_ann_files(seq_id, force_refresh=True)
+            target_entry = _find_entry(ann_files)
+
+        total_frames = len(ann_files)
+        if not target_entry or not target_entry.get("fileId"):
+            return jsonify({
+                "ok": True,
+                "exists": False,
+                "frame_exists": False,
+                "total_frames": total_frames,
+                "frame": frame_num,
+                "tracking_id": tid_str,
+                "reason": "frame_not_found",
+            })
+
+        try:
+            data = client.read_json(target_entry["fileId"])
+        except FileNotStored:
+            ann_files = _cached_ann_files(seq_id, force_refresh=True)
+            total_frames = len(ann_files)
+            target_entry = _find_entry(ann_files)
+            if not target_entry or not target_entry.get("fileId"):
+                return jsonify({
+                    "ok": True,
+                    "exists": False,
+                    "frame_exists": False,
+                    "total_frames": total_frames,
+                    "frame": frame_num,
+                    "tracking_id": tid_str,
+                    "reason": "file_not_stored",
+                })
+            try:
+                data = client.read_json(target_entry["fileId"])
+            except FileNotStored:
+                return jsonify({
+                    "ok": True,
+                    "exists": False,
+                    "frame_exists": False,
+                    "total_frames": total_frames,
+                    "frame": frame_num,
+                    "tracking_id": tid_str,
+                    "reason": "file_not_stored",
+                })
+
+        objs = extract_object_list(data) or []
+        found = any(
+            o.get("tracking_id") is not None and str(o.get("tracking_id")).strip() == tid_str
+            for o in objs
+        )
+        return jsonify({
+            "ok": True,
+            "exists": found,
+            "frame_exists": True,
+            "total_frames": total_frames,
+            "frame": frame_num,
+            "tracking_id": tid_str,
+            "file_name": target_entry.get("fileName") or "",
+        })
+    except (ValueError, BridgeError) as e:
+        return jsonify({
+            "ok": False,
+            "fallback": True,
+            "error": str(e),
+            "frame": frame_num,
+            "tracking_id": tid_str,
+        })
 
 
 def main():

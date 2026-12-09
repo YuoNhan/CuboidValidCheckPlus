@@ -14,7 +14,7 @@ Sequence-level deduplication (check_sequence):
 
 import re
 
-from .common import extract_object_list, is_visible, safe_float
+from .common import extract_object_list, format_compact_float, is_visible, safe_float
 from .ratio import normalize_sub_class
 
 TARGETS = {"cone", "bollard", "bollardcircle", "bollardsquare", "bollardu", "stopper", "parkinglocker"}
@@ -57,7 +57,7 @@ def _row(seq_name, set_num, sub_class, obj, dims, count):
         "tracking_id": "" if tid is None else tid,
         "sub_class": sub_class,
         "count": count,
-        "dims": f"{L:.3f} x {W:.3f} x {H:.3f}",
+        "dims": f"{format_compact_float(L)} x {format_compact_float(W)} x {format_compact_float(H)}",
         "camera": ",".join(cams),
     }
 

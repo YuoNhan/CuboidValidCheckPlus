@@ -17,19 +17,14 @@ from .checks.common import (
     CAM_ORDER,
     error_row_sort_key,
     format_class_subclass,
+    format_compact_float,
     resolve_class,
 )
 from .pipeline import load_resources
 
 
 def _fmt_bound(val) -> str:
-    if val is None:
-        return ""
-    try:
-        f = float(val)
-        return str(int(f)) if f.is_integer() else f"{f:g}"
-    except (TypeError, ValueError):
-        return str(val)
+    return format_compact_float(val, 2)
 
 
 CUBOID_MSG = {

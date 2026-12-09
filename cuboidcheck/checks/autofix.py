@@ -23,7 +23,7 @@ from .common import (
     safe_float,
 )
 from .ratio import normalize_sub_class
-from .tracking_attr import (
+from .heading import (
     ALL_HEADING_SUBS,
     CIRCLE_HEADING_SUBS,
     HEADING_SIZE_SYNC_TOL_M,

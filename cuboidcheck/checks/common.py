@@ -144,6 +144,20 @@ def safe_float(x):
         return None
 
 
+def format_compact_float(val, decimals: int = 2) -> str:
+    """Round a numeric value to at most `decimals` places and strip trailing zeros."""
+    if val is None:
+        return ""
+    try:
+        f = round(float(val), decimals)
+        if abs(f) < 1e-12:
+            f = 0.0
+        s = f"{f:.{decimals}f}".rstrip("0").rstrip(".")
+        return s or "0"
+    except (TypeError, ValueError):
+        return str(val)
+
+
 def natural_sort_key(file_name: str):
     """Sort key ordering embedded numbers numerically (e.g. 9_ before 10_)."""
     return [

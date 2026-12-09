@@ -6,6 +6,52 @@ const ADO_HOME_URL = 'https://ado.treed.ai/';
 
 const adoStateByTab = new Map(); // tabId -> { sequenceName, frameText, hasIdentityModal, updatedAt }
 const openingByTab = new Map();  // tabId -> sequenceName
+const openedMetaByTab = new Map(); // tabId -> { packageId, packageName, sequenceName }
+const SESSION_META_KEY = 'cvc_opened_meta_by_tab';
+const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.0.6';
+
+let _metaLoadPromise = null;
+async function ensureOpenedMetaLoaded() {
+  if (_metaLoadPromise) return _metaLoadPromise;
+  _metaLoadPromise = (async () => {
+    if (!chrome.storage || !chrome.storage.session) return;
+    try {
+      const data = await chrome.storage.session.get(SESSION_META_KEY);
+      const raw = data && data[SESSION_META_KEY];
+      if (!raw || typeof raw !== 'object') return;
+      const openTabs = await chrome.tabs.query({ url: ADO_URL_MATCHES });
+      const liveIds = new Set(openTabs.map((t) => t.id));
+      let pruned = false;
+      for (const [k, v] of Object.entries(raw)) {
+        const tid = Number(k);
+        if (!tid || !liveIds.has(tid) || !v || typeof v !== 'object') {
+          pruned = true;
+          continue;
+        }
+        if (!openedMetaByTab.has(tid)) {
+          openedMetaByTab.set(tid, {
+            packageId: String(v.packageId || ''),
+            packageName: String(v.packageName || ''),
+            sequenceName: String(v.sequenceName || ''),
+          });
+        }
+      }
+      if (pruned) persistOpenedMeta();
+    } catch {
+      // Ignore storage read failure.
+    }
+  })();
+  return _metaLoadPromise;
+}
+
+function persistOpenedMeta() {
+  if (!chrome.storage || !chrome.storage.session) return;
+  const obj = {};
+  for (const [tid, meta] of openedMetaByTab.entries()) {
+    obj[String(tid)] = meta;
+  }
+  chrome.storage.session.set({ [SESSION_META_KEY]: obj }).catch(() => {});
+}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -164,7 +210,7 @@ async function ensureAdoContentScript(tabId) {
 
   await chrome.scripting.executeScript({
     target: { tabId },
-    files: ['content-ado.js'],
+    files: ['ado-dom.js', 'ado-actions.js', 'content-ado.js'],
   });
   await sleep(180);
 
@@ -177,6 +223,7 @@ async function ensureAdoContentScript(tabId) {
 }
 
 async function collectAdoTabs(senderWindowId) {
+  await ensureOpenedMetaLoaded();
   const rawTabs = await chrome.tabs.query({ url: ADO_URL_MATCHES });
   const stackLabels = new Map();
 
@@ -209,6 +256,7 @@ async function collectAdoTabs(senderWindowId) {
       frameText: (st && st.frameText) || '',
       hasIdentityModal: Boolean(st && st.hasIdentityModal),
       openingSequence: openingByTab.get(tab.id) || '',
+      packageId: (openedMetaByTab.get(tab.id) && openedMetaByTab.get(tab.id).packageId) || '',
     };
   }));
 
@@ -295,6 +343,15 @@ async function handleOpenSequence(payload, senderWindowId) {
     if (resp.state) {
       adoStateByTab.set(tabId, { ...resp.state, updatedAt: Date.now() });
     }
+    if (resp.ok) {
+      await ensureOpenedMetaLoaded();
+      openedMetaByTab.set(tabId, {
+        packageId,
+        packageName: String((payload && payload.packageName) || ''),
+        sequenceName: resp.sequenceName || sequenceName,
+      });
+      persistOpenedMeta();
+    }
     return { ...resp, tabId };
   } finally {
     openingByTab.delete(tabId);
@@ -302,15 +359,106 @@ async function handleOpenSequence(payload, senderWindowId) {
   }
 }
 
-chrome.tabs.onRemoved.addListener((tabId) => {
+async function handleJumpToObject(payload, senderWindowId) {
+  const packageId = String((payload && payload.packageId) || '').trim();
+  const packageName = String((payload && payload.packageName) || '').trim();
+  const sequenceName = String((payload && payload.sequenceName) || '').trim();
+  const frame = Math.max(1, Number((payload && payload.frame) || 1) || 1);
+  const trackingId = String((payload && payload.trackingId) != null ? payload.trackingId : '').trim();
+  const focusObject = !payload || payload.focusObject !== false;
+
+  if (!sequenceName) {
+    return { ok: false, error: 'Missing sequenceName.' };
+  }
+
+  const tabs = await collectAdoTabs(senderWindowId);
+  const seqLow = sequenceName.toLowerCase();
+  const pkgLow = packageId.toLowerCase();
+
+  // Priority 1: exact sequence + packageId match (first tab wins)
+  let matchedTab = tabs.find(
+    (t) =>
+      t.sequenceName
+      && t.sequenceName.toLowerCase() === seqLow
+      && pkgLow
+      && t.packageId
+      && t.packageId.toLowerCase() === pkgLow
+  );
+
+  // Priority 2: manually opened tab with matching sequenceName & unknown packageId
+  if (!matchedTab) {
+    matchedTab = tabs.find(
+      (t) =>
+        t.sequenceName
+        && t.sequenceName.toLowerCase() === seqLow
+        && (!t.packageId || !pkgLow)
+    );
+  }
+
+  if (matchedTab) {
+    await focusVivaldiTab(matchedTab.tabId);
+    await sleep(180);
+    await ensureAdoContentScript(matchedTab.tabId);
+    const resp = await sendTabMessageWithTimeout(
+      matchedTab.tabId,
+      { action: 'ado_jump_to_object', frame, trackingId, focusObject },
+      30000
+    );
+    if (!resp) {
+      return { ok: false, error: 'Timed out jumping to frame on ado.treed.ai tab.' };
+    }
+    if (resp.state) {
+      adoStateByTab.set(matchedTab.tabId, { ...resp.state, updatedAt: Date.now() });
+    }
+    scheduleBroadcastTabsState();
+    return { ...resp, tabId: matchedTab.tabId, reusedTab: true };
+  }
+
+  if (!packageId) {
+    return {
+      ok: false,
+      code: 'NO_PACKAGE_ID',
+      error: `No open ado.treed.ai tab matches "${sequenceName}" and no Package ID is available to open a new tab.`,
+    };
+  }
+
+  const openRes = await handleOpenSequence(
+    { packageId, packageName, sequenceName, startFrame: frame, createNewTab: true, forceReload: false },
+    senderWindowId
+  );
+  if (!openRes || !openRes.ok) {
+    return openRes || { ok: false, error: 'Failed to open sequence in a new ado.treed.ai tab.' };
+  }
+
+  const jumpRes = await sendTabMessageWithTimeout(
+    openRes.tabId,
+    { action: 'ado_jump_to_object', frame, trackingId, focusObject },
+    30000
+  );
+  if (!jumpRes) {
+    return { ok: false, tabId: openRes.tabId, error: 'Opened sequence, but timed out selecting object on ado.treed.ai.' };
+  }
+  if (jumpRes.state) {
+    adoStateByTab.set(openRes.tabId, { ...jumpRes.state, updatedAt: Date.now() });
+  }
+  scheduleBroadcastTabsState();
+  return { ...jumpRes, tabId: openRes.tabId, reusedTab: false, openedNewTab: true };
+}
+
+chrome.tabs.onRemoved.addListener(async (tabId) => {
+  await ensureOpenedMetaLoaded();
   const had = adoStateByTab.delete(tabId) || openingByTab.delete(tabId);
+  if (openedMetaByTab.delete(tabId)) persistOpenedMeta();
   if (had) scheduleBroadcastTabsState();
   else scheduleBroadcastTabsState();
 });
 
-chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   if (changeInfo.url && !String(changeInfo.url).startsWith('https://ado.treed.ai/')) {
-    if (adoStateByTab.delete(tabId) || openingByTab.delete(tabId)) {
+    await ensureOpenedMetaLoaded();
+    const hadMeta = openedMetaByTab.delete(tabId);
+    if (hadMeta) persistOpenedMeta();
+    if (adoStateByTab.delete(tabId) || openingByTab.delete(tabId) || hadMeta) {
       scheduleBroadcastTabsState();
     }
     return;
@@ -328,6 +476,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.action === 'ado_state_update' && senderTabId != null) {
     const st = msg.state || {};
     adoStateByTab.set(senderTabId, { ...st, updatedAt: Date.now() });
+    ensureOpenedMetaLoaded().then(() => {
+      const prevMeta = openedMetaByTab.get(senderTabId);
+      if (prevMeta && st.sequenceName && prevMeta.sequenceName && st.sequenceName.toLowerCase() !== prevMeta.sequenceName.toLowerCase()) {
+        openedMetaByTab.delete(senderTabId);
+        persistOpenedMeta();
+      }
+    });
     if (st.sequenceName && openingByTab.get(senderTabId) === st.sequenceName) {
       openingByTab.delete(senderTabId);
     }
@@ -338,7 +493,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.action === 'list_ado_tabs') {
     collectAdoTabs(senderWinId)
-      .then((tabs) => sendResponse({ ok: true, version: '1.0.0', tabs }))
+      .then((tabs) => sendResponse({ ok: true, version: EXT_VERSION, tabs }))
       .catch((err) => sendResponse({ ok: false, error: (err && err.message) || 'Failed to list Vivaldi tabs.' }));
     return true;
   }
@@ -359,6 +514,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     handleOpenSequence(msg.payload || {}, senderWinId)
       .then((res) => sendResponse(res))
       .catch((err) => sendResponse({ ok: false, error: (err && err.message) || 'Failed to open sequence on ado.treed.ai.' }));
+    return true;
+  }
+
+  if (msg.action === 'jump_to_object') {
+    handleJumpToObject(msg.payload || {}, senderWinId)
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: (err && err.message) || 'Failed to jump to object on ado.treed.ai.' }));
     return true;
   }
 

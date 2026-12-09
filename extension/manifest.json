@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Cuboid Check+ ADO Bridge (Vivaldi)",
-  "version": "1.0.4",
+  "version": "1.0.6",
   "description": "Intermediary bridge between Cuboid & Ratio Validation Check+ and https://ado.treed.ai/ for Vivaldi.",
   "icons": {
     "16": "icons/icon16.png",
@@ -21,7 +21,8 @@
   "permissions": [
     "tabs",
     "scripting",
-    "tabGroups"
+    "tabGroups",
+    "storage"
   ],
   "host_permissions": [
     "https://ado.treed.ai/*",
@@ -47,6 +48,8 @@
         "https://ado.treed.ai/*"
       ],
       "js": [
+        "ado-dom.js",
+        "ado-actions.js",
         "content-ado.js"
       ],
       "run_at": "document_idle"

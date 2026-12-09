@@ -1359,6 +1359,42 @@ td.msg-cell .msg-frame-hl {
   font-weight: 700;
 }
 td.tid-cell { white-space: normal; min-width: 110px; max-width: 260px; word-break: break-word; }
+.tid-btn-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+}
+.tid-jump-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--chip-bg);
+  color: var(--accent-hover);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.08s ease;
+}
+.tid-jump-btn:hover {
+  background: var(--btn-primary-bg);
+  border-color: var(--btn-primary-border);
+  color: var(--btn-primary-text);
+}
+.tid-jump-btn:active {
+  transform: translateY(1px);
+}
+.tid-jump-btn.is-loading {
+  opacity: 0.6;
+  cursor: wait;
+}
 th {
   position: sticky;
   top: 0;

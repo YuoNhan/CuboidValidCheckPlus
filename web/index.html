@@ -5,20 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Cuboid &amp; Ratio Validation Check+</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none'%3E%3Crect width='24' height='24' rx='6' fill='%232563eb'/%3E%3Cpath d='M12 4.5L18.5 8.2v7.6L12 19.5l-6.5-3.7V8.2L12 4.5z' stroke='%23fff' stroke-width='1.7' stroke-linejoin='round'/%3E%3Cpath d='M12 12l6.5-3.8M12 12v7.5M12 12L5.5 8.2' stroke='%23fff' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
-  <script>
-    (function () {
-      try {
-        var rawTab = localStorage.getItem('cvc_active_tab');
-        var tab = rawTab === 'old' ? 'old' : (rawTab === 'storage' ? 'storage' : 'modern');
-        var theme = localStorage.getItem('cvc_theme') || 'dark';
-        document.documentElement.dataset.activeTab = tab;
-        document.documentElement.dataset.theme = tab === 'old' ? 'light' : (theme === 'light' ? 'light' : 'dark');
-      } catch (e) {
-        document.documentElement.dataset.activeTab = 'modern';
-        document.documentElement.dataset.theme = 'dark';
-      }
-    })();
-  </script>
+  <script src="/js/boot.js"></script>
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
@@ -351,6 +338,12 @@
     </section>
   </div>
 
-  <script src="/app.js"></script>
+  <script src="/js/01-state.js"></script>
+  <script src="/js/02-runner.js"></script>
+  <script src="/js/03-modern-view.js"></script>
+  <script src="/js/04-old-view.js"></script>
+  <script src="/js/05-storage-loader.js"></script>
+  <script src="/js/06-ado-bridge.js"></script>
+  <script src="/js/07-init.js"></script>
 </body>
 </html>

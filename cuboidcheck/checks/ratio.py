@@ -8,6 +8,7 @@ import yaml
 from .common import (
     CAM_ORDER,
     extract_object_list,
+    format_compact_float,
     is_visible,
     resolve_class,
     safe_float,
@@ -93,8 +94,7 @@ def check_frame(gt_data, seq_name, set_num, ranges, aliases):
 
 
 def _fmt_dim_num(val: float) -> str:
-    s = f"{val:.3f}".rstrip("0").rstrip(".")
-    return s or "0"
+    return format_compact_float(val, 2)
 
 
 def _fmt_dims_triplet(dims) -> str:
@@ -242,7 +242,7 @@ def check_sequence_size_sync(numbered_frames, seq_name, delivery, aliases):
         maj = buckets[majority_idx]
         maj_dims = _fmt_dims_triplet(maj["rep"])
         maj_frames = _format_compact_frames(maj["frames"])
-        size_diff_body = f"size diff most used: {maj_dims} (F{maj_frames})"
+        size_diff_body = f"size diff most used: {maj_dims} (Fr{maj_frames})"
         axes_str = ", ".join(diff_axes)
         msg = f"[{sub_label}] {size_diff_body}"
 

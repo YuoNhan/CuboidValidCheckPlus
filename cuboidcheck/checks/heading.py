@@ -1,0 +1,494 @@
+"""Parking Obstacle, Pillar Hybrid, and Vehicle Yaw-Flip heading validation rules.
+
+Derived directly from ToolOrg (`index-web-tool.js`) and project QC heading standards.
+"""
+
+import math
+import statistics
+
+from .common import (
+    extract_object_list,
+    format_class_subclass,
+    format_compact_float as _fn,
+    resolve_class,
+    safe_float,
+    visible_cameras_str,
+)
+from .ratio import normalize_sub_class
+
+# ToolOrg X7 shape mapping for Parking Obstacle subclasses
+# circle -> Alt+1 (0 deg to ego); square -> Alt+2 (-45..45 deg to ego +X);
+# rectangle -> Alt+3 (long side on width/front except bollard_square) & Alt+2 (-90..90 deg)
+CIRCLE_HEADING_SUBS = {"bollard", "bollard_circle", "pillar_circle"}
+SQUARE_HEADING_SUBS = {"cone"}
+RECTANGLE_HEADING_SUBS = {
+    "bollard_square",
+    "no_park_sign_square",
+    "no_parking_sign_square",
+    "stopper",
+    "stopper_long",
+    "speedbump",
+    "speed_bump",
+    "parking_gate_body",
+    "close_bar",
+    "moving_bar",
+    "open_bar",
+}
+# Additional standard (not yet in ToolOrg X7): rectangular pillars must have
+# their arrow perpendicular to the longest side (width >= length) and facing ego +X.
+# `pillar_circle` stays in CIRCLE_HEADING_SUBS (Alt+1, 0 deg to ego).
+PILLAR_HEADING_SUBS = {
+    "pillar",
+    "pillar_unknown",
+    "unknown_pillar",
+}
+# Parking Obstacle subclasses containing "square" reuse the same Hybrid Smart Alt+2 / Alt+3
+# rule (`|L - W| <= 0.05m` & `max/min <= 1.20` -> 4-way Alt+2 without L/W stretch)
+# while staying in Tracking / Attribute Check Errors (`heading_rule`).
+HYBRID_SQUARE_TRACKING_SUBS = {
+    "bollard_square",
+    "no_park_sign_square",
+    "no_parking_sign_square",
+}
+TRACKING_HEADING_SUBS = CIRCLE_HEADING_SUBS | SQUARE_HEADING_SUBS | RECTANGLE_HEADING_SUBS
+HYBRID_HEADING_SUBS = PILLAR_HEADING_SUBS | HYBRID_SQUARE_TRACKING_SUBS
+ALL_HEADING_SUBS = TRACKING_HEADING_SUBS | PILLAR_HEADING_SUBS
+
+CIRCLE_YAW_TOL_DEG = 1.0
+SQUARE_YAW_TOL_DEG = 45.5
+RECT_YAW_TOL_DEG = 90.5
+DIM_EQUAL_TOL_M = 0.02
+RECT_AXIS_TOL_M = 0.01
+
+# Rectangular vs Near-Square Pillar classification (for `pillar`, `pillar_unknown`, `unknown_pillar` only).
+# Human eye-fitting on square pillars often produces small (~0.05m) L/W difference; treating those as
+# strict rectangles forces Alt+3 (2-way) to flip Y <-> -Y instead of snapping to ego +X (4-way Alt+2).
+PILLAR_SQUARE_DIFF_M = 0.05
+PILLAR_SQUARE_RATIO = 1.20
+HEADING_SIZE_SYNC_TOL_M = 0.01
+
+# Vehicle sudden ~180° yaw flip detection (for Heading Rule Check Errors)
+VEHICLE_FLIP_TOL_DEG = 25.0
+VEHICLE_FLIP_MAX_FRAME_GAP = 2
+VEHICLE_EGO_ROT_INLIER_TOL_DEG = 20.0
+
+
+def _is_pillar_near_square(length: float, width: float) -> bool:
+    """Return True when a pillar's footprint is close enough to square to use 4-way Alt+2 alignment."""
+    short_side = min(length, width)
+    long_side = max(length, width)
+    if short_side <= 1e-6:
+        return False
+    return (
+        (long_side - short_side) <= PILLAR_SQUARE_DIFF_M + 1e-9
+        and (long_side / short_side) <= PILLAR_SQUARE_RATIO + 1e-9
+    )
+
+
+def _wrap_deg(deg: float) -> float:
+    return (deg + 180.0) % 360.0 - 180.0
+
+
+
+def _euler_z_index(order: str) -> int:
+    """Return index (0..2) of the Z axis inside an Euler order string like EXYZ / EZYX."""
+    s = str(order or "EXYZ").upper()
+    axes = s[1:] if len(s) >= 4 else s
+    idx = axes.find("Z")
+    return idx if 0 <= idx < 3 else -1
+
+
+def _extract_yaw_rad(obj) -> float:
+    """Return object yaw (radians) in top-view XY plane."""
+    target = obj.get("pose_in_lidar_target") or {}
+    t_ori = target.get("orientation")
+    z_idx = _euler_z_index(target.get("order") or "EXYZ")
+    if isinstance(t_ori, (list, tuple)) and z_idx >= 0 and len(t_ori) > z_idx:
+        z = safe_float(t_ori[z_idx])
+        if z is not None:
+            return z
+
+    lidar_ori = (obj.get("pose_in_lidar") or {}).get("orientation")
+    if isinstance(lidar_ori, (list, tuple)) and len(lidar_ori) >= 4:
+        qx, qy, qz, qw = [safe_float(v) for v in lidar_ori[:4]]
+        if None not in (qx, qy, qz, qw):
+            return math.atan2(2.0 * (qw * qz + qx * qy), 1.0 - 2.0 * (qy * qy + qz * qz))
+
+    return 0.0
+
+
+
+def _compute_hybrid_track_modes(frames, aliases, target_subs):
+    """Classify each tracked object once by median (short, long) so Check matches Auto-Fix."""
+    dim_samples = {}
+    for _set_num, data in frames:
+        if isinstance(data, dict) and data.get("_missing_frame"):
+            continue
+        for obj in extract_object_list(data) or []:
+            tid_raw = obj.get("tracking_id")
+            tid_str = "" if tid_raw is None else str(tid_raw).strip()
+            if not tid_str or tid_str == "-1":
+                continue
+            cat = obj.get("category") or ""
+            sub_raw = str(obj.get("sub_class") or "").strip().lower()
+            if resolve_class(cat, sub_raw) != "Parking Obstacle":
+                continue
+            sub_norm = normalize_sub_class(sub_raw, aliases)
+            sub_key = sub_raw if sub_raw in ALL_HEADING_SUBS else sub_norm.lower()
+            if sub_key not in target_subs:
+                continue
+            length = safe_float(obj.get("length"))
+            width = safe_float(obj.get("width"))
+            if length is None or width is None:
+                continue
+            dim_samples.setdefault(tid_str, []).append((min(length, width), max(length, width)))
+
+    modes = {}
+    for tid_str, samples in dim_samples.items():
+        med_short = statistics.median(s[0] for s in samples)
+        med_long = statistics.median(s[1] for s in samples)
+        modes[tid_str] = (
+            "pillar_square" if _is_pillar_near_square(med_short, med_long) else "pillar_rect"
+        )
+    return modes
+
+
+def _check_heading_rule_obj(obj, set_num, aliases, force_hybrid_mode=None):
+    """Check Parking Obstacle orientation/axis convention matching ToolOrg Alt+1/Alt+2/Alt+3 (and Hybrid Square)."""
+    cat = obj.get("category") or ""
+    sub_raw = str(obj.get("sub_class") or "").strip().lower()
+    obj_cls = resolve_class(cat, sub_raw)
+    if obj_cls != "Parking Obstacle":
+        return None
+
+    sub_norm = normalize_sub_class(sub_raw, aliases)
+    sub_key = sub_raw if sub_raw in TRACKING_HEADING_SUBS else sub_norm.lower()
+
+    length = safe_float(obj.get("length"))
+    width = safe_float(obj.get("width"))
+    if length is None or width is None:
+        return None
+
+    yaw_deg = _wrap_deg(math.degrees(_extract_yaw_rad(obj)))
+    issues = []
+
+    if sub_key in CIRCLE_HEADING_SUBS:
+        if abs(yaw_deg) > CIRCLE_YAW_TOL_DEG:
+            issues.append(f"[{sub_norm}] yaw {yaw_deg:.1f}° ≠ 0° (Alt+1)")
+        if abs(length - width) > DIM_EQUAL_TOL_M:
+            issues.append(f"[{sub_norm}] L {_fn(length)}m ≠ W {_fn(width)}m (Alt+1)")
+    elif sub_key in SQUARE_HEADING_SUBS:
+        if abs(yaw_deg) > SQUARE_YAW_TOL_DEG:
+            issues.append(f"[{sub_norm}] yaw {yaw_deg:.1f}° (out of ±45°, Alt+2)")
+        if abs(length - width) > DIM_EQUAL_TOL_M:
+            issues.append(f"[{sub_norm}] L {_fn(length)}m ≠ W {_fn(width)}m (square)")
+    elif sub_key in RECTANGLE_HEADING_SUBS:
+        if sub_key in HYBRID_SQUARE_TRACKING_SUBS:
+            is_near_sq = (
+                (force_hybrid_mode == "pillar_square")
+                if force_hybrid_mode is not None
+                else _is_pillar_near_square(length, width)
+            )
+            if is_near_sq:
+                if abs(yaw_deg) > SQUARE_YAW_TOL_DEG:
+                    issues.append(
+                        f"[{sub_norm}] near-sq {_fn(length)}×{_fn(width)}m: yaw {yaw_deg:.1f}° (out of ±45°, Alt+2)"
+                    )
+            elif sub_key == "bollard_square":
+                if length < width - RECT_AXIS_TOL_M:
+                    issues.append(f"[{sub_norm}] L {_fn(length)}m < W {_fn(width)}m (long=L)")
+                if abs(yaw_deg) > RECT_YAW_TOL_DEG:
+                    issues.append(f"[{sub_norm}] yaw {yaw_deg:.1f}° (out of ±90°, face +X)")
+            else:
+                if length > width + RECT_AXIS_TOL_M:
+                    issues.append(f"[{sub_norm}] L {_fn(length)}m > W {_fn(width)}m (Alt+3)")
+                if abs(yaw_deg) > RECT_YAW_TOL_DEG:
+                    issues.append(f"[{sub_norm}] yaw {yaw_deg:.1f}° (out of ±90°, Alt+2/3)")
+        else:
+            if length > width + RECT_AXIS_TOL_M:
+                issues.append(f"[{sub_norm}] L {_fn(length)}m > W {_fn(width)}m (Alt+3)")
+            if abs(yaw_deg) > RECT_YAW_TOL_DEG:
+                issues.append(f"[{sub_norm}] yaw {yaw_deg:.1f}° (out of ±90°, Alt+2/3)")
+
+    if not issues:
+        return None
+
+    tid_raw = obj.get("tracking_id")
+    tid = "" if tid_raw is None else str(tid_raw)
+    return {
+        "frame": set_num,
+        "tracking_id": tid,
+        "class": obj_cls,
+        "sub_class": sub_raw,
+        "class_subclass": format_class_subclass(cat, sub_raw),
+        "error_type": "heading_rule",
+        "message": " · ".join(issues),
+        "camera": visible_cameras_str(obj),
+    }
+
+
+def _check_pillar_heading_obj(obj, set_num, aliases, force_pillar_mode=None):
+    """Check pillar heading convention (Hybrid Alt+2 / Alt+3) for Addition Check Errors.
+
+    Applies to `pillar`, `pillar_unknown`, `unknown_pillar` (`pillar_circle` remains governed
+    by CIRCLE_HEADING_SUBS / Alt+1 0 deg in Tracking / Attribute):
+    - Near-square pillars (`|L - W| <= 0.05m` AND `max/min <= 1.20`): use 4-way Alt+2
+      (`|yaw| <= 45.5 deg`) without flagging `length > width`; Auto-Fix swaps `L <-> W`
+      when rotating +/-90 deg so the 3D PCD & 2D camera footprint never shifts.
+    - Clearly rectangular pillars: arrow (+X / length axis) must be perpendicular to the
+      longest side (`width >= length`) and face ego +X (`|yaw| <= 90.5 deg`).
+    """
+    cat = obj.get("category") or ""
+    sub_raw = str(obj.get("sub_class") or "").strip().lower()
+    obj_cls = resolve_class(cat, sub_raw)
+    if obj_cls != "Parking Obstacle":
+        return None
+
+    sub_norm = normalize_sub_class(sub_raw, aliases)
+    sub_key = sub_raw if sub_raw in ALL_HEADING_SUBS else sub_norm.lower()
+    if sub_key not in PILLAR_HEADING_SUBS:
+        return None
+
+    length = safe_float(obj.get("length"))
+    width = safe_float(obj.get("width"))
+    if length is None or width is None:
+        return None
+
+    yaw_deg = _wrap_deg(math.degrees(_extract_yaw_rad(obj)))
+    issues = []
+    is_near_sq = (
+        (force_pillar_mode == "pillar_square")
+        if force_pillar_mode is not None
+        else _is_pillar_near_square(length, width)
+    )
+    if is_near_sq:
+        if abs(yaw_deg) > SQUARE_YAW_TOL_DEG:
+            issues.append(
+                f"[{sub_norm}] near-sq {_fn(length)}×{_fn(width)}m: yaw {yaw_deg:.1f}° (out of ±45°, Alt+2)"
+            )
+    else:
+        if length > width + RECT_AXIS_TOL_M:
+            issues.append(
+                f"[{sub_norm}] L {_fn(length)}m > W {_fn(width)}m (swap L↔W ±90°)"
+            )
+        if abs(yaw_deg) > RECT_YAW_TOL_DEG:
+            issues.append(
+                f"[{sub_norm}] yaw {yaw_deg:.1f}° (out of ±90°, face +X)"
+            )
+
+    if not issues:
+        return None
+
+    tid_raw = obj.get("tracking_id")
+    tid = "" if tid_raw is None else str(tid_raw)
+    return {
+        "frame": set_num,
+        "tracking_id": tid,
+        "class": obj_cls,
+        "sub_class": sub_raw,
+        "class_subclass": format_class_subclass(cat, sub_raw),
+        "error_type": "pillar_heading",
+        "message": " · ".join(issues),
+        "camera": visible_cameras_str(obj),
+    }
+
+
+def _estimate_scene_dyaw(prev_f, cur_f, frame_rigid_yaws, exclude_tid):
+    """Estimate circular-median rigid scene yaw delta (deg) between two frames for ego-turn compensation."""
+    prev_map = frame_rigid_yaws.get(prev_f) or {}
+    cur_map = frame_rigid_yaws.get(cur_f) or {}
+    diffs = [
+        _wrap_deg(cur_map[tid] - prev_y)
+        for tid, prev_y in prev_map.items()
+        if tid != exclude_tid and tid in cur_map
+    ]
+    if len(diffs) < 3:
+        return 0.0
+
+    # Circular mean gives a safe unwrapping reference around ±180°, then take median + inlier check
+    s_sin = sum(math.sin(math.radians(d)) for d in diffs)
+    s_cos = sum(math.cos(math.radians(d)) for d in diffs)
+    if abs(s_sin) < 1e-9 and abs(s_cos) < 1e-9:
+        return 0.0
+    ref_deg = math.degrees(math.atan2(s_sin, s_cos))
+    shifted = [_wrap_deg(d - ref_deg) for d in diffs]
+    med_deg = _wrap_deg(ref_deg + statistics.median(shifted))
+    inliers = sum(1 for d in diffs if abs(_wrap_deg(d - med_deg)) <= VEHICLE_EGO_ROT_INLIER_TOL_DEG)
+    if inliers >= 3 and inliers >= len(diffs) * 0.5:
+        return med_deg
+    return 0.0
+
+
+def _check_vehicle_yaw_flips(frames, seq_name, package_id, package, aliases):
+    """Detect Vehicle cuboids whose yaw suddenly flips ~180° between nearby frames."""
+    frame_rigid_yaws = {}
+    veh_tracks = {}
+
+    for set_num, data in frames:
+        if isinstance(data, dict) and data.get("_missing_frame"):
+            continue
+        f_num = int(set_num)
+        rigid_map = frame_rigid_yaws.setdefault(f_num, {})
+        seen_veh = set()
+        for obj in extract_object_list(data) or []:
+            tid_raw = obj.get("tracking_id")
+            tid_str = "" if tid_raw is None else str(tid_raw).strip()
+            if not tid_str or tid_str == "-1":
+                continue
+
+            cat = obj.get("category") or ""
+            sub_raw = str(obj.get("sub_class") or "").strip().lower()
+            obj_cls = resolve_class(cat, sub_raw)
+            sub_norm = normalize_sub_class(sub_raw, aliases)
+            sub_key = sub_raw if sub_raw in ALL_HEADING_SUBS else sub_norm.lower()
+            yaw_deg = _wrap_deg(math.degrees(_extract_yaw_rad(obj)))
+
+            if obj_cls == "Vehicle" or (obj_cls == "Parking Obstacle" and sub_key not in CIRCLE_HEADING_SUBS):
+                rigid_map[tid_str] = yaw_deg
+
+            if obj_cls == "Vehicle" and tid_str not in seen_veh:
+                seen_veh.add(tid_str)
+                veh_tracks.setdefault(tid_str, []).append({
+                    "frame": f_num,
+                    "yaw_deg": yaw_deg,
+                    "category": cat,
+                    "class": obj_cls,
+                    "sub_lower": sub_raw,
+                    "sub_norm": sub_norm or "VEHICLE",
+                    "camera": visible_cameras_str(obj),
+                })
+
+    rows = []
+    flip_threshold = 180.0 - VEHICLE_FLIP_TOL_DEG
+
+    for tid_str, records in veh_tracks.items():
+        records.sort(key=lambda r: r["frame"])
+        if len(records) < 2:
+            continue
+
+        # Split into continuous frame runs so sparse disappearances (> max gap) don't false-flag
+        runs = [[records[0]]]
+        for rec in records[1:]:
+            if rec["frame"] - runs[-1][-1]["frame"] <= VEHICLE_FLIP_MAX_FRAME_GAP:
+                runs[-1].append(rec)
+            else:
+                runs.append([rec])
+
+        for run in runs:
+            if len(run) < 2:
+                continue
+            flips = []
+            parity = [0]
+            cur_p = 0
+            for k in range(1, len(run)):
+                prev_r, cur_r = run[k - 1], run[k]
+                raw_dyaw = _wrap_deg(cur_r["yaw_deg"] - prev_r["yaw_deg"])
+                scene_dyaw = _estimate_scene_dyaw(prev_r["frame"], cur_r["frame"], frame_rigid_yaws, tid_str)
+                rel_dyaw = _wrap_deg(raw_dyaw - scene_dyaw)
+                if abs(rel_dyaw) >= flip_threshold:
+                    cur_p ^= 1
+                    flips.append((k, rel_dyaw))
+                parity.append(cur_p)
+
+            if not flips:
+                continue
+
+            p0_idx = [idx for idx, p in enumerate(parity) if p == 0]
+            p1_idx = [idx for idx, p in enumerate(parity) if p == 1]
+
+            def _emit_flip_row(rec_bad, rec_ref, delta_val):
+                rows.append({
+                    "package_id": package_id,
+                    "package": package,
+                    "sequence": seq_name,
+                    "frame": rec_bad["frame"],
+                    "tracking_id": tid_str,
+                    "class": rec_bad["class"],
+                    "sub_class": rec_bad["sub_lower"],
+                    "class_subclass": format_class_subclass(rec_bad["category"], rec_bad["sub_lower"]),
+                    "error_type": "vehicle_yaw_flip",
+                    "message": (
+                        f"[{rec_bad['sub_norm']}] ~180° flip vs Fr{rec_ref['frame']} "
+                        f"({rec_bad['yaw_deg']:.1f}° vs {rec_ref['yaw_deg']:.1f}°, Δ{delta_val:.1f}°)"
+                    ),
+                    "camera": rec_bad["camera"],
+                })
+
+            if len(flips) >= 2 and len(p0_idx) != len(p1_idx):
+                maj_p = 0 if len(p0_idx) > len(p1_idx) else 1
+                bad_indices = p1_idx if maj_p == 0 else p0_idx
+                for idx in bad_indices:
+                    if idx > 0 and parity[idx - 1] == maj_p:
+                        ref_rec = run[idx - 1]
+                    elif idx + 1 < len(run) and parity[idx + 1] == maj_p:
+                        ref_rec = run[idx + 1]
+                    else:
+                        ref_rec = run[p0_idx[0] if maj_p == 0 else p1_idx[0]]
+                    raw_d = _wrap_deg(run[idx]["yaw_deg"] - ref_rec["yaw_deg"])
+                    sc_d = _estimate_scene_dyaw(ref_rec["frame"], run[idx]["frame"], frame_rigid_yaws, tid_str)
+                    _emit_flip_row(run[idx], ref_rec, abs(_wrap_deg(raw_d - sc_d)))
+            elif len(flips) == 1 and flips[0][0] == 1 and len(run) >= 3:
+                _emit_flip_row(run[0], run[1], abs(flips[0][1]))
+            else:
+                for k, rel_d in flips:
+                    _emit_flip_row(run[k], run[k - 1], abs(rel_d))
+
+    return rows
+
+
+def check_heading_errors(frames, seq_name, package_id, package, aliases):
+    """Run all heading-rule checks (`heading_rule`, `pillar_heading`, and `vehicle_yaw_flip`).
+
+    Consolidated under Heading Rule Check Errors:
+    - Parking Obstacle base-shape rules (Alt+1/Alt+2/Alt+3 & Hybrid Smart Alt+2/Alt+3 for `*square*`)
+    - Pillar heading rules (`pillar`, `pillar_unknown`, `unknown_pillar`)
+    - Vehicle sudden ~180° yaw flip anomaly (`vehicle_yaw_flip`)
+    """
+    hybrid_track_modes = _compute_hybrid_track_modes(frames, aliases, HYBRID_SQUARE_TRACKING_SUBS)
+    pillar_track_modes = _compute_hybrid_track_modes(frames, aliases, PILLAR_HEADING_SUBS)
+
+    rows = []
+    for set_num, data in frames:
+        if isinstance(data, dict) and data.get("_missing_frame"):
+            continue
+        for obj in extract_object_list(data) or []:
+            tid_raw = obj.get("tracking_id")
+            tid_str = "" if tid_raw is None else str(tid_raw).strip()
+            valid_tid = tid_str if (tid_str and tid_str != "-1") else None
+
+            h_row = _check_heading_rule_obj(
+                obj,
+                set_num,
+                aliases,
+                force_hybrid_mode=hybrid_track_modes.get(valid_tid) if valid_tid else None,
+            )
+            if h_row is not None:
+                h_row.update(package_id=package_id, package=package, sequence=seq_name)
+                rows.append(h_row)
+
+            p_row = _check_pillar_heading_obj(
+                obj,
+                set_num,
+                aliases,
+                force_pillar_mode=pillar_track_modes.get(valid_tid) if valid_tid else None,
+            )
+            if p_row is not None:
+                p_row.update(package_id=package_id, package=package, sequence=seq_name)
+                rows.append(p_row)
+
+    rows.extend(_check_vehicle_yaw_flips(frames, seq_name, package_id, package, aliases))
+
+    rows.sort(
+        key=lambda r: (
+            r["package"],
+            r["sequence"],
+            r["frame"],
+            r["error_type"],
+            int(r["tracking_id"]) if str(r["tracking_id"]).isdigit() else 10 ** 9,
+            str(r["tracking_id"]),
+        )
+    )
+    return rows
+
+
+check_addition_errors = check_heading_errors
