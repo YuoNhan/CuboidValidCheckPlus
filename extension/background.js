@@ -8,7 +8,7 @@ const adoStateByTab = new Map(); // tabId -> { sequenceName, frameText, hasIdent
 const openingByTab = new Map();  // tabId -> sequenceName
 const openedMetaByTab = new Map(); // tabId -> { packageId, packageName, sequenceName }
 const SESSION_META_KEY = 'cvc_opened_meta_by_tab';
-const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.0.6';
+const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.0.7';
 
 let _metaLoadPromise = null;
 async function ensureOpenedMetaLoaded() {
@@ -210,7 +210,7 @@ async function ensureAdoContentScript(tabId) {
 
   await chrome.scripting.executeScript({
     target: { tabId },
-    files: ['ado-dom.js', 'ado-actions.js', 'content-ado.js'],
+    files: ['ado-dom.js', 'ado-actions.js', 'ado-cam360.js', 'content-ado.js'],
   });
   await sleep(180);
 

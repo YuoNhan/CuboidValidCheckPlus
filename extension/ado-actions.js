@@ -659,6 +659,7 @@
 
   window.__CVC_ADO_ACTIONS__ = {
     resetFollowCache,
+    getFollowState: () => knownFollowState,
     executeOpenSequence,
     executeJumpToObject,
   };

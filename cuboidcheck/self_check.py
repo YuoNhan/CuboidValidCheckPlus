@@ -399,7 +399,7 @@ def check_extension_and_web_contracts():
     manifest = json.loads((EXT_DIR / "manifest.json").read_text(encoding="utf-8"))
     assert "storage" in (manifest.get("permissions") or [])
     ado_cs = [cs for cs in manifest["content_scripts"] if "https://ado.treed.ai/*" in cs["matches"]][0]
-    assert ado_cs["js"] == ["ado-dom.js", "ado-actions.js", "content-ado.js"]
+    assert ado_cs["js"] == ["ado-dom.js", "ado-actions.js", "ado-cam360.js", "content-ado.js"]
 
     ado_dom = (EXT_DIR / "ado-dom.js").read_text(encoding="utf-8")
     ado_act = (EXT_DIR / "ado-actions.js").read_text(encoding="utf-8")

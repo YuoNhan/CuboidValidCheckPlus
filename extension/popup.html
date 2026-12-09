@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Cuboid Check+ ADO Bridge</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      width: 332px;
+      background: #0f172a;
+      color: #e2e8f0;
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      font-size: 12.5px;
+      line-height: 1.45;
+    }
+    .wrap {
+      padding: 13px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+    }
+    .head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-bottom: 9px;
+      border-bottom: 1px solid #1e293b;
+    }
+    .head-title {
+      font-weight: 700;
+      font-size: 13.5px;
+      color: #f8fafc;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .head-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 999px;
+      background: #38bdf8;
+      box-shadow: 0 0 8px rgba(56, 189, 248, 0.7);
+      flex-shrink: 0;
+    }
+    .badges {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .badge {
+      padding: 2px 6px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+    }
+    .badge-exp {
+      background: rgba(245, 158, 11, 0.16);
+      color: #fbbf24;
+      border: 1px solid rgba(251, 191, 36, 0.35);
+    }
+    .badge-ver {
+      background: #1e293b;
+      color: #94a3b8;
+      border: 1px solid #334155;
+    }
+    .card {
+      background: #131c2e;
+      border: 1px solid #24324a;
+      border-radius: 9px;
+      padding: 10px 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .master-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      cursor: pointer;
+    }
+    .master-title {
+      font-weight: 700;
+      font-size: 13px;
+      color: #f1f5f9;
+    }
+    .master-sub {
+      font-size: 11px;
+      color: #94a3b8;
+      margin-top: 2px;
+    }
+    .switch {
+      position: relative;
+      width: 38px;
+      height: 21px;
+      flex-shrink: 0;
+    }
+    .switch input {
+      opacity: 0;
+      width: 0;
+      height: 0;
+    }
+    .slider {
+      position: absolute;
+      inset: 0;
+      background: #334155;
+      border-radius: 999px;
+      transition: background 0.16s ease;
+      cursor: pointer;
+    }
+    .slider::before {
+      content: "";
+      position: absolute;
+      width: 15px;
+      height: 15px;
+      left: 3px;
+      top: 3px;
+      border-radius: 999px;
+      background: #f8fafc;
+      transition: transform 0.16s ease;
+    }
+    .switch input:checked + .slider {
+      background: #2563eb;
+    }
+    .switch input:checked + .slider::before {
+      transform: translateX(17px);
+    }
+    .sub-opts {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      padding-top: 9px;
+      border-top: 1px solid #1e293b;
+      transition: opacity 0.15s ease;
+    }
+    .sub-opts.is-disabled {
+      opacity: 0.48;
+      pointer-events: none;
+    }
+    .sec-lbl {
+      font-size: 10.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: #94a3b8;
+      margin-bottom: 4px;
+    }
+    .mode-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+    }
+    .mode-opt {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      padding: 7px 8px;
+      border-radius: 7px;
+      border: 1px solid #293852;
+      background: #0f172a;
+      cursor: pointer;
+      transition: border-color 0.14s ease, background 0.14s ease;
+    }
+    .mode-opt input {
+      display: none;
+    }
+    .mode-opt.is-selected {
+      border-color: #38bdf8;
+      background: rgba(56, 189, 248, 0.12);
+    }
+    .mode-name {
+      font-size: 11.5px;
+      font-weight: 700;
+      color: #f1f5f9;
+    }
+    .mode-desc {
+      font-size: 10px;
+      color: #94a3b8;
+      line-height: 1.3;
+    }
+    .check-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      cursor: pointer;
+      font-size: 11.5px;
+      color: #cbd5e1;
+    }
+    .check-row input {
+      margin-top: 2px;
+      accent-color: #3b82f6;
+      cursor: pointer;
+    }
+    .foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      color: #94a3b8;
+      padding-top: 2px;
+    }
+    .foot strong {
+      color: #34d399;
+    }
+    .foot strong.is-zero {
+      color: #94a3b8;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="head">
+      <div class="head-title">
+        <span class="head-dot"></span>
+        <span>ADO Camera 360°</span>
+      </div>
+      <div class="badges">
+        <span class="badge badge-exp">Experimental</span>
+        <span class="badge badge-ver" id="extVersionLbl">v1.0.7</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <label class="master-row" for="optEnabled">
+        <div>
+          <div class="master-title">Single-View 360° Drag Camera</div>
+          <div class="master-sub">Shows 1 full camera view; click &amp; drag left/right to rotate 360°</div>
+        </div>
+        <span class="switch">
+          <input type="checkbox" id="optEnabled" />
+          <span class="slider"></span>
+        </span>
+      </label>
+
+      <div class="sub-opts" id="subOpts">
+        <div>
+          <div class="sec-lbl">Rotation Mode</div>
+          <div class="mode-grid">
+            <label class="mode-opt" id="modeStripCard">
+              <input type="radio" name="camMode" value="strip" />
+              <span class="mode-name">L1 · Strip</span>
+              <span class="mode-desc">Bounded LEFT → REAR drag</span>
+            </label>
+            <label class="mode-opt" id="modeLoopCard">
+              <input type="radio" name="camMode" value="loop360" />
+              <span class="mode-name">L2 · 360° Loop</span>
+              <span class="mode-desc">Continuous wrap-around 360°</span>
+            </label>
+          </div>
+        </div>
+
+        <label class="check-row" for="optFillCover">
+          <input type="checkbox" id="optFillCover" />
+          <span><strong>Fill camera frame</strong> (crop black bars &amp; lock vertical scroll)</span>
+        </label>
+
+        <label class="check-row" for="optAutoVertical">
+          <input type="checkbox" id="optAutoVertical" />
+          <span>Auto-switch back to vertical stack when <strong>Follow selected object</strong> displays 2+ views</span>
+        </label>
+      </div>
+    </div>
+
+    <div class="foot">
+      <span id="tabsStatusLbl">Checking ado.treed.ai tabs…</span>
+      <span>Applies live</span>
+    </div>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>
