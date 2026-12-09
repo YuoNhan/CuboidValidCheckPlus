@@ -1,41 +1,41 @@
 # Cuboid Check+ ADO Bridge (Vivaldi Extension `v1.0.6`)
 
-Extension trung gian giúp **Cuboid & Ratio Validation Check+** (`http://127.0.0.1:5050`) kết nối 2 chiều với các tab **`https://ado.treed.ai/`** trên **Vivaldi** (hỗ trợ cả **Tab Stacks / Workspaces / đa cửa sổ** và giữ trạng thái `package_id` khi MV3 service worker ngủ qua `chrome.storage.session`).
+Browser bridge connecting **Cuboid & Ratio Validation Check+** (`http://127.0.0.1:5050`) with **`https://ado.treed.ai/`** tabs inside **Vivaldi** (supports Tab Stacks, Workspaces, multiple windows, and MV3 service-worker sleep persistence via `chrome.storage.session`).
 
 ---
 
-## Cài đặt lần đầu trên Vivaldi
+## Installation
 
-1. Mở tab mới trên Vivaldi, truy cập: **`vivaldi://extensions`**
-2. Bật **Developer mode** (góc trên bên phải).
-3. Bấm **Load unpacked**, chọn đúng thư mục **`extension/`** nằm trong project `cuboid-valid-check-plus`.
-4. Quay lại tab **`http://127.0.0.1:5050`** và bấm **`F5`** — góc trên sẽ hiện badge xanh **`ADO Bridge: Connected`**.
+1. Open a new tab in Vivaldi and go to **`vivaldi://extensions`**.
+2. Turn on **Developer mode** (top right).
+3. Click **Load unpacked** and select the **`extension/`** folder inside `cuboid-valid-check-plus`.
+4. Return to **`http://127.0.0.1:5050`** and press **`F5`** — the header badge will turn green (**`ADO Bridge: Connected`**).
 
-> **Khi có bản cập nhật mới:** Vào `vivaldi://extensions` bấm **Reload (`↻`)** trên thẻ extension này, sau đó bấm **`F5`** lại trang `http://127.0.0.1:5050` và các tab `https://ado.treed.ai/` đang mở sẵn.
-
----
-
-## Các tính năng tự động
-
-1. **Mở Sequence từ `SEQUENCE INFO` (`Open` / `Open File`)**:
-   - Nếu **đã có** tab `ado.treed.ai` đang mở → liệt kê danh sách tab để chọn **mở đè / focus tab đó** (có cảnh báo + tuỳ chọn reload lại file hay không), hoặc chọn **`+ Open in New Tab`**.
-   - Nếu **chưa có** tab nào → tự tạo tab mới, điền `Package ID`, tìm đúng `Sequence` (qua cả phân trang) và mở file.
-   - Sau khi mở xong, tự động cấu hình workspace:
-     - Mở **Settings** → bấm chọn ROI preset **`PJT64_Cuboid` (2 lần)**.
-     - Tắt **`Follow selected object`**, kéo **cột Camera rộng tối đa**.
-     - Chuyển qua tab **Objects** và đảm bảo vai trò **Worker Info** là **`Reviewer`** rồi **Save**.
-2. **Bấm vào số trong cột `tracking_id` để nhảy tới Frame + ID**:
-   - Tool tự kiểm tra live trên Bridge trước (`GET /api/check_frame_object`) xem ID còn tồn tại ở frame đó hay đã bị xoá:
-     - Nếu **không tồn tại**: báo cảnh báo ngay tại tool kèm tuỳ chọn **`Jump to Fr<X> Only`** (chỉ nhảy tới đúng frame đó, không focus ID).
-     - Nếu **tồn tại**: tự động lấy tab đầu tiên trùng `sequence + package_id` (hoặc tab mở tay trùng `sequence`), nếu chưa có thì mở tab mới → nhảy tới đúng Frame → thoát góc camera đơn lẻ (`FRONT`/`REAR`/`LEFT`/`RIGHT`) nếu đang bật → bật **`Follow selected object`** → chọn đúng **`#<tracking_id>`** ở tab **Objects**.
+> **Updating:** Click **Reload (`↻`)** on this extension in `vivaldi://extensions`, then press **`F5`** on both `http://127.0.0.1:5050` and any already-open `https://ado.treed.ai/` tabs.
 
 ---
 
-## Cấu trúc thư mục `extension/`
+## Automated Workflows
 
-- **`manifest.json`**: Cấu hình MV3, quyền (`tabs`, `scripting`, `tabGroups`, `storage`).
-- **`background.js`**: Service worker quản lý danh sách tab Vivaldi/Stack, lưu `openedMetaByTab` vào `chrome.storage.session`, điều phối mở sequence & nhảy frame/ID.
-- **`content-cvc.js`**: Cầu nối có allowlist (`ALLOWED_ACTIONS`) chạy trên `http://127.0.0.1:5050` / `localhost:5050`.
-- **`ado-dom.js`**: Tập trung toàn bộ DOM selectors, text EN/KO và helpers đọc trạng thái trên `https://ado.treed.ai/`.
-- **`ado-actions.js`**: Logic mở sequence, setup ROI/Camera/Reviewer, nhảy frame & chọn object (có cache trạng thái Follow để tránh đổi tab Settings↔Objects dư thừa).
-- **`content-ado.js`**: Lắng nghe message từ background và gắn `MutationObserver` chỉ theo dõi riêng thanh sub-toolbar để tiết kiệm CPU.
+1. **Open Sequence (`Open` / `Open File` in `SEQUENCE INFO`)**:
+   - Lists existing `ado.treed.ai` tabs (including Vivaldi Tab Stacks) so you can focus/reload an open tab or choose **`+ Open in New Tab`**.
+   - Enters `Package ID`, paginates to the exact `Sequence`, and opens the sequence at the target frame.
+   - Configures the workspace automatically after load:
+     - Opens **Settings** → applies ROI preset **`PJT64_Cuboid` (×2)** → sets **Follow selected object** to **Off**.
+     - Maximizes the camera panel column.
+     - Switches back to **Objects** and ensures **Worker Info** role is saved as **`Reviewer`**.
+2. **Jump to Frame + ID (Click any `tracking_id` button)**:
+   - Runs a live read-only Bridge pre-check (`GET /api/check_frame_object`) before switching tabs:
+     - If the ID is missing at that frame, shows a local warning dialog with **`Stay Here`** or **`Jump to Fr<X> Only`**.
+     - If present, reuses the first matching open tab (`package_id + sequence`, or manual tab by `sequence`) or opens a new tab, jumps to the target frame, exits single-camera focus view (`FRONT`/`REAR`/`LEFT`/`RIGHT`), turns **Follow selected object** **On**, and selects **`#<tracking_id>`** in the **Objects** list.
+
+---
+
+## Directory Layout (`extension/`)
+
+- **`manifest.json`**: MV3 manifest & permissions (`tabs`, `scripting`, `tabGroups`, `storage`).
+- **`background.js`**: Tab discovery (Vivaldi stacks/windows), `chrome.storage.session` metadata persistence, and orchestration for `open_sequence` / `jump_to_object`.
+- **`content-cvc.js`**: Allowlisted bridge (`ALLOWED_ACTIONS`) injected on `127.0.0.1:5050` / `localhost:5050`.
+- **`ado-dom.js`**: Centralized `ado.treed.ai` DOM selectors, EN/KO text matchers, pacing, and state readers.
+- **`ado-actions.js`**: Sequence opening, workspace setup, frame navigation, and object focus automation (caches `Follow selected object` state to avoid redundant tab switches).
+- **`content-ado.js`**: Message handler and scoped `MutationObserver` attached only to the sub-toolbar for minimal CPU overhead.

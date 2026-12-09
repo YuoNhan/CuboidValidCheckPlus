@@ -1,111 +1,112 @@
 # Cuboid & Ratio Validation Check+
 
-Web tool kiểm tra chất lượng dữ liệu Cuboid 3D cho dự án **PJT64_Cuboid**, hỗ trợ **Dark/Light Mode**, **Load từ Server theo Task / Sequence / Package ID (Data Storage `.csv` / `.xlsx`)**, **Drag & Drop `.json`**, **Auto-Fix có kiểm soát**, và kết nối trực tiếp với **`https://ado.treed.ai/`** qua **Vivaldi Extension**.
+A local 3D cuboid validation web tool for **PJT64_Cuboid**, featuring a unified **New Interface**, **Data Storage** (`.csv` / `.xlsx` Task & Package ID management), **Drag & Drop `.json`** checking, controlled **Auto-Fix**, an unmodified **Old Interface**, and direct **Vivaldi Extension** integration with **`https://ado.treed.ai/`**.
 
-> **Nguyên tắc an toàn Server / Bridge:** Ngoại trừ **Auto-Fix** (chỉ chạy khi người dùng bấm xác nhận và chỉ ghi đè tại chỗ file `ANNOTATION` đang tồn tại), toàn bộ luồng kiểm tra, tìm kiếm, kiểm tra tồn tại ID và Data Storage đều **chỉ dùng `GET`**, tuyệt đối không tự ý tạo/xoá thư mục hay sửa dữ liệu trên server. Mọi thao tác chỉnh sửa bảng Data Storage chỉ ghi trong thư mục cục bộ `DataStorage/` của project.
+> **Bridge Safety Invariant:** Except for user-confirmed **Auto-Fix** actions (`POST /api/fix_heading` and `POST /api/fix_tc_null`, which only update existing `ANNOTATION` JSON payloads in place), every validation check, search, live object lookup, and Data Storage operation uses **read-only `GET` requests**. Local Data Storage edits write strictly inside `DataStorage/`.
 
 ---
 
-## ⚠️ Lưu ý QUAN TRỌNG trước khi chạy trên Windows 11 (máy mới)
+## Windows 11 Pre-Flight Notes (Important on New Machines)
 
-Trên một số máy Windows 11, file `.bat` / môi trường `.venv` vừa tải về có thể bị hệ thống chặn thực thi. Trước khi chạy lần đầu, hãy kiểm tra 3 mục sau:
+Windows 11 security features may block freshly downloaded scripts, `.venv` binaries, or `.zip` archives on first launch. Complete these checks before running the tool on a new PC:
 
-1. **Tắt Smart App Control (Windows 11)** *(nguyên nhân hay gặp nhất khi bị chặn chạy script/app local)*:
-   - Mở **Start** → tìm **`Smart App Control`** (hoặc vào **Windows Security** → **App & browser control** → **Smart App Control settings**).
-   - Chuyển từ **Evaluation / On** sang **Off**.
-   - *Lưu ý:* Theo cơ chế của Windows 11, khi đã tắt Smart App Control sang **Off**, bạn sẽ không bật lại được nếu không reset Windows.
-2. **Nếu hiện popup xanh "Windows protected your PC" (SmartScreen)** khi mở `run_server.bat`:
-   - Bấm **`More info`** → **`Run anyway`**.
-3. **Nếu tải source code dưới dạng file `.zip` trên trình duyệt:**
-   - **Trước khi giải nén**, chuột phải vào file `.zip` → **`Properties`** → tick chọn **`Unblock`** → **OK**.
-   - Nếu lỡ giải nén trước khi Unblock, mở PowerShell tại thư mục project và chạy:
+1. **Disable Smart App Control (Windows 11)** *(most common cause of blocked local scripts/binaries)*:
+   - Open **Start** → search **`Smart App Control`** (or go to **Windows Security** → **App & browser control** → **Smart App Control settings**).
+   - Switch from **Evaluation** / **On** to **Off**.
+   - *Note:* Per Windows 11 policy, turning Smart App Control **Off** is permanent unless Windows is reset.
+2. **Bypass Windows SmartScreen** *(if `"Windows protected your PC"` appears on `run_server.bat`)*:
+   - Click **`More info`** → **`Run anyway`**.
+3. **Unblock Downloaded `.zip` Archives** *(Mark-of-the-Web)*:
+   - Before extracting a `.zip` download, right-click the archive → **`Properties`** → check **`Unblock`** → **OK**.
+   - If already extracted, open PowerShell in the project root and run:
      ```powershell
      Get-ChildItem -Recurse | Unblock-File
      ```
 
 ---
 
-## 1. Hướng dẫn cài đặt & chạy Tool (Setup)
+## Setup & Usage
 
-### Yêu cầu
-- **Python 3.10+** (khi cài nhớ tick chọn **`Add python.exe to PATH`**).
-- Trình duyệt **Vivaldi** (khuyến nghị để dùng Extension giả lập thao tác với `https://ado.treed.ai/`).
+### Prerequisites
+- **Python 3.10+** (ensure **`Add python.exe to PATH`** is checked during installation on Windows).
+- **Vivaldi Browser** (required for the bundled ADO Bridge extension).
 
-### Các bước chạy
-1. Double-click **`run_server.bat`** (Windows) hoặc chạy **`./run_server.sh`** (Linux/macOS).
-   - Lần đầu tiên chạy, `venv_python.bat` sẽ tự tạo môi trường ảo `.venv` và cài các thư viện trong `requirements.txt`.
-   - Nếu chưa có thông tin đăng nhập trong `.env`, cửa sổ terminal sẽ hỏi **Bridge ID / PASSWORD** và lưu tự động vào `.env`.
-2. Trình duyệt sẽ tự mở tại **<http://127.0.0.1:5050>**.
-3. Nạp dữ liệu kiểm tra theo 1 trong 2 cách:
-   - **Load from Server (`Task` / `Sequence`)**: Kéo thả hoặc bấm vào ô **`Drag & Drop or Upload .csv / .xlsx`** (góc trên bên phải, ví dụ file `INS_PJT64_Cuboid_Outsource.xlsx` / `.csv`) → tìm **Task** hoặc search ngược **Sequence** → chọn và bấm **Apply**.
-   - **Drag & Drop `.json`**: Kéo thả trực tiếp 1 hoặc nhiều file raw `.json` vào vùng **Sequence Info** → tool tự động chạy kiểm tra.
-
----
-
-## 2. Hướng dẫn cài đặt & cập nhật Vivaldi Extension
-
-Extension nằm sẵn trong thư mục `extension/` của project giúp mở file tự động trên `https://ado.treed.ai/` và bấm `tracking_id` để nhảy thẳng sang đúng Frame + Object.
-
-### Cài đặt lần đầu
-1. Mở một tab mới trên Vivaldi, nhập địa chỉ: **`vivaldi://extensions`**
-2. Bật công tắc **Developer mode** (góc trên bên phải).
-3. Bấm **Load unpacked** → chọn đúng thư mục **`extension/`** bên trong thư mục `cuboid-valid-check-plus`.
-4. Quay lại tab **`http://127.0.0.1:5050`** và bấm **`F5`** — badge trên góc phải sẽ chuyển màu xanh **`ADO Bridge: Connected`**.
-
-### Khi cập nhật code mới
-1. Vào **`vivaldi://extensions`** → bấm nút **Reload (`↻`)** trên thẻ **Cuboid Check+ ADO Bridge (Vivaldi)**.
-2. Bấm **`F5`** tải lại trang **`http://127.0.0.1:5050`** và **`F5`** các tab **`https://ado.treed.ai/`** đang mở sẵn.
+### Running the Server
+1. Double-click **`run_server.bat`** on Windows (or run **`./run_server.sh`** on Linux/macOS).
+   - On first launch, `venv_python.bat` creates `.venv` and installs `requirements.txt`.
+   - If Bridge credentials are missing or invalid in `.env`, the console prompts for **Bridge ID / PASSWORD** and stores them in `.env`.
+2. Your browser opens automatically at **<http://127.0.0.1:5050>**.
+3. Load sequences via either method:
+   - **Load from Server (`Task` / `Sequence`)**: Drag and drop (or click) **`Drag & Drop or Upload .csv / .xlsx`** (top right, e.g. `INS_PJT64_Cuboid_Outsource.xlsx` / `.csv`), search by **Task** or reverse-search by **Sequence**, then click **Apply**.
+   - **Drag & Drop `.json`**: Drop raw sequence `.json` file(s) directly onto **Sequence Info** to run validation automatically.
 
 ---
 
-## 3. Các nhóm tính năng chính
+## Vivaldi Extension Setup (`extension/`)
 
-- **New Interface (mặc định)**:
-  1. **Cuboid & Occlusion Check Errors**: `empty_json`, `set_not_changed`, `oc_null`, `tc_null`, `inside_ego_mask`, `outside_roi`, `invalid_category/subclass` + lỗi occlusion ẩn vật thể (kèm **Auto-Fix `tc_null`**).
-  2. **Ratio / Class Check Errors**: Kiểm tra sai ngưỡng kích thước (`config/dimension_ranges.yaml`) và không đồng bộ kích thước cùng ID qua các frame (`size_sync`); tự gộp thành `ratio_class+size_sync` khi cùng 1 ID dính cả 2 lỗi.
-  3. **Tracking / Attribute Check Errors**: Phát hiện đổi class giữa chừng (`class_change`), mất ID gián đoạn (`id_missing`), và tụt ID bất thường trên frame (`id_drop`).
-  4. **Heading Rule Check Errors**: Kiểm tra quy ước hướng `Alt+1/2/3` & `Hybrid Square` cho `Parking Obstacle` / `Pillar` (`heading_rule`, `pillar_heading`) và xe quay đầu ~180° bất thường (`vehicle_yaw_flip`) + **Auto-Fix Heading**.
-  5. **PO Dim Check Errors**: Kiểm tra đồng bộ kích thước vật cản bãi đỗ xe (`po_dim`).
-- **Click nút `tracking_id` để nhảy sang `ado.treed.ai`**:
-  - Tự kiểm tra live trước trên Bridge xem ID còn tồn tại ở frame đó không (`GET /api/check_frame_object`); nếu đã bị xoá/lệch sẽ cảnh báo ngay tại tool kèm tuỳ chọn **Jump to Fr<X> Only**.
-  - Tự chọn tab đang mở trùng `sequence` + `package_id` (hoặc tạo tab mới nếu chưa có), nhảy tới đúng Frame, tắt phóng to góc đơn (`FRONT`/`REAR`/`LEFT`/`RIGHT`), bật **Follow selected object**, và chọn đúng `#ID` trong tab Objects.
-- **Open File tự động Setup Workspace**:
-  - Tự điền `Package ID` + mở `Sequence` → chọn ROI preset **`PJT64_Cuboid` (x2)** → tắt Follow selected object → kéo cột Camera rộng tối đa → chuyển qua tab **Objects** → đặt Worker Info là **Reviewer** và **Save**.
-- **Old Interface**: Giữ nguyên cấu trúc và thông báo chuẩn của `ProjectCuboidOrg` (kèm vùng load `.json` và nút quay lại New Interface).
-- **Data Storage**: Lưu lịch sử file `.csv`/`.xlsx` trong `DataStorage/`, chỉ kích hoạt 1 file mới nhất, hỗ trợ chuyển lại file cũ và thêm/sửa/xoá Task kèm Audit Log cục bộ.
+The bundled extension automates opening sequences on `https://ado.treed.ai/` and jumping directly to offending frames and tracking IDs.
+
+### First-Time Installation
+1. Open a new Vivaldi tab and navigate to **`vivaldi://extensions`**.
+2. Enable **Developer mode** (top-right toggle).
+3. Click **Load unpacked** and select the **`extension/`** directory inside `cuboid-valid-check-plus`.
+4. Return to **`http://127.0.0.1:5050`** and press **`F5`** — the header badge will show **`ADO Bridge: Connected`**.
+
+### Updating After Code Changes
+1. Go to **`vivaldi://extensions`** and click **Reload (`↻`)** on **Cuboid Check+ ADO Bridge (Vivaldi)**.
+2. Press **`F5`** on **`http://127.0.0.1:5050`** and any open **`https://ado.treed.ai/`** tabs.
 
 ---
 
-## 4. Cấu trúc Project & Self-Check
+## Key Features
+
+- **New Interface** *(default view, per-sequence workspace & filters)*:
+  1. **Cuboid & Occlusion Check Errors**: `empty_json`, `set_not_changed`, `oc_null`, `tc_null`, `inside_ego_mask`, `outside_roi`, `invalid_category/subclass`, and raycast occlusion errors (with **Auto-Fix `tc_null`**).
+  2. **Ratio / Class Check Errors**: Out-of-bounds dimensions (`config/dimension_ranges.yaml`) and cross-frame dimension mismatches (`size_sync`); automatically merged into `ratio_class+size_sync` when the same tracking ID has both errors.
+  3. **Tracking / Attribute Check Errors**: Mid-sequence class changes (`class_change`), intermittent ID gaps (`id_missing`), and abnormal per-frame ID drops (`id_drop`).
+  4. **Heading Rule Check Errors**: `Alt+1/2/3` & Hybrid Square heading rules for `Parking Obstacle` / `Pillar` (`heading_rule`, `pillar_heading`) plus sudden ~180° vehicle flips (`vehicle_yaw_flip`), with **Auto-Fix Heading**.
+  5. **PO Dim Check Errors**: Cross-sequence dimension consistency checks for parking obstacles (`po_dim`).
+- **Click-to-Jump `tracking_id` Buttons**:
+  - Clicking any ID button runs a live read-only Bridge check (`GET /api/check_frame_object`) before switching tabs.
+  - If the ID no longer exists at that frame, a local warning dialog offers **`Stay Here`** or **`Jump to Fr<X> Only`**.
+  - Otherwise, focuses the first matching open tab (by `package_id + sequence`, or manual tab by `sequence`) or opens a new tab, jumps to the target frame, exits single-camera lock (`FRONT`/`REAR`/`LEFT`/`RIGHT`), enables **Follow selected object**, and selects `#<tracking_id>`.
+- **Automated `Open` / Workspace Setup**: Opens Package ID + Sequence on `ado.treed.ai`, applies ROI preset **`PJT64_Cuboid` (×2)**, turns Follow Off, maximizes the camera column, switches to **Objects**, and ensures **Worker Info** is saved as **Reviewer**.
+- **Old Interface**: Preserves the original `ProjectCuboidOrg` tables, messages, statistics, and CSV filenames alongside a raw `.json` drop zone.
+- **Data Storage**: Stores uploaded `.csv`/`.xlsx` sheets in `DataStorage/`, keeps only one active sheet at a time, and supports adding/editing/deleting tasks with local audit logging.
+
+---
+
+## Project Structure & Self-Check
 
 ```text
 cuboid-valid-check-plus/
 ├─ cuboidcheck/
-│  ├─ server.py           # Flask app, security headers/CSP, TTL cache & API routes
-│  ├─ bridge.py           # Bridge API client (timeout, retry, payload guard)
-│  ├─ pipeline.py         # Orchestrator chạy kiểm tra in-memory
-│  ├─ ado_rows.py         # Chuẩn hoá dòng & gộp ratio_class+size_sync
-│  ├─ datastorage.py      # Parse .csv/.xlsx, index sequence, audit log cục bộ
+│  ├─ server.py           # Flask server, localhost Host/CSP guards, TTL cache & API routes
+│  ├─ bridge.py           # Bridge API client (timeouts, retries, payload validation)
+│  ├─ pipeline.py         # In-memory validation orchestrator
+│  ├─ ado_rows.py         # ADO row formatting & ratio_class+size_sync merging
+│  ├─ datastorage.py      # CSV/XLSX parsing, sequence indexing & local audit logs
+│  ├─ self_check.py       # Full-stack static AST, E2E pipeline, security & contract test suite
 │  └─ checks/
-│     ├─ common.py        # Helpers dùng chung (resolve_class, qrot, format_compact_float...)
+│     ├─ common.py        # Shared helpers (resolve_class, qrot, format_compact_float)
 │     ├─ validation.py    # Cuboid & 2D projection checks
-│     ├─ ratio.py         # Dimension range & cross-frame size_sync
-│     ├─ same_object.py   # PO dim consistency
-│     ├─ occlusion.py     # Camera raycast occlusion check
+│     ├─ ratio.py         # Dimension bounds & cross-frame size_sync
+│     ├─ same_object.py   # PO dim consistency checks
+│     ├─ occlusion.py     # Camera raycast occlusion checks
 │     ├─ roi.py           # PJT64_Cuboid 2D LiDAR ROI wall metrics
-│     ├─ tracking.py      # class_change, id_missing, abnormal id_drop
+│     ├─ tracking.py      # class_change, id_missing & abnormal id_drop
 │     ├─ heading.py       # Parking Obstacle, Pillar & Vehicle yaw-flip rules
-│     ├─ tracking_attr.py # Facade tương thích ngược
-│     └─ autofix.py       # Module duy nhất được ghi đè annotation khi confirm Auto-Fix
+│     ├─ tracking_attr.py # Backward-compatible facade
+│     └─ autofix.py       # Sole module authorized to write user-confirmed Auto-Fix updates
 ├─ web/
 │  ├─ index.html, style.css
-│  └─ js/                 # Tách module gọn: boot.js + 01-state .. 07-init
-├─ extension/             # Vivaldi Extension (v1.0.6): background, ado-dom, ado-actions...
+│  └─ js/                 # Modular frontend: boot.js + 01-state.js .. 07-init.js
+├─ extension/             # Vivaldi Extension (v1.0.6): background, ado-dom, ado-actions, ...
 ├─ config/                # dimension_ranges.yaml & package_uuid_map.csv
-└─ DataStorage/           # Lưu trữ cục bộ các file CSV/XLSX & logs người dùng upload
+└─ DataStorage/           # Local storage for uploaded CSV/XLSX files & edit logs
 ```
 
-Để kiểm tra nhanh toàn bộ hệ thống (AST audit, import, pipeline E2E mock, bảo mật Flask và contract Extension/Web) sau khi chỉnh sửa code:
+Run the built-in full-stack verification suite anytime after code edits:
 
 ```powershell
 .\.venv\Scripts\python.exe -m cuboidcheck.self_check
