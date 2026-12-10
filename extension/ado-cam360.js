@@ -37,14 +37,32 @@
   let trackedFollowKnown = null; // true / false / null
   let dragState = null;
 
-  function normalizeOpts(raw) {
+  function normalizePrefs(raw) {
     const o = raw && typeof raw === 'object' ? raw : {};
     return {
-      enabled: Boolean(o.enabled),
       mode: o.mode === 'strip' ? 'strip' : 'loop360',
       fillCover: o.fillCover !== false,
       autoVerticalOnFollow: o.autoVerticalOnFollow !== false,
     };
+  }
+
+  function normalizeOpts(raw, explicitEnabled) {
+    const prefs = normalizePrefs(raw);
+    const hasExplicit = typeof explicitEnabled === 'boolean';
+    return {
+      enabled: hasExplicit ? explicitEnabled : Boolean(opts.enabled),
+      ...prefs,
+    };
+  }
+
+  function savePrefsOnly() {
+    chrome.storage.local.set({
+      [STORAGE_KEY]: {
+        mode: opts.mode,
+        fillCover: opts.fillCover,
+        autoVerticalOnFollow: opts.autoVerticalOnFollow,
+      },
+    });
   }
 
   function injectStyles() {
@@ -322,12 +340,14 @@
     hudEl.querySelector('[data-role="mode-btn"]').addEventListener('click', () => {
       opts.mode = opts.mode === 'loop360' ? 'strip' : 'loop360';
       if (opts.mode === 'strip') ringOffset = 0;
-      chrome.storage.local.set({ [STORAGE_KEY]: opts });
+      savePrefsOnly();
       syncAll();
     });
     hudEl.querySelector('[data-role="off"]').addEventListener('click', () => {
       opts.enabled = false;
-      chrome.storage.local.set({ [STORAGE_KEY]: opts });
+      chrome.runtime.sendMessage({ action: 'set_cam360_enabled', enabled: false }, () => {
+        void chrome.runtime.lastError;
+      });
       teardown();
     });
     hudEl.querySelectorAll('[data-cam-pill]').forEach((pill) => {
@@ -379,8 +399,10 @@
   function applySvgCoverMode(useCover) {
     if (!stripEl || !stripEl.isConnected) return;
     const targetPar = useCover ? 'xMidYMid slice' : 'xMidYMid meet';
-    const svgs = stripEl.querySelectorAll('svg[viewBox]');
+    const svgs = stripEl.querySelectorAll('svg');
     for (const svg of svgs) {
+      const hasVb = svg.hasAttribute('viewBox') || (svg.viewBox && svg.viewBox.baseVal && svg.viewBox.baseVal.width > 0);
+      if (!hasVb) continue;
       if (svg.getAttribute('preserveAspectRatio') !== targetPar) {
         svg.setAttribute('preserveAspectRatio', targetPar);
       }
@@ -751,7 +773,10 @@
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (!msg || !msg.action) return false;
     if (msg.action === 'cam360_update_options') {
-      opts = normalizeOpts(msg.options);
+      const nextEnabled = msg.options && typeof msg.options.enabled === 'boolean'
+        ? msg.options.enabled
+        : opts.enabled;
+      opts = normalizeOpts(msg.options, nextEnabled);
       if (opts.enabled) syncAll();
       else teardown();
       sendResponse({ ok: true });
@@ -762,16 +787,19 @@
 
   chrome.storage.onChanged.addListener((changes, areaName) => {
     if (areaName !== 'local' || !changes[STORAGE_KEY]) return;
-    opts = normalizeOpts(changes[STORAGE_KEY].newValue);
+    opts = normalizeOpts(changes[STORAGE_KEY].newValue, opts.enabled);
     if (opts.enabled) syncAll();
-    else teardown();
   });
 
   chrome.storage.local.get(STORAGE_KEY, (data) => {
-    opts = normalizeOpts(data && data[STORAGE_KEY]);
-    if (opts.enabled) {
-      syncAll();
-      setTimeout(syncAll, 700);
-    }
+    opts = normalizeOpts(data && data[STORAGE_KEY], false);
+    chrome.runtime.sendMessage({ action: 'get_cam360_enabled' }, (resp) => {
+      if (chrome.runtime.lastError) return;
+      if (resp && resp.ok && resp.enabled === true) {
+        opts.enabled = true;
+        syncAll();
+        setTimeout(syncAll, 700);
+      }
+    });
   });
 })();

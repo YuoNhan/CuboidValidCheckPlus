@@ -312,6 +312,18 @@
     return true;
   }
 
+  function readAdoFollowSetting() {
+    try {
+      const raw = window.localStorage && window.localStorage.getItem('ado-settings');
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      const val = parsed && parsed.state && parsed.state.followSelection;
+      return typeof val === 'boolean' ? val : null;
+    } catch {
+      return null;
+    }
+  }
+
   window.__CVC_ADO_DOM__ = {
     PACKAGE_MODAL_TITLES,
     START_FRAME_TITLES,
@@ -341,5 +353,6 @@
     findRoiPresetButton,
     ensureAsideExpanded,
     exitSingleCameraFocusView,
+    readAdoFollowSetting,
   };
 })();

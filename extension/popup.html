@@ -7,7 +7,7 @@
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      width: 332px;
+      width: 344px;
       background: #0f172a;
       color: #e2e8f0;
       font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
@@ -15,22 +15,22 @@
       line-height: 1.45;
     }
     .wrap {
-      padding: 13px 14px;
+      padding: 12px 13px;
       display: flex;
       flex-direction: column;
-      gap: 11px;
+      gap: 9px;
     }
     .head {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      padding-bottom: 9px;
+      padding-bottom: 8px;
       border-bottom: 1px solid #1e293b;
     }
     .head-title {
       font-weight: 700;
-      font-size: 13.5px;
+      font-size: 13px;
       color: #f8fafc;
       display: flex;
       align-items: center;
@@ -67,11 +67,86 @@
       color: #94a3b8;
       border: 1px solid #334155;
     }
-    .card {
+    .badge-on {
+      background: rgba(16, 185, 129, 0.16);
+      color: #34d399;
+      border: 1px solid rgba(52, 211, 153, 0.35);
+    }
+    .badge-off {
+      background: rgba(148, 163, 184, 0.12);
+      color: #94a3b8;
+      border: 1px solid #334155;
+    }
+    .acc {
       background: #131c2e;
       border: 1px solid #24324a;
       border-radius: 9px;
-      padding: 10px 11px;
+      overflow: hidden;
+      transition: border-color 0.16s ease;
+    }
+    .acc.is-open {
+      border-color: #33476b;
+    }
+    .acc-head {
+      width: 100%;
+      background: transparent;
+      border: 0;
+      color: inherit;
+      padding: 9px 11px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      cursor: pointer;
+      text-align: left;
+      font-family: inherit;
+    }
+    .acc-head:hover {
+      background: rgba(56, 189, 248, 0.05);
+    }
+    .acc-head-left {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+    .acc-title {
+      font-weight: 700;
+      font-size: 12.5px;
+      color: #f1f5f9;
+      white-space: nowrap;
+    }
+    .acc-head-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .acc-chevron {
+      width: 14px;
+      height: 14px;
+      color: #94a3b8;
+      transition: transform 0.2s ease, color 0.16s ease;
+      flex-shrink: 0;
+    }
+    .acc.is-open .acc-chevron {
+      transform: rotate(180deg);
+      color: #38bdf8;
+    }
+    .acc-panel {
+      display: grid;
+      grid-template-rows: 0fr;
+      transition: grid-template-rows 0.22s ease;
+    }
+    .acc.is-open .acc-panel {
+      grid-template-rows: 1fr;
+    }
+    .acc-inner {
+      overflow: hidden;
+    }
+    .acc-body {
+      padding: 9px 11px 11px;
+      border-top: 1px solid #1e293b;
       display: flex;
       flex-direction: column;
       gap: 10px;
@@ -85,13 +160,14 @@
     }
     .master-title {
       font-weight: 700;
-      font-size: 13px;
+      font-size: 12.5px;
       color: #f1f5f9;
     }
     .master-sub {
       font-size: 11px;
       color: #94a3b8;
       margin-top: 2px;
+      line-height: 1.38;
     }
     .switch {
       position: relative;
@@ -216,54 +292,101 @@
     <div class="head">
       <div class="head-title">
         <span class="head-dot"></span>
-        <span>ADO Camera 360°</span>
+        <span>Cuboid Check+ Bridge</span>
       </div>
       <div class="badges">
-        <span class="badge badge-exp">Experimental</span>
-        <span class="badge badge-ver" id="extVersionLbl">v1.0.7</span>
+        <span class="badge badge-ver" id="extVersionLbl">v1.0.12</span>
       </div>
     </div>
 
-    <div class="card">
-      <label class="master-row" for="optEnabled">
-        <div>
-          <div class="master-title">Single-View 360° Drag Camera</div>
-          <div class="master-sub">Shows 1 full camera view; click &amp; drag left/right to rotate 360°</div>
-        </div>
-        <span class="switch">
-          <input type="checkbox" id="optEnabled" />
-          <span class="slider"></span>
+    <section class="acc is-open" id="accBetter">
+      <button type="button" class="acc-head" data-acc-toggle="accBetter" aria-expanded="true">
+        <span class="acc-head-left">
+          <span class="acc-title">Make Features Better</span>
         </span>
-      </label>
-
-      <div class="sub-opts" id="subOpts">
-        <div>
-          <div class="sec-lbl">Rotation Mode</div>
-          <div class="mode-grid">
-            <label class="mode-opt" id="modeStripCard">
-              <input type="radio" name="camMode" value="strip" />
-              <span class="mode-name">L1 · Strip</span>
-              <span class="mode-desc">Bounded LEFT → REAR drag</span>
-            </label>
-            <label class="mode-opt" id="modeLoopCard">
-              <input type="radio" name="camMode" value="loop360" />
-              <span class="mode-name">L2 · 360° Loop</span>
-              <span class="mode-desc">Continuous wrap-around 360°</span>
+        <span class="acc-head-right">
+          <span class="badge badge-on" id="betterBadge">ON</span>
+          <svg class="acc-chevron" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+            <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd" />
+          </svg>
+        </span>
+      </button>
+      <div class="acc-panel">
+        <div class="acc-inner">
+          <div class="acc-body">
+            <label class="master-row" for="optSmartFocus">
+              <div>
+                <div class="master-title">Smart Focus Selected Object</div>
+                <div class="master-sub">Keep focused camera view(s) &amp; zoom when turning Follow OFF (no camera/view reset, no auto-zoom when picking other objects).</div>
+              </div>
+              <span class="switch">
+                <input type="checkbox" id="optSmartFocus" />
+                <span class="slider"></span>
+              </span>
             </label>
           </div>
         </div>
-
-        <label class="check-row" for="optFillCover">
-          <input type="checkbox" id="optFillCover" />
-          <span><strong>Fill camera frame</strong> (crop black bars &amp; lock vertical scroll)</span>
-        </label>
-
-        <label class="check-row" for="optAutoVertical">
-          <input type="checkbox" id="optAutoVertical" />
-          <span>Auto-switch back to vertical stack when <strong>Follow selected object</strong> displays 2+ views</span>
-        </label>
       </div>
-    </div>
+    </section>
+
+    <section class="acc" id="accCam360">
+      <button type="button" class="acc-head" data-acc-toggle="accCam360" aria-expanded="false">
+        <span class="acc-head-left">
+          <span class="acc-title">360° Camera View</span>
+          <span class="badge badge-exp">Experimental</span>
+        </span>
+        <span class="acc-head-right">
+          <span class="badge badge-off" id="cam360Badge">OFF</span>
+          <svg class="acc-chevron" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+            <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd" />
+          </svg>
+        </span>
+      </button>
+      <div class="acc-panel">
+        <div class="acc-inner">
+          <div class="acc-body">
+            <label class="master-row" for="optEnabled">
+              <div>
+                <div class="master-title">Single-View 360° Drag Camera</div>
+                <div class="master-sub">Shows 1 full camera view; click &amp; drag left/right to rotate 360°</div>
+              </div>
+              <span class="switch">
+                <input type="checkbox" id="optEnabled" />
+                <span class="slider"></span>
+              </span>
+            </label>
+
+            <div class="sub-opts" id="subOpts">
+              <div>
+                <div class="sec-lbl">Rotation Mode</div>
+                <div class="mode-grid">
+                  <label class="mode-opt" id="modeStripCard">
+                    <input type="radio" name="camMode" value="strip" />
+                    <span class="mode-name">L1 · Strip</span>
+                    <span class="mode-desc">Bounded LEFT → REAR drag</span>
+                  </label>
+                  <label class="mode-opt" id="modeLoopCard">
+                    <input type="radio" name="camMode" value="loop360" />
+                    <span class="mode-name">L2 · 360° Loop</span>
+                    <span class="mode-desc">Continuous wrap-around 360°</span>
+                  </label>
+                </div>
+              </div>
+
+              <label class="check-row" for="optFillCover">
+                <input type="checkbox" id="optFillCover" />
+                <span><strong>Fill camera frame</strong> (crop black bars &amp; lock vertical scroll)</span>
+              </label>
+
+              <label class="check-row" for="optAutoVertical">
+                <input type="checkbox" id="optAutoVertical" />
+                <span>Auto-switch back to vertical stack when <strong>Follow selected object</strong> displays 2+ views</span>
+              </label>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
 
     <div class="foot">
       <span id="tabsStatusLbl">Checking ado.treed.ai tabs…</span>

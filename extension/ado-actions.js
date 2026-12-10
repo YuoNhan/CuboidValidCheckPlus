@@ -59,7 +59,12 @@
       knownFollowState = null;
       knownFollowSeq = seqNow;
     }
-    if (knownFollowState === Boolean(desiredOn)) {
+    const liveFollow = D.readAdoFollowSetting();
+    if (liveFollow === Boolean(desiredOn)) {
+      knownFollowState = liveFollow;
+      return true;
+    }
+    if (liveFollow === null && knownFollowState === Boolean(desiredOn)) {
       return true;
     }
     try {
@@ -344,6 +349,10 @@
       return { ok: false, code: 'IDENTITY_REQUIRED', error: 'Please fill Name & Email in the ado.treed.ai Identity modal first.' };
     }
 
+    if (window.__CVC_ADO_BETTER__ && typeof window.__CVC_ADO_BETTER__.releaseHold === 'function') {
+      window.__CVC_ADO_BETTER__.releaseHold();
+    }
+
     const frRes = await jumpToFrame(frame);
     if (!frRes.ok) {
       return { ok: false, code: 'FRAME_JUMP_FAILED', error: frRes.error || 'Failed to switch frame.' };
@@ -401,6 +410,9 @@
   }
 
   async function executeOpenSequence({ packageId, sequenceName, startFrame = 1, forceReload = false }) {
+    if (window.__CVC_ADO_BETTER__ && typeof window.__CVC_ADO_BETTER__.releaseHold === 'function') {
+      window.__CVC_ADO_BETTER__.releaseHold();
+    }
     const pkgId = D.normText(packageId);
     const seqTarget = D.normText(sequenceName);
     if (!pkgId || !seqTarget) {
@@ -659,7 +671,10 @@
 
   window.__CVC_ADO_ACTIONS__ = {
     resetFollowCache,
-    getFollowState: () => knownFollowState,
+    getFollowState: () => {
+      const live = D.readAdoFollowSetting();
+      return live !== null ? live : knownFollowState;
+    },
     executeOpenSequence,
     executeJumpToObject,
   };

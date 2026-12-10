@@ -8,7 +8,8 @@ const adoStateByTab = new Map(); // tabId -> { sequenceName, frameText, hasIdent
 const openingByTab = new Map();  // tabId -> sequenceName
 const openedMetaByTab = new Map(); // tabId -> { packageId, packageName, sequenceName }
 const SESSION_META_KEY = 'cvc_opened_meta_by_tab';
-const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.0.7';
+const SESSION_CAM360_ENABLED_KEY = 'cvc_cam360_enabled';
+const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.0.12';
 
 let _metaLoadPromise = null;
 async function ensureOpenedMetaLoaded() {
@@ -210,7 +211,7 @@ async function ensureAdoContentScript(tabId) {
 
   await chrome.scripting.executeScript({
     target: { tabId },
-    files: ['ado-dom.js', 'ado-actions.js', 'ado-cam360.js', 'content-ado.js'],
+    files: ['ado-dom.js', 'ado-actions.js', 'ado-better.js', 'ado-cam360.js', 'content-ado.js'],
   });
   await sleep(180);
 
@@ -521,6 +522,29 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     handleJumpToObject(msg.payload || {}, senderWinId)
       .then((res) => sendResponse(res))
       .catch((err) => sendResponse({ ok: false, error: (err && err.message) || 'Failed to jump to object on ado.treed.ai.' }));
+    return true;
+  }
+
+  if (msg.action === 'get_cam360_enabled') {
+    if (!chrome.storage || !chrome.storage.session) {
+      sendResponse({ ok: true, enabled: false });
+      return false;
+    }
+    chrome.storage.session.get(SESSION_CAM360_ENABLED_KEY)
+      .then((data) => sendResponse({ ok: true, enabled: Boolean(data && data[SESSION_CAM360_ENABLED_KEY]) }))
+      .catch(() => sendResponse({ ok: true, enabled: false }));
+    return true;
+  }
+
+  if (msg.action === 'set_cam360_enabled') {
+    const enabled = Boolean(msg.enabled);
+    if (!chrome.storage || !chrome.storage.session) {
+      sendResponse({ ok: true, enabled: false });
+      return false;
+    }
+    chrome.storage.session.set({ [SESSION_CAM360_ENABLED_KEY]: enabled })
+      .then(() => sendResponse({ ok: true, enabled }))
+      .catch(() => sendResponse({ ok: false, error: 'Failed to update session 360 state.' }));
     return true;
   }
 
