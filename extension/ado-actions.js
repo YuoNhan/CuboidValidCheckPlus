@@ -53,7 +53,8 @@
     return false;
   }
 
-  async function ensureFollowSelectedObject(desiredOn) {
+  async function ensureFollowSelectedObject(desiredOn, opts = {}) {
+    const preserveCollapsed = Boolean(opts && opts.preserveCollapsed);
     const seqNow = D.readAdoState().sequenceName || '';
     if (seqNow !== knownFollowSeq) {
       knownFollowState = null;
@@ -68,7 +69,9 @@
       return true;
     }
     try {
-      const aside = await D.ensureAsideExpanded();
+      const aside = (preserveCollapsed && document.querySelector('aside'))
+        ? document.querySelector('aside')
+        : await D.ensureAsideExpanded();
       const settingsBtn = D.findAsideTabButton(aside, D.SETTINGS_TAB_LABELS);
       if (settingsBtn && settingsBtn.getAttribute('aria-pressed') !== 'true') {
         settingsBtn.click();
@@ -295,11 +298,14 @@
     return { ok: true, frame: desired, totalFrames: total, changed: true };
   }
 
-  async function selectObjectByTrackingId(trackingId) {
+  async function selectObjectByTrackingId(trackingId, opts = {}) {
+    const preserveCollapsed = Boolean(opts && opts.preserveCollapsed);
     const tidTarget = D.normText(trackingId);
     if (!tidTarget) return { found: false };
 
-    const aside = await D.ensureAsideExpanded();
+    const aside = (preserveCollapsed && document.querySelector('aside'))
+      ? document.querySelector('aside')
+      : await D.ensureAsideExpanded();
     const objectsBtn = D.findAsideTabButton(aside, D.OBJECTS_TAB_LABELS);
     if (objectsBtn && objectsBtn.getAttribute('aria-pressed') !== 'true') {
       objectsBtn.click();
@@ -334,10 +340,26 @@
       return { found: false };
     }
 
-    targetBtn.scrollIntoView({ block: 'nearest' });
+    if (!preserveCollapsed) {
+      targetBtn.scrollIntoView({ block: 'nearest' });
+    }
     targetBtn.click();
-    await D.sleep(200);
+    await D.sleep(140);
     return { found: true };
+  }
+
+  async function finalizeAsideAndSimplify(wasCollapsed) {
+    try {
+      const objectsBtn = D.findAsideTabButton(document.querySelector('aside'), D.OBJECTS_TAB_LABELS);
+      if (objectsBtn && objectsBtn.getAttribute('aria-pressed') !== 'true') {
+        objectsBtn.click();
+        await D.sleep(120);
+      }
+    } catch {}
+    if (wasCollapsed && !D.isAsideCollapsed()) {
+      await D.setAsideCollapsed(true);
+    }
+    window.dispatchEvent(new CustomEvent('cvc-simplify-force-sync'));
   }
 
   async function executeJumpToObject({ frame, trackingId = '', focusObject = true }) {
@@ -348,6 +370,8 @@
     if (cur.hasIdentityModal) {
       return { ok: false, code: 'IDENTITY_REQUIRED', error: 'Please fill Name & Email in the ado.treed.ai Identity modal first.' };
     }
+
+    const wasCollapsed = D.isAsideCollapsed();
 
     if (window.__CVC_ADO_BETTER__ && typeof window.__CVC_ADO_BETTER__.releaseHold === 'function') {
       window.__CVC_ADO_BETTER__.releaseHold();
@@ -361,31 +385,19 @@
     await D.exitSingleCameraFocusView();
 
     const wantFocusObj = Boolean(focusObject) && String(trackingId || '').trim() !== '';
-    await ensureFollowSelectedObject(wantFocusObj);
+    await ensureFollowSelectedObject(wantFocusObj, { preserveCollapsed: wasCollapsed });
 
     if (!wantFocusObj) {
-      try {
-        const objectsBtn = D.findAsideTabButton(document.querySelector('aside'), D.OBJECTS_TAB_LABELS);
-        if (objectsBtn && objectsBtn.getAttribute('aria-pressed') !== 'true') {
-          objectsBtn.click();
-          await D.sleep(160);
-        }
-      } catch {}
+      await finalizeAsideAndSimplify(wasCollapsed);
       const reported = D.readAdoState();
       notifyState(reported);
       return { ok: true, found: null, frameOnly: true, frame: frRes.frame, state: reported };
     }
 
-    const selRes = await selectObjectByTrackingId(trackingId);
+    const selRes = await selectObjectByTrackingId(trackingId, { preserveCollapsed: wasCollapsed });
     if (!selRes.found) {
-      await ensureFollowSelectedObject(false);
-      try {
-        const objectsBtn = D.findAsideTabButton(document.querySelector('aside'), D.OBJECTS_TAB_LABELS);
-        if (objectsBtn && objectsBtn.getAttribute('aria-pressed') !== 'true') {
-          objectsBtn.click();
-          await D.sleep(160);
-        }
-      } catch {}
+      await ensureFollowSelectedObject(false, { preserveCollapsed: wasCollapsed });
+      await finalizeAsideAndSimplify(wasCollapsed);
       const reported = D.readAdoState();
       notifyState(reported);
       return {
@@ -398,6 +410,7 @@
     }
 
     await D.exitSingleCameraFocusView();
+    await finalizeAsideAndSimplify(wasCollapsed);
     const reported = D.readAdoState();
     notifyState(reported);
     return {
@@ -410,6 +423,7 @@
   }
 
   async function executeOpenSequence({ packageId, sequenceName, startFrame = 1, forceReload = false }) {
+    const wasCollapsed = D.isAsideCollapsed();
     if (window.__CVC_ADO_BETTER__ && typeof window.__CVC_ADO_BETTER__.releaseHold === 'function') {
       window.__CVC_ADO_BETTER__.releaseHold();
     }
@@ -666,6 +680,7 @@
     }
 
     const setup = await applyPostLoadWorkspaceSetup();
+    await finalizeAsideAndSimplify(wasCollapsed);
     return { ok: true, sequenceName: reported.sequenceName, state: reported, setup };
   }
 

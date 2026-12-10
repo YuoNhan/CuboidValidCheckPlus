@@ -279,20 +279,31 @@
     return null;
   }
 
-  async function ensureAsideExpanded() {
-    let aside = document.querySelector('aside');
-    if (aside && isVisible(aside)) return aside;
+  function isAsideCollapsed() {
+    const aside = document.querySelector('aside');
+    if (!aside) return false;
+    if (aside.getAttribute('aria-hidden') === 'true') return true;
+    return aside.getBoundingClientRect().width <= 2;
+  }
+
+  async function setAsideCollapsed(shouldCollapse) {
+    const want = Boolean(shouldCollapse);
+    if (isAsideCollapsed() === want) return true;
     const toggleBtn = document.querySelector('div.border-b button.ml-4')
       || document.querySelector('div.border-b button');
     if (toggleBtn && isVisible(toggleBtn)) {
       toggleBtn.click();
-      aside = await waitUntil(() => {
-        const a = document.querySelector('aside');
-        return a && isVisible(a) ? a : null;
-      }, 2500, 80);
-      await sleep(160);
+      await waitUntil(() => isAsideCollapsed() === want, 1500, 50);
     }
-    return aside || document.querySelector('aside');
+    return isAsideCollapsed() === want;
+  }
+
+  async function ensureAsideExpanded() {
+    let aside = document.querySelector('aside');
+    if (aside && isVisible(aside)) return aside;
+    await setAsideCollapsed(false);
+    await sleep(160);
+    return document.querySelector('aside') || aside;
   }
 
   async function exitSingleCameraFocusView() {
@@ -351,6 +362,8 @@
     readPackageModalState,
     findAsideTabButton,
     findRoiPresetButton,
+    isAsideCollapsed,
+    setAsideCollapsed,
     ensureAsideExpanded,
     exitSingleCameraFocusView,
     readAdoFollowSetting,

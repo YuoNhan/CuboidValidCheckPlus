@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Cuboid Check+ ADO Bridge (Vivaldi)",
-  "version": "1.0.12",
+  "version": "1.0.19",
   "description": "Intermediary bridge between Cuboid & Ratio Validation Check+ and https://ado.treed.ai/ for Vivaldi.",
   "icons": {
     "16": "icons/icon16.png",
@@ -52,10 +52,21 @@
         "ado-dom.js",
         "ado-actions.js",
         "ado-better.js",
+        "ado-simplify.js",
         "ado-cam360.js",
         "content-ado.js"
       ],
       "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://ado.treed.ai/*"
+      ],
+      "js": [
+        "ado-main-hook.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
     }
   ]
 }

@@ -2,11 +2,18 @@
   'use strict';
 
   const BETTER_STORAGE_KEY = 'cvc_better_opts';
+  const ZFILTER_STORAGE_KEY = 'cvc_saved_zfilter';
   const CAM360_STORAGE_KEY = 'cvc_cam360_opts';
   const SESSION_CAM360_ENABLED_KEY = 'cvc_cam360_enabled';
 
   const DEFAULT_BETTER = {
     smartFocus: true,
+    bClickCreate: true,
+    doubleClickEdit: true,
+    savedZFilter: true,
+    smartFrameSelect: true,
+    keepFocusOnSave: true,
+    simplifyEdit: true,
   };
 
   const DEFAULT_CAM360 = {
@@ -17,6 +24,7 @@
   };
 
   let betterOpts = { ...DEFAULT_BETTER };
+  let savedZ = { enabled: false, minZ: null, maxZ: null };
   let cam360Opts = { ...DEFAULT_CAM360 };
 
   function $(id) {
@@ -27,6 +35,23 @@
     const o = raw && typeof raw === 'object' ? raw : {};
     return {
       smartFocus: o.smartFocus !== false,
+      bClickCreate: o.bClickCreate !== false,
+      doubleClickEdit: o.doubleClickEdit !== false,
+      savedZFilter: o.savedZFilter !== false,
+      smartFrameSelect: o.smartFrameSelect !== false,
+      keepFocusOnSave: o.keepFocusOnSave !== false,
+      simplifyEdit: o.simplifyEdit !== false,
+    };
+  }
+
+  function normalizeSavedZ(raw) {
+    const o = raw && typeof raw === 'object' ? raw : {};
+    const minZ = typeof o.minZ === 'number' && Number.isFinite(o.minZ) ? o.minZ : null;
+    const maxZ = typeof o.maxZ === 'number' && Number.isFinite(o.maxZ) ? o.maxZ : null;
+    return {
+      enabled: Boolean(o.enabled && minZ !== null && maxZ !== null && minZ < maxZ),
+      minZ,
+      maxZ,
     };
   }
 
@@ -49,8 +74,59 @@
 
   function renderBetter() {
     const smartEl = $('optSmartFocus');
+    const bCreateEl = $('optBClickCreate');
+    const dblEditEl = $('optDoubleClickEdit');
+    const zEl = $('optSavedZFilter');
+    const zBoxEl = $('zFilterControls');
+    const smartFrameEl = $('optSmartFrameSelect');
+    const keepSaveEl = $('optKeepFocusOnSave');
+    const simplifyEl = $('optSimplifyEdit');
     if (smartEl) smartEl.checked = betterOpts.smartFocus;
-    setStatusBadge($('betterBadge'), betterOpts.smartFocus);
+    if (bCreateEl) bCreateEl.checked = betterOpts.bClickCreate;
+    if (dblEditEl) dblEditEl.checked = betterOpts.doubleClickEdit;
+    if (zEl) zEl.checked = betterOpts.savedZFilter;
+    if (zBoxEl) zBoxEl.classList.toggle('is-disabled', !betterOpts.savedZFilter);
+    if (smartFrameEl) smartFrameEl.checked = betterOpts.smartFrameSelect;
+    if (keepSaveEl) keepSaveEl.checked = betterOpts.keepFocusOnSave;
+    if (simplifyEl) simplifyEl.checked = betterOpts.simplifyEdit;
+
+    const activeCount = [
+      betterOpts.smartFocus,
+      betterOpts.bClickCreate,
+      betterOpts.doubleClickEdit,
+      betterOpts.savedZFilter,
+      betterOpts.smartFrameSelect,
+      betterOpts.keepFocusOnSave,
+      betterOpts.simplifyEdit,
+    ].filter(Boolean).length;
+    const badgeEl = $('betterBadge');
+    if (badgeEl) {
+      badgeEl.textContent = activeCount > 0 ? `${activeCount}/7 ON` : 'OFF';
+      badgeEl.classList.toggle('badge-on', activeCount > 0);
+      badgeEl.classList.toggle('badge-off', activeCount === 0);
+    }
+  }
+
+  function renderSavedZ(fillInputs = true) {
+    const minEl = $('zMinInput');
+    const maxEl = $('zMaxInput');
+    const stEl = $('zStatusLbl');
+    if (fillInputs && minEl && maxEl) {
+      minEl.value = savedZ.minZ !== null ? String(savedZ.minZ) : '';
+      maxEl.value = savedZ.maxZ !== null ? String(savedZ.maxZ) : '';
+    }
+    if (stEl) {
+      if (betterOpts.savedZFilter && savedZ.enabled && savedZ.minZ !== null && savedZ.maxZ !== null) {
+        stEl.textContent = `Active across frames: ${savedZ.minZ.toFixed(2)} ~ ${savedZ.maxZ.toFixed(2)} m`;
+        stEl.classList.add('is-active');
+      } else if (savedZ.minZ !== null && savedZ.maxZ !== null) {
+        stEl.textContent = `Saved (Off): ${savedZ.minZ.toFixed(2)} ~ ${savedZ.maxZ.toFixed(2)} m`;
+        stEl.classList.remove('is-active');
+      } else {
+        stEl.textContent = 'Drag Height range in Settings or enter Min/Max here.';
+        stEl.classList.remove('is-active');
+      }
+    }
   }
 
   function renderCam360() {
@@ -95,6 +171,13 @@
       void chrome.runtime.lastError;
     });
     broadcastToAdoTabs({ action: 'better_update_options', options: betterOpts });
+  }
+
+  function saveZFilterAndApply() {
+    chrome.storage.local.set({ [ZFILTER_STORAGE_KEY]: savedZ }, () => {
+      void chrome.runtime.lastError;
+    });
+    broadcastToAdoTabs({ action: 'zfilter_update', savedZ });
   }
 
   function saveCam360SessionEnabled() {
@@ -158,17 +241,20 @@
   document.addEventListener('DOMContentLoaded', () => {
     const verEl = $('extVersionLbl');
     if (verEl && chrome.runtime && chrome.runtime.getManifest) {
-      verEl.textContent = `v${chrome.runtime.getManifest().version || '1.0.12'}`;
+      verEl.textContent = `v${chrome.runtime.getManifest().version || '1.0.19'}`;
     }
 
     wireAccordions();
     renderBetter();
+    renderSavedZ(true);
     renderCam360();
     refreshConnectedTabsLabel();
 
-    chrome.storage.local.get([BETTER_STORAGE_KEY, CAM360_STORAGE_KEY], (data) => {
+    chrome.storage.local.get([BETTER_STORAGE_KEY, ZFILTER_STORAGE_KEY, CAM360_STORAGE_KEY], (data) => {
       betterOpts = normalizeBetterOpts(data && data[BETTER_STORAGE_KEY]);
+      savedZ = normalizeSavedZ(data && data[ZFILTER_STORAGE_KEY]);
       renderBetter();
+      renderSavedZ(true);
 
       const localPrefs = data && data[CAM360_STORAGE_KEY];
       if (chrome.storage && chrome.storage.session) {
@@ -187,6 +273,69 @@
       betterOpts.smartFocus = Boolean(e.target.checked);
       renderBetter();
       saveBetterAndApply();
+    });
+
+    $('optBClickCreate').addEventListener('change', (e) => {
+      betterOpts.bClickCreate = Boolean(e.target.checked);
+      renderBetter();
+      saveBetterAndApply();
+    });
+
+    $('optDoubleClickEdit').addEventListener('change', (e) => {
+      betterOpts.doubleClickEdit = Boolean(e.target.checked);
+      renderBetter();
+      saveBetterAndApply();
+    });
+
+    $('optSavedZFilter').addEventListener('change', (e) => {
+      betterOpts.savedZFilter = Boolean(e.target.checked);
+      renderBetter();
+      renderSavedZ(false);
+      saveBetterAndApply();
+    });
+
+    $('optSmartFrameSelect').addEventListener('change', (e) => {
+      betterOpts.smartFrameSelect = Boolean(e.target.checked);
+      renderBetter();
+      saveBetterAndApply();
+    });
+
+    $('optKeepFocusOnSave').addEventListener('change', (e) => {
+      betterOpts.keepFocusOnSave = Boolean(e.target.checked);
+      renderBetter();
+      saveBetterAndApply();
+    });
+
+    $('optSimplifyEdit').addEventListener('change', (e) => {
+      betterOpts.simplifyEdit = Boolean(e.target.checked);
+      renderBetter();
+      saveBetterAndApply();
+    });
+
+    $('zApplyBtn').addEventListener('click', () => {
+      const v1 = parseFloat($('zMinInput').value);
+      const v2 = parseFloat($('zMaxInput').value);
+      if (!Number.isFinite(v1) || !Number.isFinite(v2) || v1 === v2) {
+        const stEl = $('zStatusLbl');
+        if (stEl) {
+          stEl.textContent = 'Enter valid Min < Max Z values (meters).';
+          stEl.classList.remove('is-active');
+        }
+        return;
+      }
+      savedZ = {
+        enabled: true,
+        minZ: Number(Math.min(v1, v2).toFixed(2)),
+        maxZ: Number(Math.max(v1, v2).toFixed(2)),
+      };
+      renderSavedZ(true);
+      saveZFilterAndApply();
+    });
+
+    $('zOffBtn').addEventListener('click', () => {
+      savedZ.enabled = false;
+      renderSavedZ(false);
+      saveZFilterAndApply();
     });
 
     $('optEnabled').addEventListener('change', (e) => {

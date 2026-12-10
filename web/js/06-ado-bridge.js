@@ -49,6 +49,73 @@ function sendAdoBridgeRequest(action, payload, timeoutMs) {
   });
 }
 
+function buildAppliedFrameFiltersPayload() {
+  var filters = {};
+  var syncedSequences = [];
+  var seen = Object.create(null);
+
+  function addSeqKey(seqName) {
+    var k = String(seqName || '').trim();
+    if (!k || k === '__default__') return;
+    var low = k.toLowerCase();
+    if (seen[low]) return;
+    seen[low] = k;
+    syncedSequences.push(low);
+  }
+
+  if (typeof selectedSequence === 'string' && selectedSequence) addSeqKey(selectedSequence);
+  if (Array.isArray(sequenceList)) {
+    for (var i = 0; i < sequenceList.length; i++) {
+      if (sequenceList[i] && sequenceList[i].sequence_name) addSeqKey(sequenceList[i].sequence_name);
+    }
+  }
+  if (typeof modernStateBySeq === 'object' && modernStateBySeq) {
+    Object.keys(modernStateBySeq).forEach(addSeqKey);
+  }
+
+  Object.keys(seen).forEach(function (low) {
+    var origName = seen[low];
+    var entry = typeof modernStateBySeq === 'object' && modernStateBySeq ? modernStateBySeq[origName] : null;
+    var gf = entry && entry.globalFilter;
+    var appliedText = gf && typeof gf.appliedText === 'string' ? gf.appliedText.trim() : '';
+    if (!appliedText) return;
+
+    var info = typeof computeCheckFramesForExpr === 'function'
+      ? computeCheckFramesForExpr(origName, appliedText)
+      : { totalFrames: 0, checkNums: [] };
+    var totalFrames = Number(info.totalFrames) || 0;
+    var checkNums = Array.isArray(info.checkNums) ? info.checkNums : [];
+    var checkSet = Object.create(null);
+    for (var c = 0; c < checkNums.length; c++) {
+      checkSet[checkNums[c]] = true;
+    }
+    var excludedNums = [];
+    if (totalFrames > 0) {
+      for (var f = 1; f <= totalFrames; f++) {
+        if (!checkSet[f]) excludedNums.push(f);
+      }
+    }
+    filters[low] = {
+      sequenceName: origName,
+      appliedText: appliedText,
+      totalFrames: totalFrames,
+      checkNums: checkNums,
+      excludedNums: excludedNums,
+      updatedAt: Date.now(),
+    };
+  });
+
+  return { filters: filters, syncedSequences: syncedSequences };
+}
+
+function syncFrameFiltersToAdoBridge() {
+  if (!adoBridgeConnected && !document.documentElement.dataset.cvcAdoBridge) {
+    return Promise.resolve(null);
+  }
+  return sendAdoBridgeRequest('sync_frame_filters', buildAppliedFrameFiltersPayload(), 4000)
+    .catch(function () { return null; });
+}
+
 function refreshAdoTabsState() {
   return sendAdoBridgeRequest('list_ado_tabs', {}, 5000)
     .then(function (res) {
@@ -57,6 +124,7 @@ function refreshAdoTabsState() {
         if (res.version) adoBridgeVersion = res.version;
         adoTabsState = Array.isArray(res.tabs) ? res.tabs : [];
         updateAdoBridgeUi();
+        syncFrameFiltersToAdoBridge();
         if (lastData) renderMetaPanel();
       }
       return res;
@@ -353,6 +421,7 @@ function executeOpenSequenceInAdo(opts) {
   adoOpeningSeqMap[seqName] = true;
   showModernError('');
   renderMetaPanel();
+  syncFrameFiltersToAdoBridge();
 
   sendAdoBridgeRequest('open_sequence', {
     packageId: opts.packageId,
@@ -503,6 +572,7 @@ function executeAdoJumpToObject(opts) {
   if (adoJumpBusy) return Promise.resolve();
   adoJumpBusy = true;
   if (opts.btnEl) opts.btnEl.classList.add('is-loading');
+  syncFrameFiltersToAdoBridge();
 
   return sendAdoBridgeRequest(
     'jump_to_object',

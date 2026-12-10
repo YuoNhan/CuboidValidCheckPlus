@@ -1667,6 +1667,7 @@ function renderFilterFrameProcess(seqMeta) {
   function applyFilterToSubscribedTables() {
     gf.appliedText = String(gf.filterInputText || '').trim();
     saveModernStateBySeq();
+    if (typeof syncFrameFiltersToAdoBridge === 'function') syncFrameFiltersToAdoBridge();
     refreshStatusAndPills();
     renderMetaPanel();
     refreshAllModernSectionCards();
@@ -1704,6 +1705,7 @@ function renderFilterFrameProcess(seqMeta) {
       }
       if (copyBtn) copyBtn.disabled = true;
       saveModernStateBySeq();
+      if (typeof syncFrameFiltersToAdoBridge === 'function') syncFrameFiltersToAdoBridge();
       refreshStatusAndPills();
       renderMetaPanel();
       refreshAllModernSectionCards();

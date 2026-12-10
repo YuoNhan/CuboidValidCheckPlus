@@ -398,12 +398,15 @@ def check_server_security_and_cache():
 def check_extension_and_web_contracts():
     manifest = json.loads((EXT_DIR / "manifest.json").read_text(encoding="utf-8"))
     assert "storage" in (manifest.get("permissions") or [])
-    ado_cs = [cs for cs in manifest["content_scripts"] if "https://ado.treed.ai/*" in cs["matches"]][0]
-    assert ado_cs["js"] == ["ado-dom.js", "ado-actions.js", "ado-better.js", "ado-cam360.js", "content-ado.js"]
+    ado_cs_list = [cs for cs in manifest["content_scripts"] if "https://ado.treed.ai/*" in cs["matches"]]
+    ado_cs = ado_cs_list[0]
+    assert ado_cs["js"] == ["ado-dom.js", "ado-actions.js", "ado-better.js", "ado-simplify.js", "ado-cam360.js", "content-ado.js"]
+    assert any(cs.get("world") == "MAIN" and cs["js"] == ["ado-main-hook.js"] for cs in ado_cs_list)
 
     ado_dom = (EXT_DIR / "ado-dom.js").read_text(encoding="utf-8")
     ado_act = (EXT_DIR / "ado-actions.js").read_text(encoding="utf-8")
     ado_better = (EXT_DIR / "ado-better.js").read_text(encoding="utf-8")
+    ado_simplify = (EXT_DIR / "ado-simplify.js").read_text(encoding="utf-8")
     ado_cnt = (EXT_DIR / "content-ado.js").read_text(encoding="utf-8")
     ext_bg = (EXT_DIR / "background.js").read_text(encoding="utf-8")
     ext_cvc = (EXT_DIR / "content-cvc.js").read_text(encoding="utf-8")
@@ -411,7 +414,7 @@ def check_extension_and_web_contracts():
 
     dom_exports = set(re.findall(r"\b([A-Za-z0-9_$]+)\s*[,:]", ado_dom.split("window.__CVC_ADO_DOM__ = {")[1].split("};")[0]))
     act_exports = set(re.findall(r"\b([A-Za-z0-9_$]+)\s*[,:]", ado_act.split("window.__CVC_ADO_ACTIONS__ = {")[1].split("};")[0]))
-    for src in (ado_act, ado_better, ado_cnt):
+    for src in (ado_act, ado_better, ado_simplify, ado_cnt):
         used_d = set(re.findall(r"\bD\.([A-Za-z0-9_$]+)", src))
         missing = sorted(used_d - dom_exports)
         if missing:

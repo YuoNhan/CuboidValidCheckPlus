@@ -1,0 +1,1821 @@
+(() => {
+  'use strict';
+
+  if (window.__CVC_ADO_SIMPLIFY_LOADED__) return;
+  window.__CVC_ADO_SIMPLIFY_LOADED__ = true;
+
+  const BETTER_STORAGE_KEY = 'cvc_better_opts';
+  const OPACITY_STORAGE_KEY = 'cvc_simplify_opacity';
+  const FRAME_FILTERS_STORAGE_KEY = 'cvc_applied_frame_filters';
+  const STYLE_ID = 'cvc-simplify-style';
+  const ROOT_ID = 'cvc-simplify-root';
+  const CAM_ORDER = { FRONT: 0, REAR: 1, LEFT: 2, RIGHT: 3 };
+
+  let enabled = true;
+  let hudOpacity = 0.94;
+  let appliedFiltersMap = {};
+  let latestSnapshot = {
+    sequenceName: '',
+    pcdFileName: '',
+    asideCollapsed: false,
+    currentIndex: -1,
+    total: 0,
+    frames: [],
+    objects: [],
+    selectedTrackingIds: [],
+  };
+  let searchDropdownOpen = false;
+  let frameMenuOpen = false;
+  let lastCatOptsSig = '';
+  let lastSubOptsSig = '';
+  let lastCamStructSig = '';
+  let lastSizeSig = '';
+  let lastSelectedTidKey = '';
+  let lastFrameMenuSig = '';
+  let cachedPcdEl = null;
+  let renderRafId = 0;
+  let snapRafId = 0;
+  let ensureTabCooldownAt = 0;
+  let mainCamObservedEl = null;
+
+  function clampOpacity(v) {
+    const num = Number(v);
+    if (!Number.isFinite(num)) return 0.94;
+    return Math.min(1, Math.max(0.25, num));
+  }
+
+  function isVisible(el) {
+    if (!el || !el.isConnected) return false;
+    const st = window.getComputedStyle(el);
+    if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }
+
+  function setNativeSelectValue(selEl, val) {
+    if (!selEl) return;
+    const desc = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value');
+    if (desc && typeof desc.set === 'function') {
+      desc.set.call(selEl, String(val));
+    } else {
+      selEl.value = String(val);
+    }
+    selEl.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  function setNativeInputValue(inpEl, val, triggerChange = true) {
+    if (!inpEl) return;
+    const desc = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+    if (desc && typeof desc.set === 'function') {
+      desc.set.call(inpEl, String(val));
+    } else {
+      inpEl.value = String(val);
+    }
+    inpEl.dispatchEvent(new Event('input', { bubbles: true }));
+    if (triggerChange) {
+      inpEl.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+  }
+
+  function injectStyle() {
+    if (document.getElementById(STYLE_ID)) return;
+    const st = document.createElement('style');
+    st.id = STYLE_ID;
+    st.textContent = `
+      #${ROOT_ID} {
+        position: fixed;
+        inset: 0;
+        pointer-events: none;
+        z-index: 42;
+        font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+        color: #e2e8f0;
+      }
+      #${ROOT_ID} *, #${ROOT_ID} *::before, #${ROOT_ID} *::after {
+        box-sizing: border-box;
+      }
+      .cvc-se-hud {
+        position: fixed;
+        pointer-events: auto;
+        display: none;
+        flex-direction: column;
+        gap: 5px;
+        padding: 7px 9px;
+        border-radius: 10px;
+        border: 1px solid rgba(51, 65, 85, 0.92);
+        background: rgba(2, 6, 23, 0.92);
+        backdrop-filter: blur(8px);
+        box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55);
+        max-width: min(760px, calc(100vw - 24px));
+      }
+      .cvc-se-hud.is-visible {
+        display: flex;
+      }
+      .cvc-se-row1, .cvc-se-row2 {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      .cvc-se-row2 {
+        display: none;
+        padding-top: 4px;
+        border-top: 1px solid rgba(30, 41, 59, 0.85);
+      }
+      .cvc-se-row2.is-visible {
+        display: flex;
+      }
+      .cvc-se-row2-left {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+      }
+      .cvc-se-row2-right {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-left: auto;
+      }
+      .cvc-se-search-wrap {
+        position: relative;
+        display: flex;
+        align-items: center;
+      }
+      .cvc-se-input, .cvc-se-select {
+        height: 25px;
+        border-radius: 6px;
+        border: 1px solid #334155;
+        background: rgba(15, 23, 42, 0.95);
+        color: #e2e8f0;
+        font-size: 11px;
+        padding: 0 7px;
+        outline: none;
+      }
+      .cvc-se-input:focus, .cvc-se-select:focus {
+        border-color: #38bdf8;
+      }
+      .cvc-se-input:disabled, .cvc-se-select:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      .cvc-se-search {
+        width: 116px;
+        padding-right: 20px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
+      .cvc-se-search-clear {
+        position: absolute;
+        right: 4px;
+        top: 50%;
+        transform: translateY(-50%);
+        border: none;
+        background: transparent;
+        color: #94a3b8;
+        font-size: 11px;
+        line-height: 1;
+        cursor: pointer;
+        padding: 2px 3px;
+        display: none;
+      }
+      .cvc-se-search-clear.is-show {
+        display: inline-block;
+      }
+      .cvc-se-search-clear:hover {
+        color: #f8fafc;
+      }
+      .cvc-se-dropdown {
+        position: absolute;
+        top: calc(100% + 4px);
+        left: 0;
+        width: 248px;
+        max-height: 230px;
+        overflow-y: auto;
+        border-radius: 8px;
+        border: 1px solid #334155;
+        background: rgba(2, 6, 23, 0.98);
+        box-shadow: 0 12px 24px rgba(0, 0, 0, 0.6);
+        padding: 4px;
+        z-index: 60;
+        display: none;
+      }
+      .cvc-se-dropdown.is-open {
+        display: block;
+      }
+      .cvc-se-dd-item {
+        width: 100%;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        padding: 4px 7px;
+        border-radius: 5px;
+        border: none;
+        background: transparent;
+        color: #cbd5e1;
+        font-size: 11px;
+        text-align: left;
+        cursor: pointer;
+      }
+      .cvc-se-dd-item:hover {
+        background: rgba(30, 41, 59, 0.9);
+        color: #f8fafc;
+      }
+      .cvc-se-dd-item.is-selected {
+        background: rgba(245, 158, 11, 0.16);
+        color: #fde68a;
+      }
+      .cvc-se-dd-tid {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        color: #fde68a;
+        font-weight: 700;
+      }
+      .cvc-se-dd-sub {
+        color: #94a3b8;
+        font-size: 10px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        max-width: 110px;
+      }
+      .cvc-se-dd-empty {
+        padding: 8px 6px;
+        text-align: center;
+        color: #64748b;
+        font-size: 11px;
+      }
+      .cvc-se-class-group {
+        display: none;
+        align-items: center;
+        gap: 5px;
+      }
+      .cvc-se-class-group.is-visible {
+        display: flex;
+      }
+      .cvc-se-select.is-missing {
+        border-color: rgba(245, 158, 11, 0.8);
+      }
+      .cvc-se-select-cat {
+        min-width: 104px;
+        max-width: 150px;
+      }
+      .cvc-se-select-sub {
+        min-width: 114px;
+        max-width: 175px;
+      }
+      .cvc-se-id-edit {
+        width: 56px;
+        text-align: center;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-weight: 600;
+        color: #fde68a;
+      }
+      .cvc-se-btn {
+        height: 25px;
+        padding: 0 9px;
+        border-radius: 6px;
+        border: 1px solid rgba(56, 189, 248, 0.45);
+        background: rgba(14, 116, 144, 0.35);
+        color: #e0f2fe;
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .cvc-se-btn:hover:not(:disabled) {
+        border-color: #38bdf8;
+        background: rgba(14, 116, 144, 0.6);
+      }
+      .cvc-se-btn:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      .cvc-se-opacity-slot-top {
+        margin-left: auto;
+        display: flex;
+        align-items: center;
+      }
+      .cvc-se-opacity-slot-top:empty {
+        display: none;
+      }
+      .cvc-se-opacity-slot-size {
+        display: flex;
+        align-items: center;
+      }
+      .cvc-se-opacity-wrap {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        color: #94a3b8;
+        font-size: 10px;
+      }
+      .cvc-se-opacity-range {
+        width: 48px;
+        height: 14px;
+        accent-color: #38bdf8;
+        cursor: pointer;
+      }
+      .cvc-se-size-row {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 4px;
+        font-size: 10.5px;
+      }
+      .cvc-se-sec-lbl {
+        font-size: 9.5px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: #64748b;
+        margin-right: 1px;
+      }
+      .cvc-se-size-chip {
+        display: inline-flex;
+        align-items: baseline;
+        gap: 3px;
+        padding: 2px 6px;
+        border-radius: 5px;
+        border: 1px solid #1e293b;
+        background: rgba(15, 23, 42, 0.85);
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 11px;
+        color: #cbd5e1;
+      }
+      .cvc-se-size-chip b {
+        font-size: 9.5px;
+        font-weight: 600;
+        color: #64748b;
+      }
+      .cvc-se-size-chip.is-violated {
+        border-color: rgba(244, 63, 94, 0.6);
+        background: rgba(244, 63, 94, 0.14);
+        color: #fecdd3;
+      }
+      .cvc-se-size-chip.is-violated b {
+        color: #fda4af;
+      }
+      .cvc-se-size-chip.is-exempt,
+      .cvc-se-size-chip.is-linked {
+        border-color: rgba(252, 211, 77, 0.45);
+        background: rgba(252, 211, 77, 0.08);
+        color: #fde68a;
+      }
+      .cvc-se-size-chip.is-exempt b,
+      .cvc-se-size-chip.is-linked b {
+        color: #fcd34d;
+      }
+      .cvc-se-exempt-lbl {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        font-size: 10px;
+        color: #cbd5e1;
+        cursor: pointer;
+        margin-left: 2px;
+      }
+      .cvc-se-exempt-lbl input {
+        width: 12px;
+        height: 12px;
+        accent-color: #f59e0b;
+        cursor: pointer;
+      }
+      .cvc-se-details {
+        display: none;
+        flex-direction: column;
+        gap: 4px;
+        padding-top: 4px;
+        border-top: 1px solid rgba(30, 41, 59, 0.85);
+      }
+      .cvc-se-details.is-visible {
+        display: flex;
+      }
+      .cvc-se-cam-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(168px, 1fr));
+        gap: 4px 6px;
+      }
+      .cvc-se-cam-row {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        padding: 3px 6px;
+        border-radius: 5px;
+        border: 1px solid rgba(30, 41, 59, 0.85);
+        background: rgba(15, 23, 42, 0.65);
+        font-size: 10px;
+        transition: border-color 0.12s ease, background-color 0.12s ease, box-shadow 0.12s ease;
+      }
+      .cvc-se-cam-row.is-bbox-active {
+        border-color: rgba(56, 189, 248, 0.9);
+        background: rgba(14, 165, 233, 0.16);
+        box-shadow: inset 3px 0 0 #38bdf8, 0 0 0 1px rgba(56, 189, 248, 0.25);
+      }
+      .cvc-se-cam-name {
+        font-weight: 700;
+        color: #cbd5e1;
+        text-transform: uppercase;
+        min-width: 40px;
+        font-size: 10px;
+        display: inline-flex;
+        align-items: center;
+      }
+      .cvc-se-cam-row.is-bbox-active .cvc-se-cam-name {
+        color: #38bdf8;
+      }
+      .cvc-se-cam-row.is-bbox-active .cvc-se-cam-name::after {
+        content: "";
+        display: inline-block;
+        width: 5px;
+        height: 5px;
+        margin-left: 4px;
+        border-radius: 999px;
+        background: #38bdf8;
+        box-shadow: 0 0 6px #38bdf8;
+      }
+      .cvc-se-cam-badge {
+        border-radius: 3px;
+        padding: 0 4px;
+        font-size: 9px;
+        font-weight: 600;
+      }
+      .cvc-se-cam-badge.is-hidden {
+        background: rgba(244, 63, 94, 0.2);
+        color: #fecdd3;
+      }
+      .cvc-se-cam-badge.is-adj {
+        background: rgba(14, 165, 233, 0.2);
+        color: #bae6fd;
+      }
+      .cvc-se-cam-inputs {
+        display: flex;
+        align-items: center;
+        gap: 0;
+        margin-left: auto;
+      }
+      .cvc-se-attr-lbl {
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+        color: #94a3b8;
+        font-size: 10px;
+      }
+      .cvc-se-attr-lbl.is-t {
+        margin-right: 7px;
+      }
+      .cvc-se-attr-lbl.is-o-btn {
+        margin-right: 5px;
+      }
+      .cvc-se-attr-inp {
+        width: 32px;
+        height: 20px;
+        border-radius: 4px;
+        border: 1px solid #334155;
+        background: rgba(2, 6, 23, 0.9);
+        color: #f1f5f9;
+        text-align: center;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 10px;
+        padding: 0 2px;
+        outline: none;
+      }
+      .cvc-se-attr-inp:focus {
+        border-color: #38bdf8;
+      }
+      .cvc-se-attr-inp.is-missing {
+        border-color: rgba(245, 158, 11, 0.8);
+      }
+      .cvc-se-attr-inp:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      .cvc-se-recouple {
+        height: 20px;
+        padding: 0 5px;
+        border-radius: 4px;
+        border: 1px solid #334155;
+        background: rgba(30, 41, 59, 0.8);
+        color: #cbd5e1;
+        font-size: 10px;
+        cursor: pointer;
+      }
+      .cvc-se-recouple:hover {
+        border-color: #64748b;
+        color: #fff;
+      }
+
+      /* Bottom-left PCD Frame Selector */
+      .cvc-se-frame-bar {
+        position: fixed;
+        pointer-events: auto;
+        display: none;
+        align-items: center;
+        gap: 4px;
+        padding: 4px 6px;
+        border-radius: 9px;
+        border: 1px solid rgba(51, 65, 85, 0.92);
+        background: rgba(2, 6, 23, 0.9);
+        backdrop-filter: blur(8px);
+        box-shadow: 0 10px 24px rgba(0, 0, 0, 0.55);
+      }
+      .cvc-se-frame-bar.is-visible {
+        display: flex;
+      }
+      .cvc-se-fstep {
+        width: 24px;
+        height: 24px;
+        border-radius: 6px;
+        border: 1px solid #1e293b;
+        background: rgba(15, 23, 42, 0.9);
+        color: #cbd5e1;
+        font-size: 10px;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .cvc-se-fstep:hover:not(:disabled) {
+        border-color: #475569;
+        color: #fff;
+      }
+      .cvc-se-fstep:disabled {
+        opacity: 0.35;
+        cursor: not-allowed;
+      }
+      .cvc-se-ftrigger {
+        height: 24px;
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        padding: 0 9px;
+        border-radius: 6px;
+        border: 1px solid #334155;
+        background: rgba(15, 23, 42, 0.95);
+        color: #f1f5f9;
+        font-size: 11px;
+        cursor: pointer;
+        max-width: 260px;
+      }
+      .cvc-se-ftrigger:hover {
+        border-color: #475569;
+      }
+      .cvc-se-ftrigger.is-current-filtered {
+        color: #94a3b8;
+        border-color: rgba(100, 116, 139, 0.45);
+      }
+      .cvc-se-fnum {
+        font-weight: 700;
+        color: #34d399;
+        font-variant-numeric: tabular-nums;
+      }
+      .cvc-se-ftrigger.is-current-filtered .cvc-se-fnum {
+        color: #94a3b8;
+      }
+      .cvc-se-fname {
+        color: #94a3b8;
+        font-size: 10.5px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .cvc-se-fbadge {
+        border-radius: 999px;
+        padding: 1px 6px;
+        font-size: 9.5px;
+        font-weight: 600;
+        background: rgba(100, 116, 139, 0.25);
+        color: #94a3b8;
+      }
+      .cvc-se-fchev {
+        font-size: 9px;
+        color: #64748b;
+        transition: transform 0.16s ease;
+      }
+      .cvc-se-frame-bar.is-open .cvc-se-fchev {
+        transform: rotate(180deg);
+      }
+      .cvc-se-fmenu {
+        position: absolute;
+        left: 0;
+        bottom: calc(100% + 6px);
+        width: 278px;
+        max-height: 0;
+        opacity: 0;
+        overflow: hidden;
+        pointer-events: none;
+        border-radius: 9px;
+        border: 1px solid #334155;
+        background: rgba(2, 6, 23, 0.98);
+        box-shadow: 0 14px 32px rgba(0, 0, 0, 0.65);
+        transition: max-height 0.18s ease, opacity 0.14s ease, transform 0.16s ease;
+        transform: translateY(6px);
+        display: flex;
+        flex-direction: column;
+      }
+      .cvc-se-frame-bar.is-open .cvc-se-fmenu {
+        max-height: 290px;
+        opacity: 1;
+        pointer-events: auto;
+        transform: translateY(0);
+      }
+      .cvc-se-fmenu-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 6px 9px;
+        border-bottom: 1px solid #1e293b;
+        font-size: 10.5px;
+        font-weight: 600;
+        color: #94a3b8;
+      }
+      .cvc-se-fmenu-list {
+        overflow-y: auto;
+        padding: 4px;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+      .cvc-se-fitem {
+        width: 100%;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 5px 8px;
+        border-radius: 6px;
+        border: 1px solid rgba(30, 41, 59, 0.7);
+        background: rgba(15, 23, 42, 0.7);
+        color: #e2e8f0;
+        font-size: 11px;
+        text-align: left;
+        cursor: pointer;
+      }
+      .cvc-se-fitem:hover {
+        border-color: rgba(16, 185, 129, 0.5);
+        background: rgba(30, 41, 59, 0.9);
+      }
+      .cvc-se-fitem.is-filtered {
+        background: rgba(71, 85, 105, 0.22);
+        border-color: rgba(100, 116, 139, 0.28);
+        color: #64748b;
+      }
+      .cvc-se-fitem.is-filtered:hover {
+        background: rgba(71, 85, 105, 0.34);
+        border-color: rgba(148, 163, 184, 0.45);
+        color: #94a3b8;
+      }
+      .cvc-se-fitem.is-current {
+        border-color: rgba(16, 185, 129, 0.75);
+        background: rgba(16, 185, 129, 0.14);
+        color: #ecfdf5;
+      }
+      .cvc-se-fitem.is-current.is-filtered {
+        border-color: rgba(148, 163, 184, 0.65);
+        background: rgba(71, 85, 105, 0.38);
+        color: #cbd5e1;
+      }
+      .cvc-se-fitem-left {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        min-width: 0;
+      }
+      .cvc-se-fitem-idx {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-weight: 700;
+        font-size: 10.5px;
+        color: #94a3b8;
+        min-width: 30px;
+      }
+      .cvc-se-fitem.is-current .cvc-se-fitem-idx {
+        color: #34d399;
+      }
+      .cvc-se-fitem.is-filtered .cvc-se-fitem-idx {
+        color: #64748b;
+      }
+      .cvc-se-fitem-lbl {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .cvc-se-fitem-tag {
+        flex-shrink: 0;
+        border-radius: 4px;
+        padding: 1px 5px;
+        font-size: 9px;
+        font-weight: 600;
+        background: rgba(100, 116, 139, 0.25);
+        color: #94a3b8;
+      }
+    `;
+    (document.head || document.documentElement).appendChild(st);
+  }
+
+  function isolateEvents(el) {
+    const stopBubble = (e) => {
+      e.stopPropagation();
+    };
+    for (const evtName of ['keydown', 'keyup', 'keypress', 'pointerdown', 'mousedown', 'wheel']) {
+      el.addEventListener(evtName, stopBubble, false);
+    }
+  }
+
+  function ensureRootDom() {
+    injectStyle();
+    let root = document.getElementById(ROOT_ID);
+    if (root && root.isConnected) return root;
+
+    root = document.createElement('div');
+    root.id = ROOT_ID;
+    root.innerHTML = `
+      <div class="cvc-se-hud" id="cvc-se-hud">
+        <div class="cvc-se-row1">
+          <div class="cvc-se-search-wrap" id="cvc-se-search-wrap">
+            <input type="text" class="cvc-se-input cvc-se-search" id="cvc-se-search" placeholder="Search ID..." autocomplete="off" spellcheck="false" />
+            <button type="button" class="cvc-se-search-clear" id="cvc-se-search-clear" title="Clear search">&times;</button>
+            <div class="cvc-se-dropdown" id="cvc-se-dropdown"></div>
+          </div>
+
+          <div class="cvc-se-class-group" id="cvc-se-class-group">
+            <select class="cvc-se-select cvc-se-select-cat" id="cvc-se-cat" title="Class"></select>
+            <select class="cvc-se-select cvc-se-select-sub" id="cvc-se-sub" title="Subclass"></select>
+          </div>
+
+          <div class="cvc-se-opacity-slot-top" id="cvc-se-opacity-slot-top">
+            <div class="cvc-se-opacity-wrap" id="cvc-se-opacity-wrap" title="Adjust Simplify Edit HUD opacity">
+              <span>Op</span>
+              <input type="range" class="cvc-se-opacity-range" id="cvc-se-opacity" min="25" max="100" step="5" />
+              <span id="cvc-se-opacity-val">94%</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="cvc-se-row2" id="cvc-se-row2">
+          <div class="cvc-se-row2-left">
+            <input type="text" inputmode="numeric" class="cvc-se-input cvc-se-id-edit" id="cvc-se-id-input" placeholder="ID" title="New Tracking ID" autocomplete="off" />
+            <button type="button" class="cvc-se-btn" id="cvc-se-id-apply">Apply</button>
+          </div>
+          <div class="cvc-se-row2-right">
+            <div class="cvc-se-size-row" id="cvc-se-size-row"></div>
+            <div class="cvc-se-opacity-slot-size" id="cvc-se-opacity-slot-size"></div>
+          </div>
+        </div>
+
+        <div class="cvc-se-details" id="cvc-se-details">
+          <div class="cvc-se-cam-grid" id="cvc-se-cam-grid"></div>
+        </div>
+      </div>
+
+      <div class="cvc-se-frame-bar" id="cvc-se-frame-bar">
+        <div class="cvc-se-fmenu" id="cvc-se-fmenu">
+          <div class="cvc-se-fmenu-head" id="cvc-se-fmenu-head">
+            <span>Frames</span>
+            <span id="cvc-se-fmenu-hint"></span>
+          </div>
+          <div class="cvc-se-fmenu-list" id="cvc-se-fmenu-list"></div>
+        </div>
+        <button type="button" class="cvc-se-fstep" id="cvc-se-fprev" title="Previous frame">&#9664;</button>
+        <button type="button" class="cvc-se-ftrigger" id="cvc-se-ftrigger" title="Select frame">
+          <span class="cvc-se-fnum" id="cvc-se-fnum">Fr -/-</span>
+          <span class="cvc-se-fname" id="cvc-se-fname"></span>
+          <span class="cvc-se-fbadge" id="cvc-se-fbadge" style="display:none;"></span>
+          <span class="cvc-se-fchev">&#9650;</span>
+        </button>
+        <button type="button" class="cvc-se-fstep" id="cvc-se-fnext" title="Next frame">&#9654;</button>
+      </div>
+    `;
+
+    document.body.appendChild(root);
+
+    const hudEl = root.querySelector('#cvc-se-hud');
+    const frameBarEl = root.querySelector('#cvc-se-frame-bar');
+    isolateEvents(hudEl);
+    isolateEvents(frameBarEl);
+
+    wireHudEvents(root);
+    return root;
+  }
+
+  function findPcdViewportEl() {
+    if (cachedPcdEl && isVisible(cachedPcdEl)) {
+      return cachedPcdEl;
+    }
+    const canvases = Array.from(document.querySelectorAll('main canvas'));
+    let bestCanvas = null;
+    let bestArea = 0;
+    for (const c of canvases) {
+      if (!isVisible(c)) continue;
+      if (c.closest && c.closest('main .grid.grid-cols-6')) continue;
+      const r = c.getBoundingClientRect();
+      if (r.width < 200 || r.height < 160) continue;
+      const area = r.width * r.height;
+      if (area > bestArea) {
+        bestArea = area;
+        bestCanvas = c;
+      }
+    }
+    if (!bestCanvas) {
+      cachedPcdEl = null;
+      return null;
+    }
+    cachedPcdEl = bestCanvas.closest('div.relative') || bestCanvas.parentElement || bestCanvas;
+    return cachedPcdEl;
+  }
+
+  function isAsideCollapsed() {
+    const aside = document.querySelector('aside');
+    if (!aside) return false;
+    if (aside.getAttribute('aria-hidden') === 'true') return true;
+    return aside.getBoundingClientRect().width <= 2;
+  }
+
+  function ensureAsideObjectsTabActive() {
+    const now = Date.now();
+    if (now - ensureTabCooldownAt < 400) return;
+    const aside = document.querySelector('aside');
+    if (!aside) return;
+    const tabBtns = Array.from(aside.querySelectorAll('button[aria-label]'));
+    const objBtn = tabBtns.find((btn) => {
+      const lbl = String(btn.getAttribute('aria-label') || '').trim().toLowerCase();
+      return lbl === 'objects' || lbl.includes('objects') || lbl === '객체' || lbl.includes('객체');
+    });
+    if (objBtn && objBtn.getAttribute('aria-pressed') !== 'true') {
+      ensureTabCooldownAt = now;
+      objBtn.click();
+    }
+  }
+
+  function readActive2DBoxCameraName() {
+    const main = document.querySelector('main');
+    if (!main) return '';
+
+    const extractTileCamName = (tile) => {
+      if (!tile) return '';
+      const svgLbl = tile.querySelector('svg[aria-label]');
+      if (svgLbl) {
+        const lbl = String(svgLbl.getAttribute('aria-label') || '').trim();
+        if (lbl) return lbl.toUpperCase();
+      }
+      const imgAlt = tile.querySelector('img[alt]');
+      if (imgAlt) {
+        const alt = String(imgAlt.getAttribute('alt') || '').trim();
+        if (alt) return alt.toUpperCase();
+      }
+      for (const el of tile.querySelectorAll('div, span, button')) {
+        const txt = String(el.textContent || '').trim().toUpperCase();
+        if (/^(FRONT|REAR|LEFT|RIGHT|CAMERA\d+)$/.test(txt)) {
+          return txt;
+        }
+      }
+      return '';
+    };
+
+    for (const sp of main.querySelectorAll('span')) {
+      if (sp.textContent && sp.textContent.trim() === '2D BOX') {
+        const name = extractTileCamName(sp.parentElement);
+        if (name) return name;
+      }
+    }
+
+    const skyBox = main.querySelector('div.border-sky-400');
+    if (skyBox) {
+      return extractTileCamName(skyBox.parentElement || skyBox);
+    }
+
+    return '';
+  }
+
+  function sortCamerasCanonical(cameras) {
+    return cameras
+      .map((cam, idx) => ({
+        cam,
+        idx,
+        rank: Object.prototype.hasOwnProperty.call(CAM_ORDER, cam.name.toUpperCase())
+          ? CAM_ORDER[cam.name.toUpperCase()]
+          : 100 + idx,
+      }))
+      .sort((a, b) => (a.rank - b.rank) || (a.idx - b.idx))
+      .map((x) => x.cam);
+  }
+
+  function readAsideObjectDom() {
+    const aside = document.querySelector('aside');
+    const empty = {
+      hasSingleSelection: false,
+      idInputEl: null,
+      idValue: '',
+      idDisabled: false,
+      catSelectEl: null,
+      subSelectEl: null,
+      catValue: '',
+      subValue: '',
+      catDisabled: true,
+      subDisabled: true,
+      catOptions: [],
+      subOptions: [],
+      sizeDims: [],
+      sizeTitle: '',
+      exemptCheckboxEl: null,
+      exemptChecked: false,
+      exemptDisabled: true,
+      exemptTitle: '',
+      cameras: [],
+    };
+    if (!aside) return empty;
+
+    const idInputEl = aside.querySelector('input[inputmode="numeric"]');
+    if (!idInputEl) return empty;
+
+    const allSelects = Array.from(aside.querySelectorAll('select'));
+    const pairSelects = allSelects.filter((sel) =>
+      !Array.from(sel.options || []).some((opt) => opt.value === '__ALL__')
+    );
+    const catSelectEl = pairSelects[0] || null;
+    const subSelectEl = pairSelects[1] || null;
+
+    const mapOpts = (sel) =>
+      sel
+        ? Array.from(sel.options || []).map((o) => ({ value: o.value, text: o.textContent || '' }))
+        : [];
+
+    const sizeDims = [];
+    let sizeTitle = '';
+    let exemptCheckboxEl = null;
+    let exemptChecked = false;
+    let exemptDisabled = true;
+    let exemptTitle = '';
+
+    const spans = Array.from(aside.querySelectorAll('span'));
+    const lAnchor = spans.find((sp) => {
+      const ch = sp.children;
+      return ch && ch.length === 2 && ch[0].textContent.trim() === 'L';
+    });
+    if (lAnchor && lAnchor.parentElement) {
+      const dimRow = lAnchor.parentElement;
+      const chipEls = Array.from(dimRow.children);
+      for (const chip of chipEls) {
+        if (!chip.children || chip.children.length < 2) continue;
+        const axisLbl = chip.children[0].textContent.trim();
+        const valText = chip.children[1].textContent.trim();
+        const cls = String(chip.className || '');
+        sizeDims.push({
+          axis: axisLbl,
+          value: valText,
+          violated: cls.includes('rose'),
+          exempt: cls.includes('amber') && valText.length > 0 && cls.includes('/40'),
+          linked: cls.includes('amber') && !cls.includes('/40'),
+          title: chip.getAttribute('title') || '',
+        });
+      }
+      const sizeBox = dimRow.parentElement;
+      if (sizeBox) {
+        const cb = sizeBox.querySelector('input[type="checkbox"]');
+        if (cb) {
+          exemptCheckboxEl = cb;
+          exemptChecked = Boolean(cb.checked);
+          exemptDisabled = Boolean(cb.disabled);
+          const lbl = cb.closest('label');
+          exemptTitle = (lbl && lbl.getAttribute('title')) || '';
+        }
+        const pWarn = sizeBox.querySelector('p');
+        if (pWarn) sizeTitle = (pWarn.textContent || '').trim();
+      }
+    }
+
+    const rawCameras = [];
+    const liNodes = Array.from(aside.querySelectorAll('li'));
+    for (const li of liNodes) {
+      const numInputs = Array.from(li.querySelectorAll('input[type="number"]'));
+      if (numInputs.length < 2) continue;
+      const leftSpan = li.firstElementChild;
+      const nameSpan = leftSpan ? leftSpan.querySelector('span') : null;
+      const camName = (nameSpan ? nameSpan.textContent : '').trim();
+      if (!camName) continue;
+
+      const badges = leftSpan ? Array.from(leftSpan.querySelectorAll('span')).slice(1) : [];
+      let statusKind = '';
+      let statusText = '';
+      for (const b of badges) {
+        const cls = String(b.className || '');
+        if (cls.includes('rose')) {
+          statusKind = 'hidden';
+          statusText = (b.textContent || '').trim();
+        } else if (cls.includes('sky')) {
+          statusKind = 'adj';
+          statusText = (b.textContent || '').trim();
+        }
+      }
+
+      const recoupleBtn = li.querySelector('button');
+      const wrapInput = (inp) => ({
+        el: inp,
+        value: inp.value,
+        min: inp.min || '0',
+        max: inp.max || '3',
+        disabled: Boolean(inp.disabled),
+        missing: String(inp.className || '').includes('amber'),
+        title: inp.getAttribute('title') || '',
+      });
+
+      rawCameras.push({
+        name: camName,
+        statusKind,
+        statusText,
+        t: wrapInput(numInputs[0]),
+        o: wrapInput(numInputs[1]),
+        recoupleEl: recoupleBtn || null,
+        recoupleTitle: recoupleBtn ? (recoupleBtn.getAttribute('title') || 'Recouple') : '',
+      });
+    }
+
+    return {
+      hasSingleSelection: true,
+      idInputEl,
+      idValue: idInputEl.value,
+      idDisabled: Boolean(idInputEl.disabled),
+      catSelectEl,
+      subSelectEl,
+      catValue: catSelectEl ? catSelectEl.value : '',
+      subValue: subSelectEl ? subSelectEl.value : '',
+      catDisabled: catSelectEl ? Boolean(catSelectEl.disabled) : true,
+      subDisabled: subSelectEl ? Boolean(subSelectEl.disabled) : true,
+      catOptions: mapOpts(catSelectEl),
+      subOptions: mapOpts(subSelectEl),
+      sizeDims,
+      sizeTitle,
+      exemptCheckboxEl,
+      exemptChecked,
+      exemptDisabled,
+      exemptTitle,
+      cameras: sortCamerasCanonical(rawCameras),
+    };
+  }
+
+  function renderSearchDropdown(root) {
+    const ddEl = root.querySelector('#cvc-se-dropdown');
+    const searchEl = root.querySelector('#cvc-se-search');
+    const clearEl = root.querySelector('#cvc-se-search-clear');
+    const q = String(searchEl.value || '').trim().toLowerCase();
+    clearEl.classList.toggle('is-show', q.length > 0);
+    ddEl.classList.toggle('is-open', searchDropdownOpen);
+    if (!searchDropdownOpen) return;
+
+    const selSet = new Set(latestSnapshot.selectedTrackingIds || []);
+    const objs = Array.isArray(latestSnapshot.objects) ? latestSnapshot.objects : [];
+    const filtered = q
+      ? objs.filter((o) => {
+          const tidStr = String(o.trackingId);
+          const catStr = String(o.category || '').toLowerCase();
+          const subStr = String(o.subClass || '').toLowerCase();
+          return tidStr.includes(q) || catStr.includes(q) || subStr.includes(q);
+        })
+      : objs;
+
+    if (filtered.length === 0) {
+      ddEl.innerHTML = `<div class="cvc-se-dd-empty">${objs.length === 0 ? 'No objects in frame' : 'No matching ID'}</div>`;
+      return;
+    }
+
+    ddEl.innerHTML = '';
+    for (const o of filtered) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'cvc-se-dd-item' + (selSet.has(o.trackingId) ? ' is-selected' : '');
+      const left = document.createElement('span');
+      left.innerHTML = `<span class="cvc-se-dd-tid">#${o.trackingId}</span> <span>${o.category || 'Unspecified'}</span>`;
+      const right = document.createElement('span');
+      right.className = 'cvc-se-dd-sub';
+      right.textContent = o.subClass || '';
+      btn.appendChild(left);
+      btn.appendChild(right);
+      btn.addEventListener('click', () => {
+        window.dispatchEvent(new CustomEvent('cvc-simplify-select-id', { detail: { trackingId: o.trackingId } }));
+        searchDropdownOpen = false;
+        ddEl.classList.remove('is-open');
+        searchEl.blur();
+        scheduleSnapshotRequest();
+        scheduleRender();
+      });
+      ddEl.appendChild(btn);
+    }
+  }
+
+  function getActiveSeqFilterEntry() {
+    const seq = String(latestSnapshot.sequenceName || '').trim().toLowerCase();
+    if (!seq || !appliedFiltersMap || typeof appliedFiltersMap !== 'object') return null;
+    return appliedFiltersMap[seq] || null;
+  }
+
+  function buildExcludedFrameSet(filterEntry, totalFrames) {
+    const excluded = new Set();
+    if (!filterEntry) return excluded;
+    if (Array.isArray(filterEntry.excludedNums) && filterEntry.excludedNums.length > 0) {
+      for (const n of filterEntry.excludedNums) excluded.add(Number(n));
+      return excluded;
+    }
+    if (filterEntry.totalFrames === 0 && filterEntry.appliedText && Array.isArray(filterEntry.checkNums) && totalFrames > 0) {
+      const checkSet = new Set(filterEntry.checkNums.map(Number));
+      for (let f = 1; f <= totalFrames; f++) {
+        if (!checkSet.has(f)) excluded.add(f);
+      }
+    }
+    return excluded;
+  }
+
+  function renderFrameSelector(root, pcdRect) {
+    const barEl = root.querySelector('#cvc-se-frame-bar');
+    const frames = Array.isArray(latestSnapshot.frames) ? latestSnapshot.frames : [];
+    const total = Math.max(Number(latestSnapshot.total) || 0, frames.length);
+    const curIdx = Number(latestSnapshot.currentIndex);
+
+    const canShow = enabled && total > 0 && pcdRect && pcdRect.width > 120;
+    barEl.classList.toggle('is-visible', Boolean(canShow));
+    if (!canShow) {
+      frameMenuOpen = false;
+      barEl.classList.remove('is-open');
+      return;
+    }
+
+    barEl.style.left = `${Math.round(pcdRect.left + 8)}px`;
+    barEl.style.bottom = `${Math.round(Math.max(8, window.innerHeight - pcdRect.bottom + 8))}px`;
+
+    const safeIdx = curIdx >= 0 && curIdx < total ? curIdx : 0;
+    const curFrame = frames[safeIdx] || { index: safeIdx, frameNo: safeIdx + 1, label: String(safeIdx + 1) };
+    const filterEntry = getActiveSeqFilterEntry();
+    const excludedSet = buildExcludedFrameSet(filterEntry, total);
+    const curIsFiltered = excludedSet.has(safeIdx + 1);
+
+    const prevBtn = root.querySelector('#cvc-se-fprev');
+    const nextBtn = root.querySelector('#cvc-se-fnext');
+    const trigBtn = root.querySelector('#cvc-se-ftrigger');
+    const fnumEl = root.querySelector('#cvc-se-fnum');
+    const fnameEl = root.querySelector('#cvc-se-fname');
+    const fbadgeEl = root.querySelector('#cvc-se-fbadge');
+
+    prevBtn.disabled = safeIdx <= 0;
+    nextBtn.disabled = safeIdx >= total - 1;
+    trigBtn.classList.toggle('is-current-filtered', curIsFiltered);
+    fnumEl.textContent = `Fr ${safeIdx + 1}/${total}`;
+    fnameEl.textContent = curFrame.label ? `(${curFrame.label})` : '';
+
+    if (excludedSet.size > 0) {
+      fbadgeEl.textContent = `${excludedSet.size} filtered`;
+      fbadgeEl.style.display = 'inline-block';
+    } else {
+      fbadgeEl.style.display = 'none';
+    }
+
+    barEl.classList.toggle('is-open', frameMenuOpen);
+    if (!frameMenuOpen) {
+      lastFrameMenuSig = '';
+      return;
+    }
+
+    const exclSig = Array.from(excludedSet).sort((a, b) => a - b).join(',');
+    const menuSig = `${latestSnapshot.sequenceName || ''}|${safeIdx}|${total}|${frames.length}|${exclSig}`;
+    if (menuSig === lastFrameMenuSig) return;
+    lastFrameMenuSig = menuSig;
+
+    const hintEl = root.querySelector('#cvc-se-fmenu-hint');
+    hintEl.textContent = excludedSet.size > 0 ? `${total - excludedSet.size} active · ${excludedSet.size} filtered` : `${total} frames`;
+
+    const listEl = root.querySelector('#cvc-se-fmenu-list');
+    listEl.innerHTML = '';
+    const itemCount = frames.length > 0 ? frames.length : total;
+    let activeRowEl = null;
+
+    for (let i = 0; i < itemCount; i++) {
+      const f = frames[i] || { index: i, frameNo: i + 1, label: String(i + 1), fileName: '' };
+      const frameNum = i + 1;
+      const isCurrent = i === safeIdx;
+      const isFiltered = excludedSet.has(frameNum);
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'cvc-se-fitem' + (isCurrent ? ' is-current' : '') + (isFiltered ? ' is-filtered' : '');
+      if (f.fileName) btn.title = f.fileName;
+
+      const left = document.createElement('span');
+      left.className = 'cvc-se-fitem-left';
+      const idxSp = document.createElement('span');
+      idxSp.className = 'cvc-se-fitem-idx';
+      idxSp.textContent = `#${frameNum}`;
+      const lblSp = document.createElement('span');
+      lblSp.className = 'cvc-se-fitem-lbl';
+      lblSp.textContent = f.label || String(f.frameNo ?? frameNum);
+      left.appendChild(idxSp);
+      left.appendChild(lblSp);
+      btn.appendChild(left);
+
+      if (isFiltered) {
+        const tag = document.createElement('span');
+        tag.className = 'cvc-se-fitem-tag';
+        tag.textContent = 'Filtered';
+        btn.appendChild(tag);
+      }
+
+      btn.addEventListener('click', () => {
+        frameMenuOpen = false;
+        barEl.classList.remove('is-open');
+        window.dispatchEvent(new CustomEvent('cvc-simplify-go-frame', { detail: { index: i } }));
+        window.setTimeout(() => {
+          scheduleSnapshotRequest();
+          scheduleRender();
+        }, 120);
+      });
+
+      listEl.appendChild(btn);
+      if (isCurrent) activeRowEl = btn;
+    }
+
+    if (activeRowEl) {
+      requestAnimationFrame(() => {
+        activeRowEl.scrollIntoView({ block: 'nearest' });
+      });
+    }
+  }
+
+  function placeOpacityControl(root, selected) {
+    const opWrap = root.querySelector('#cvc-se-opacity-wrap');
+    const slotTop = root.querySelector('#cvc-se-opacity-slot-top');
+    const slotSize = root.querySelector('#cvc-se-opacity-slot-size');
+    if (!opWrap || !slotTop || !slotSize) return;
+    const targetSlot = selected ? slotSize : slotTop;
+    if (opWrap.parentElement !== targetSlot) {
+      targetSlot.appendChild(opWrap);
+    }
+  }
+
+  function applyGridSlot(row, camName) {
+    const u = String(camName || '').toUpperCase();
+    if (u === 'FRONT') {
+      row.style.gridColumn = '1';
+      row.style.gridRow = '1';
+    } else if (u === 'REAR') {
+      row.style.gridColumn = '2';
+      row.style.gridRow = '1';
+    } else if (u === 'LEFT') {
+      row.style.gridColumn = '1';
+      row.style.gridRow = '2';
+    } else if (u === 'RIGHT') {
+      row.style.gridColumn = '2';
+      row.style.gridRow = '2';
+    } else {
+      row.style.gridColumn = '';
+      row.style.gridRow = '';
+    }
+  }
+
+  function renderHud(root, pcdRect) {
+    const hudEl = root.querySelector('#cvc-se-hud');
+    const collapsed = isAsideCollapsed();
+    const canShow = enabled && collapsed && pcdRect && pcdRect.width > 120;
+    hudEl.classList.toggle('is-visible', Boolean(canShow));
+    if (!canShow) {
+      searchDropdownOpen = false;
+      return;
+    }
+
+    hudEl.style.left = `${Math.round(pcdRect.left + 8)}px`;
+    hudEl.style.top = `${Math.round(pcdRect.top + 8)}px`;
+    hudEl.style.maxWidth = `${Math.round(Math.min(760, Math.max(240, pcdRect.width - 16)))}px`;
+    hudEl.style.opacity = String(hudOpacity);
+
+    ensureAsideObjectsTabActive();
+    const dom = readAsideObjectDom();
+
+    const opRange = root.querySelector('#cvc-se-opacity');
+    const opValEl = root.querySelector('#cvc-se-opacity-val');
+    const opPct = String(Math.round(hudOpacity * 100));
+    if (document.activeElement !== opRange) opRange.value = opPct;
+    opValEl.textContent = `${opPct}%`;
+
+    renderSearchDropdown(root);
+    placeOpacityControl(root, dom.hasSingleSelection);
+
+    const classGroupEl = root.querySelector('#cvc-se-class-group');
+    const row2El = root.querySelector('#cvc-se-row2');
+    const detailsEl = root.querySelector('#cvc-se-details');
+    classGroupEl.classList.toggle('is-visible', dom.hasSingleSelection);
+    row2El.classList.toggle('is-visible', dom.hasSingleSelection);
+    detailsEl.classList.toggle('is-visible', dom.hasSingleSelection && dom.cameras.length > 0);
+
+    if (!dom.hasSingleSelection) {
+      lastSelectedTidKey = '';
+      return;
+    }
+
+    // Class & Subclass selects on Row 1
+    const catSel = root.querySelector('#cvc-se-cat');
+    const subSel = root.querySelector('#cvc-se-sub');
+    const catSig = JSON.stringify(dom.catOptions);
+    if (catSig !== lastCatOptsSig) {
+      lastCatOptsSig = catSig;
+      catSel.innerHTML = '';
+      for (const opt of dom.catOptions) {
+        const o = document.createElement('option');
+        o.value = opt.value;
+        o.textContent = opt.text;
+        catSel.appendChild(o);
+      }
+    }
+    if (document.activeElement !== catSel) catSel.value = dom.catValue;
+    catSel.disabled = dom.catDisabled;
+    catSel.classList.toggle('is-missing', dom.catValue === '__UNSPECIFIED__');
+
+    const subSig = JSON.stringify(dom.subOptions);
+    if (subSig !== lastSubOptsSig) {
+      lastSubOptsSig = subSig;
+      subSel.innerHTML = '';
+      for (const opt of dom.subOptions) {
+        const o = document.createElement('option');
+        o.value = opt.value;
+        o.textContent = opt.text;
+        subSel.appendChild(o);
+      }
+    }
+    if (document.activeElement !== subSel) subSel.value = dom.subValue;
+    subSel.disabled = dom.subDisabled;
+    subSel.classList.toggle('is-missing', dom.subValue === '__UNSPECIFIED__' && !dom.subDisabled);
+
+    // ID edit + Apply at left of Row 2
+    const idEditEl = root.querySelector('#cvc-se-id-input');
+    const idApplyEl = root.querySelector('#cvc-se-id-apply');
+    if (document.activeElement !== idEditEl || lastSelectedTidKey !== dom.idValue) {
+      idEditEl.value = dom.idValue;
+    }
+    lastSelectedTidKey = dom.idValue;
+    idEditEl.disabled = dom.idDisabled;
+    idApplyEl.disabled = dom.idDisabled;
+
+    // SIZE at right of Row 2 (next to Opacity)
+    const sizeSig = JSON.stringify({
+      dims: dom.sizeDims,
+      ex: Boolean(dom.exemptCheckboxEl),
+      ec: dom.exemptChecked,
+      ed: dom.exemptDisabled,
+      t: dom.sizeTitle,
+    });
+    if (sizeSig !== lastSizeSig) {
+      lastSizeSig = sizeSig;
+      const sizeRowEl = root.querySelector('#cvc-se-size-row');
+      sizeRowEl.innerHTML = '';
+      const lbl = document.createElement('span');
+      lbl.className = 'cvc-se-sec-lbl';
+      lbl.textContent = 'Size';
+      sizeRowEl.appendChild(lbl);
+
+      for (const d of dom.sizeDims) {
+        const chip = document.createElement('span');
+        chip.className =
+          'cvc-se-size-chip' +
+          (d.violated ? ' is-violated' : d.exempt ? ' is-exempt' : d.linked ? ' is-linked' : '');
+        if (d.title) chip.title = d.title;
+        chip.innerHTML = `<b>${d.axis}</b><span>${d.value}</span>`;
+        sizeRowEl.appendChild(chip);
+      }
+
+      if (dom.exemptCheckboxEl) {
+        const exLbl = document.createElement('label');
+        exLbl.className = 'cvc-se-exempt-lbl';
+        if (dom.exemptTitle) exLbl.title = dom.exemptTitle;
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = dom.exemptChecked;
+        cb.disabled = dom.exemptDisabled;
+        cb.addEventListener('change', () => {
+          const cur = readAsideObjectDom();
+          if (cur.exemptCheckboxEl && cur.exemptCheckboxEl.checked !== cb.checked) {
+            cur.exemptCheckboxEl.click();
+            scheduleRender();
+          }
+        });
+        const sp = document.createElement('span');
+        sp.textContent = 'Exempt';
+        exLbl.appendChild(cb);
+        exLbl.appendChild(sp);
+        sizeRowEl.appendChild(exLbl);
+      }
+    }
+
+    // Camera Attributes 2x2 grid (FRONT | REAR on row 1, LEFT | RIGHT on row 2)
+    const camGridEl = root.querySelector('#cvc-se-cam-grid');
+    if (dom.cameras.length === 0) {
+      lastCamStructSig = '';
+      return;
+    }
+
+    const active2DCam = readActive2DBoxCameraName();
+    const structSig = dom.cameras
+      .map((c) => `${c.name}:${c.statusKind}:${c.recoupleEl ? 1 : 0}`)
+      .join('|');
+
+    if (structSig !== lastCamStructSig) {
+      lastCamStructSig = structSig;
+      camGridEl.innerHTML = '';
+      for (const cam of dom.cameras) {
+        const row = document.createElement('div');
+        row.className = 'cvc-se-cam-row';
+        row.dataset.camName = cam.name;
+        applyGridSlot(row, cam.name);
+        if (active2DCam && cam.name.toUpperCase() === active2DCam) {
+          row.classList.add('is-bbox-active');
+        }
+
+        const nameEl = document.createElement('span');
+        nameEl.className = 'cvc-se-cam-name';
+        nameEl.textContent = cam.name;
+        row.appendChild(nameEl);
+
+        if (cam.statusKind) {
+          const b = document.createElement('span');
+          b.className = `cvc-se-cam-badge ${cam.statusKind === 'hidden' ? 'is-hidden' : 'is-adj'}`;
+          b.textContent = cam.statusKind === 'hidden' ? 'Hide' : 'Adj';
+          if (cam.statusText) b.title = cam.statusText;
+          row.appendChild(b);
+        }
+
+        const inpWrap = document.createElement('span');
+        inpWrap.className = 'cvc-se-cam-inputs';
+
+        const makeAttrInput = (kind, info, hasRecouple) => {
+          const l = document.createElement('label');
+          l.className = 'cvc-se-attr-lbl' + (kind === 'T' ? ' is-t' : hasRecouple ? ' is-o-btn' : '');
+          l.textContent = `${kind}:`;
+          const inp = document.createElement('input');
+          inp.type = 'number';
+          inp.step = '1';
+          inp.dataset.camKind = kind;
+          inp.className = 'cvc-se-attr-inp' + (info.missing ? ' is-missing' : '');
+          inp.min = info.min;
+          inp.max = info.max;
+          inp.value = info.value;
+          inp.placeholder = '-';
+          inp.disabled = info.disabled;
+          if (info.title) inp.title = info.title;
+
+          const writeBack = (rawVal) => {
+            const cur = readAsideObjectDom();
+            const targetCam = cur.cameras.find((c) => c.name === cam.name);
+            if (!targetCam) return;
+            const targetEl = kind === 'T' ? targetCam.t.el : targetCam.o.el;
+            if (!targetEl) return;
+            setNativeInputValue(targetEl, rawVal, true);
+            scheduleRender();
+          };
+
+          inp.addEventListener('keydown', (e) => {
+            if (inp.value === '' && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+              e.preventDefault();
+              inp.value = inp.min || '0';
+              writeBack(inp.value);
+            }
+          });
+          inp.addEventListener('input', () => writeBack(inp.value));
+          l.appendChild(inp);
+          return l;
+        };
+
+        const hasRec = Boolean(cam.recoupleEl);
+        inpWrap.appendChild(makeAttrInput('T', cam.t, hasRec));
+        inpWrap.appendChild(makeAttrInput('O', cam.o, hasRec));
+
+        if (hasRec) {
+          const rBtn = document.createElement('button');
+          rBtn.type = 'button';
+          rBtn.className = 'cvc-se-recouple';
+          rBtn.textContent = '↻';
+          rBtn.title = cam.recoupleTitle || 'Recouple';
+          rBtn.addEventListener('click', () => {
+            const cur = readAsideObjectDom();
+            const targetCam = cur.cameras.find((c) => c.name === cam.name);
+            if (targetCam && targetCam.recoupleEl) {
+              targetCam.recoupleEl.click();
+              scheduleRender();
+            }
+          });
+          inpWrap.appendChild(rBtn);
+        }
+
+        row.appendChild(inpWrap);
+        camGridEl.appendChild(row);
+      }
+    } else {
+      for (const cam of dom.cameras) {
+        const row = Array.from(camGridEl.children).find((el) => el.dataset.camName === cam.name);
+        if (!row) continue;
+        row.classList.toggle('is-bbox-active', Boolean(active2DCam && cam.name.toUpperCase() === active2DCam));
+        for (const [kind, info] of [['T', cam.t], ['O', cam.o]]) {
+          const inp = row.querySelector(`input[data-cam-kind="${kind}"]`);
+          if (!inp) continue;
+          if (document.activeElement !== inp) inp.value = info.value;
+          inp.disabled = info.disabled;
+          inp.min = info.min;
+          inp.max = info.max;
+          inp.classList.toggle('is-missing', info.missing);
+        }
+      }
+    }
+  }
+
+  function wireHudEvents(root) {
+    const searchEl = root.querySelector('#cvc-se-search');
+    const clearEl = root.querySelector('#cvc-se-search-clear');
+    const catSel = root.querySelector('#cvc-se-cat');
+    const subSel = root.querySelector('#cvc-se-sub');
+    const idEditEl = root.querySelector('#cvc-se-id-input');
+    const idApplyEl = root.querySelector('#cvc-se-id-apply');
+    const opRange = root.querySelector('#cvc-se-opacity');
+
+    searchEl.addEventListener('focus', () => {
+      searchDropdownOpen = true;
+      scheduleSnapshotRequest();
+      renderSearchDropdown(root);
+    });
+    searchEl.addEventListener('input', () => {
+      searchDropdownOpen = true;
+      renderSearchDropdown(root);
+    });
+    searchEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const q = String(searchEl.value || '').trim().toLowerCase();
+        const objs = latestSnapshot.objects || [];
+        const exact = objs.find((o) => String(o.trackingId) === q);
+        const hit =
+          exact ||
+          objs.find((o) =>
+            String(o.trackingId).includes(q) ||
+            String(o.category || '').toLowerCase().includes(q) ||
+            String(o.subClass || '').toLowerCase().includes(q)
+          );
+        if (hit) {
+          window.dispatchEvent(new CustomEvent('cvc-simplify-select-id', { detail: { trackingId: hit.trackingId } }));
+          searchDropdownOpen = false;
+          renderSearchDropdown(root);
+          searchEl.blur();
+          scheduleSnapshotRequest();
+          scheduleRender();
+        }
+      } else if (e.key === 'Escape') {
+        searchDropdownOpen = false;
+        renderSearchDropdown(root);
+        searchEl.blur();
+      }
+    });
+
+    clearEl.addEventListener('click', () => {
+      searchEl.value = '';
+      searchDropdownOpen = true;
+      renderSearchDropdown(root);
+      searchEl.focus();
+    });
+
+    catSel.addEventListener('change', () => {
+      const cur = readAsideObjectDom();
+      if (cur.catSelectEl) {
+        setNativeSelectValue(cur.catSelectEl, catSel.value);
+        scheduleRender();
+      }
+    });
+
+    subSel.addEventListener('change', () => {
+      const cur = readAsideObjectDom();
+      if (cur.subSelectEl) {
+        setNativeSelectValue(cur.subSelectEl, subSel.value);
+        scheduleRender();
+      }
+    });
+
+    const commitIdChange = () => {
+      const cur = readAsideObjectDom();
+      if (!cur.idInputEl || cur.idDisabled) return;
+      const val = String(idEditEl.value || '').trim();
+      setNativeInputValue(cur.idInputEl, val, false);
+      requestAnimationFrame(() => {
+        window.dispatchEvent(new CustomEvent('cvc-simplify-commit-aside-id'));
+        scheduleSnapshotRequest();
+        scheduleRender();
+      });
+    };
+
+    idApplyEl.addEventListener('click', commitIdChange);
+    idEditEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        commitIdChange();
+        idEditEl.blur();
+      } else if (e.key === 'Escape') {
+        const cur = readAsideObjectDom();
+        idEditEl.value = cur.idValue;
+        idEditEl.blur();
+      }
+    });
+
+    opRange.addEventListener('input', () => {
+      hudOpacity = clampOpacity(Number(opRange.value) / 100);
+      const hudEl = root.querySelector('#cvc-se-hud');
+      hudEl.style.opacity = String(hudOpacity);
+      root.querySelector('#cvc-se-opacity-val').textContent = `${Math.round(hudOpacity * 100)}%`;
+      try {
+        chrome.storage.local.set({ [OPACITY_STORAGE_KEY]: hudOpacity }, () => {
+          void chrome.runtime.lastError;
+        });
+      } catch {
+        // ignore storage error
+      }
+    });
+
+    root.querySelector('#cvc-se-fprev').addEventListener('click', () => {
+      const idx = Number(latestSnapshot.currentIndex);
+      if (idx > 0) {
+        window.dispatchEvent(new CustomEvent('cvc-simplify-go-frame', { detail: { index: idx - 1 } }));
+        window.setTimeout(() => {
+          scheduleSnapshotRequest();
+          scheduleRender();
+        }, 120);
+      }
+    });
+
+    root.querySelector('#cvc-se-fnext').addEventListener('click', () => {
+      const idx = Number(latestSnapshot.currentIndex);
+      const total = Math.max(Number(latestSnapshot.total) || 0, (latestSnapshot.frames || []).length);
+      if (idx >= 0 && idx < total - 1) {
+        window.dispatchEvent(new CustomEvent('cvc-simplify-go-frame', { detail: { index: idx + 1 } }));
+        window.setTimeout(() => {
+          scheduleSnapshotRequest();
+          scheduleRender();
+        }, 120);
+      }
+    });
+
+    root.querySelector('#cvc-se-ftrigger').addEventListener('click', () => {
+      frameMenuOpen = !frameMenuOpen;
+      scheduleSnapshotRequest();
+      renderFrameSelector(root, findPcdViewportEl()?.getBoundingClientRect());
+    });
+
+    document.addEventListener('pointerdown', (e) => {
+      const searchWrap = root.querySelector('#cvc-se-search-wrap');
+      const frameBar = root.querySelector('#cvc-se-frame-bar');
+      if (searchDropdownOpen && searchWrap && !searchWrap.contains(e.target)) {
+        searchDropdownOpen = false;
+        renderSearchDropdown(root);
+      }
+      if (frameMenuOpen && frameBar && !frameBar.contains(e.target)) {
+        frameMenuOpen = false;
+        frameBar.classList.remove('is-open');
+      }
+    }, true);
+  }
+
+  function renderAll() {
+    const root = ensureRootDom();
+    const pcdEl = findPcdViewportEl();
+    const pcdRect = pcdEl ? pcdEl.getBoundingClientRect() : null;
+    renderHud(root, pcdRect);
+    renderFrameSelector(root, pcdRect);
+  }
+
+  function scheduleRender() {
+    if (renderRafId) return;
+    renderRafId = window.requestAnimationFrame(() => {
+      renderRafId = 0;
+      renderAll();
+    });
+  }
+
+  function scheduleSnapshotRequest() {
+    if (snapRafId) return;
+    snapRafId = window.requestAnimationFrame(() => {
+      snapRafId = 0;
+      window.dispatchEvent(new CustomEvent('cvc-simplify-request-state'));
+    });
+  }
+
+  window.addEventListener('cvc-simplify-state', (ev) => {
+    if (ev && ev.detail && typeof ev.detail === 'object') {
+      latestSnapshot = ev.detail;
+      scheduleRender();
+    }
+  });
+
+  window.addEventListener('cvc-simplify-force-sync', () => {
+    scheduleSnapshotRequest();
+    scheduleRender();
+  });
+
+  function setupObservers() {
+    const aside = document.querySelector('aside');
+    const main = document.querySelector('main');
+
+    if (aside) {
+      const asideObs = new MutationObserver(() => scheduleRender());
+      asideObs.observe(aside, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: ['aria-hidden', 'style', 'class', 'disabled', 'aria-pressed'],
+      });
+      aside.addEventListener('transitionend', () => scheduleRender());
+    }
+
+    if (main && !mainCamObservedEl) {
+      mainCamObservedEl = main;
+      const mainObs = new MutationObserver(() => scheduleRender());
+      mainObs.observe(main, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['class'],
+      });
+    }
+
+    if (main && typeof ResizeObserver === 'function') {
+      const ro = new ResizeObserver(() => scheduleRender());
+      ro.observe(main);
+      if (aside) ro.observe(aside);
+    }
+
+    const tbBar = Array.from(document.querySelectorAll('div.border-b')).find(
+      (b) => b.querySelector('span.truncate') || b.querySelector('input')
+    );
+    if (tbBar) {
+      const tbObs = new MutationObserver(() => {
+        scheduleSnapshotRequest();
+        scheduleRender();
+      });
+      tbObs.observe(tbBar, { childList: true, subtree: true, characterData: true });
+    }
+  }
+
+  window.addEventListener('resize', () => scheduleRender());
+  document.addEventListener('pointerup', () => scheduleRender(), true);
+  window.addEventListener('contextmenu', () => scheduleRender(), true);
+  window.addEventListener('keyup', (e) => {
+    const t = e.target;
+    if (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return;
+    scheduleRender();
+  }, true);
+
+  chrome.runtime.onMessage.addListener((msg) => {
+    if (!msg) return;
+    if (msg.action === 'better_update_options' && msg.options) {
+      enabled = msg.options.simplifyEdit !== false;
+      scheduleSnapshotRequest();
+      scheduleRender();
+    } else if (msg.action === 'frame_filters_updated') {
+      appliedFiltersMap = msg.filters && typeof msg.filters === 'object' ? msg.filters : {};
+      scheduleRender();
+    }
+  });
+
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'local') return;
+    if (changes[BETTER_STORAGE_KEY]) {
+      const next = changes[BETTER_STORAGE_KEY].newValue || {};
+      enabled = next.simplifyEdit !== false;
+      scheduleSnapshotRequest();
+      scheduleRender();
+    }
+    if (changes[OPACITY_STORAGE_KEY]) {
+      hudOpacity = clampOpacity(changes[OPACITY_STORAGE_KEY].newValue);
+      scheduleRender();
+    }
+    if (changes[FRAME_FILTERS_STORAGE_KEY]) {
+      appliedFiltersMap = changes[FRAME_FILTERS_STORAGE_KEY].newValue || {};
+      scheduleRender();
+    }
+  });
+
+  chrome.storage.local.get([BETTER_STORAGE_KEY, OPACITY_STORAGE_KEY, FRAME_FILTERS_STORAGE_KEY], (data) => {
+    const o = data && data[BETTER_STORAGE_KEY];
+    enabled = !o || o.simplifyEdit !== false;
+    if (data && data[OPACITY_STORAGE_KEY] !== undefined) {
+      hudOpacity = clampOpacity(data[OPACITY_STORAGE_KEY]);
+    }
+    if (data && data[FRAME_FILTERS_STORAGE_KEY] && typeof data[FRAME_FILTERS_STORAGE_KEY] === 'object') {
+      appliedFiltersMap = data[FRAME_FILTERS_STORAGE_KEY];
+    }
+    ensureRootDom();
+    scheduleSnapshotRequest();
+    scheduleRender();
+  });
+
+  const initTimer = setInterval(() => {
+    const aside = document.querySelector('aside');
+    const main = document.querySelector('main');
+    if (aside && main) {
+      clearInterval(initTimer);
+      setupObservers();
+      scheduleSnapshotRequest();
+      scheduleRender();
+    }
+  }, 500);
+
+  setInterval(() => {
+    if (!document.hidden && enabled) {
+      scheduleSnapshotRequest();
+      scheduleRender();
+    }
+  }, 1500);
+})();

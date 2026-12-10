@@ -9,7 +9,8 @@ const openingByTab = new Map();  // tabId -> sequenceName
 const openedMetaByTab = new Map(); // tabId -> { packageId, packageName, sequenceName }
 const SESSION_META_KEY = 'cvc_opened_meta_by_tab';
 const SESSION_CAM360_ENABLED_KEY = 'cvc_cam360_enabled';
-const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.0.12';
+const FRAME_FILTERS_STORAGE_KEY = 'cvc_applied_frame_filters';
+const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.0.19';
 
 let _metaLoadPromise = null;
 async function ensureOpenedMetaLoaded() {
@@ -209,9 +210,19 @@ async function ensureAdoContentScript(tabId) {
     return ping.state || {};
   }
 
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: ['ado-main-hook.js'],
+      world: 'MAIN',
+    });
+  } catch {
+    // Main-world hook may already be injected at document_start.
+  }
+
   await chrome.scripting.executeScript({
     target: { tabId },
-    files: ['ado-dom.js', 'ado-actions.js', 'ado-better.js', 'ado-cam360.js', 'content-ado.js'],
+    files: ['ado-dom.js', 'ado-actions.js', 'ado-better.js', 'ado-simplify.js', 'ado-cam360.js', 'content-ado.js'],
   });
   await sleep(180);
 
@@ -525,6 +536,47 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if (msg.action === 'sync_frame_filters') {
+    (async () => {
+      const payload = msg.payload && typeof msg.payload === 'object' ? msg.payload : {};
+      const incoming = payload.filters && typeof payload.filters === 'object' ? payload.filters : {};
+      const syncedSeqs = Array.isArray(payload.syncedSequences) ? payload.syncedSequences : [];
+      const curData = await chrome.storage.local.get(FRAME_FILTERS_STORAGE_KEY).catch(() => ({}));
+      const nextFilters = (curData && curData[FRAME_FILTERS_STORAGE_KEY] && typeof curData[FRAME_FILTERS_STORAGE_KEY] === 'object')
+        ? { ...curData[FRAME_FILTERS_STORAGE_KEY] }
+        : {};
+
+      for (const s of syncedSeqs) {
+        const low = String(s || '').trim().toLowerCase();
+        if (low && !Object.prototype.hasOwnProperty.call(incoming, low)) {
+          delete nextFilters[low];
+        }
+      }
+      for (const [k, val] of Object.entries(incoming)) {
+        const low = String(k || '').trim().toLowerCase();
+        if (!low || !val || typeof val !== 'object') continue;
+        nextFilters[low] = {
+          sequenceName: String(val.sequenceName || k),
+          appliedText: String(val.appliedText || ''),
+          totalFrames: Number(val.totalFrames) || 0,
+          checkNums: Array.isArray(val.checkNums) ? val.checkNums : [],
+          excludedNums: Array.isArray(val.excludedNums) ? val.excludedNums : [],
+          updatedAt: Number(val.updatedAt) || Date.now(),
+        };
+      }
+
+      await chrome.storage.local.set({ [FRAME_FILTERS_STORAGE_KEY]: nextFilters });
+      const adoTabs = await chrome.tabs.query({ url: ADO_URL_MATCHES });
+      for (const tab of adoTabs) {
+        chrome.tabs.sendMessage(tab.id, { action: 'frame_filters_updated', filters: nextFilters }, () => {
+          void chrome.runtime.lastError;
+        });
+      }
+      sendResponse({ ok: true, count: Object.keys(nextFilters).length });
+    })().catch((err) => sendResponse({ ok: false, error: (err && err.message) || 'Failed to sync frame filters.' }));
+    return true;
+  }
+
   if (msg.action === 'get_cam360_enabled') {
     if (!chrome.storage || !chrome.storage.session) {
       sendResponse({ ok: true, enabled: false });
@@ -545,6 +597,17 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     chrome.storage.session.set({ [SESSION_CAM360_ENABLED_KEY]: enabled })
       .then(() => sendResponse({ ok: true, enabled }))
       .catch(() => sendResponse({ ok: false, error: 'Failed to update session 360 state.' }));
+    return true;
+  }
+
+  if (msg.action === 'ensure_main_hook' && senderTabId != null) {
+    chrome.scripting.executeScript({
+      target: { tabId: senderTabId },
+      files: ['ado-main-hook.js'],
+      world: 'MAIN',
+    })
+      .then(() => sendResponse({ ok: true }))
+      .catch((err) => sendResponse({ ok: false, error: (err && err.message) || 'Failed to inject MAIN hook.' }));
     return true;
   }
 
