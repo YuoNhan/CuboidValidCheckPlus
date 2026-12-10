@@ -8,7 +8,7 @@
 
   const STORAGE_KEY = 'cvc_better_opts';
   const ZFILTER_STORAGE_KEY = 'cvc_saved_zfilter';
-  const MAIN_HOOK_VER = '1.0.19';
+  const MAIN_HOOK_VER = '1.0.20';
   const DEFAULT_OPTS = {
     smartFocus: true,
     bClickCreate: true,
@@ -17,6 +17,8 @@
     smartFrameSelect: true,
     keepFocusOnSave: true,
     simplifyEdit: true,
+    smartMinId: true,
+    dblRightClickPreview: true,
   };
   const ZFILTER_ROW_HINTS = ['height (z) filter', '높이(z) 필터'];
   const ZRANGE_HINTS = ['height range', '높이 범위'];
@@ -25,6 +27,9 @@
   const MAX_SCALE = 8;
   const DBLCLICK_MAX_MS = 450;
   const DBLCLICK_MAX_DIST_PX = 6;
+  const RDBLCLICK_MAX_MS = 420;
+  const RDBLCLICK_MAX_DIST_PX = 12;
+  const RCLICK_MAX_DRAG_PX = 6;
 
   const nextFrame = () => new Promise((r) => requestAnimationFrame(() => r()));
 
@@ -64,6 +69,11 @@
   // Saved Height Filter pill
   let zPillEl = null;
 
+  // Double Right-Click Preview (M) state
+  let activeRightPress = null;
+  let lastRightClick = null;
+  let suppressNextContextMenuUntil = 0;
+
   function ensureMainHookLoaded() {
     if (document.documentElement.dataset.cvcMainHookReady === MAIN_HOOK_VER) return;
     try {
@@ -90,6 +100,7 @@
     document.documentElement.dataset.cvcBClickCreate = opts.bClickCreate ? '1' : '0';
     document.documentElement.dataset.cvcSmartFrameSelect = opts.smartFrameSelect ? '1' : '0';
     document.documentElement.dataset.cvcKeepFocusOnSave = opts.keepFocusOnSave ? '1' : '0';
+    document.documentElement.dataset.cvcSmartMinId = opts.smartMinId ? '1' : '0';
     syncBCreateState();
   }
 
@@ -103,6 +114,8 @@
       smartFrameSelect: o.smartFrameSelect !== false,
       keepFocusOnSave: o.keepFocusOnSave !== false,
       simplifyEdit: o.simplifyEdit !== false,
+      smartMinId: o.smartMinId !== false,
+      dblRightClickPreview: o.dblRightClickPreview !== false,
     };
   }
 
@@ -1334,6 +1347,90 @@
     }
     return false;
   });
+
+  function isLidarOrSectionCanvas(el) {
+    return isLidar3DCanvas(el) || isCrossSectionCanvas(el);
+  }
+
+  function hasSelectedObjectNow() {
+    return document.documentElement.dataset.cvcHasSelection === '1'
+      || Boolean(document.querySelector('aside input[inputmode="numeric"]'));
+  }
+
+  function triggerPreviewShortcutM() {
+    window.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'm',
+      code: 'KeyM',
+      keyCode: 77,
+      which: 77,
+      bubbles: true,
+      cancelable: true,
+    }));
+  }
+
+  window.addEventListener('pointerdown', (e) => {
+    if (!opts.dblRightClickPreview || e.button !== 2 || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) {
+      if (e.button !== 2) activeRightPress = null;
+      return;
+    }
+    if (!isLidarOrSectionCanvas(e.target) || isIn2DBoxMode()) {
+      activeRightPress = null;
+      return;
+    }
+    activeRightPress = {
+      pointerId: e.pointerId,
+      x: e.clientX,
+      y: e.clientY,
+      time: Date.now(),
+    };
+  }, true);
+
+  window.addEventListener('pointerup', (e) => {
+    if (!activeRightPress || e.button !== 2 || e.pointerId !== activeRightPress.pointerId) return;
+    const press = activeRightPress;
+    activeRightPress = null;
+
+    if (!opts.dblRightClickPreview || isIn2DBoxMode() || !isLidarOrSectionCanvas(e.target)) {
+      lastRightClick = null;
+      return;
+    }
+    if (Math.hypot(e.clientX - press.x, e.clientY - press.y) > RCLICK_MAX_DRAG_PX) {
+      lastRightClick = null;
+      return;
+    }
+    if (!hasSelectedObjectNow()) {
+      lastRightClick = null;
+      return;
+    }
+
+    const now = Date.now();
+    if (
+      lastRightClick
+      && (now - lastRightClick.time) <= RDBLCLICK_MAX_MS
+      && Math.hypot(e.clientX - lastRightClick.x, e.clientY - lastRightClick.y) <= RDBLCLICK_MAX_DIST_PX
+    ) {
+      lastRightClick = null;
+      suppressNextContextMenuUntil = now + 500;
+      triggerPreviewShortcutM();
+    } else {
+      lastRightClick = { x: e.clientX, y: e.clientY, time: now };
+    }
+  }, true);
+
+  window.addEventListener('pointercancel', (e) => {
+    if (activeRightPress && e.pointerId === activeRightPress.pointerId) {
+      activeRightPress = null;
+    }
+  }, true);
+
+  window.addEventListener('contextmenu', (e) => {
+    if (!isLidarOrSectionCanvas(e.target)) return;
+    const now = Date.now();
+    if (now <= suppressNextContextMenuUntil || (opts.dblRightClickPreview && !isIn2DBoxMode() && hasSelectedObjectNow())) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }, true);
 
   chrome.storage.onChanged.addListener((changes, areaName) => {
     if (areaName !== 'local') return;

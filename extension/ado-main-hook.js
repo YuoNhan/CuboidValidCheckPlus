@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const HOOK_VER = '1.0.19';
+  const HOOK_VER = '1.0.20';
   if (window.__CVC_ADO_MAIN_HOOK_VER__ === HOOK_VER) return;
   window.__CVC_ADO_MAIN_HOOK_VER__ = HOOK_VER;
   document.documentElement.dataset.cvcMainHookReady = HOOK_VER;
@@ -17,6 +17,135 @@
   let hookedEngine = null;
   let lastSeenSeqName = '';
   let simplifyEmitRaf = 0;
+
+  const idCache = window.__CVC_SEQ_ID_CACHE__ || (window.__CVC_SEQ_ID_CACHE__ = {
+    knownAnnotationFileIds: new Set(),
+    presignedUrlToMeta: new Map(),
+    frameIdsByFileId: new Map(),
+  });
+
+  function extractTrackingIdsFromJson(obj) {
+    if (!obj || !Array.isArray(obj.object_list)) return null;
+    const ids = new Set();
+    for (const item of obj.object_list) {
+      const tid = item && item.tracking_id;
+      if (typeof tid === 'number' && Number.isInteger(tid) && tid >= 0) {
+        ids.add(tid);
+      }
+    }
+    return ids;
+  }
+
+  async function parseBodyToTrackingIds(body) {
+    if (!body) return null;
+    try {
+      let text = '';
+      if (typeof body === 'string') {
+        text = body;
+      } else if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) {
+        text = new TextDecoder().decode(body);
+      } else if (typeof Blob !== 'undefined' && body instanceof Blob) {
+        text = await body.text();
+      } else {
+        return null;
+      }
+      if (!text || text.charCodeAt(0) !== 123) return null;
+      return extractTrackingIdsFromJson(JSON.parse(text));
+    } catch {
+      return null;
+    }
+  }
+
+  function rememberPresignedUrl(presignedUrl, meta) {
+    if (!presignedUrl || !meta || !meta.fileId) return;
+    if (idCache.presignedUrlToMeta.size >= 4000) {
+      const firstKey = idCache.presignedUrlToMeta.keys().next().value;
+      if (firstKey !== undefined) idCache.presignedUrlToMeta.delete(firstKey);
+    }
+    idCache.presignedUrlToMeta.set(presignedUrl, meta);
+  }
+
+  if (!window.__CVC_FETCH_HOOKED__ && typeof window.fetch === 'function') {
+    window.__CVC_FETCH_HOOKED__ = true;
+    const origFetch = window.fetch;
+    window.fetch = function (input, init) {
+      const promise = origFetch.apply(this, arguments);
+      try {
+        const url = typeof input === 'string' ? input : (input && input.url) || '';
+        const method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+        const reqBody = init && init.body;
+
+        promise.then((res) => {
+          if (!res || !res.ok || !url) return;
+
+          if (method === 'PUT') {
+            const meta = idCache.presignedUrlToMeta.get(url);
+            if (meta && reqBody) {
+              parseBodyToTrackingIds(reqBody).then((idSet) => {
+                if (idSet) idCache.frameIdsByFileId.set(meta.fileId, idSet);
+              }).catch(() => {});
+            }
+            return;
+          }
+
+          if (method === 'GET' && /\/sequences\/[^/]+\/files(?:\?|$)/i.test(url)) {
+            res.clone().json().then((data) => {
+              const ann = data && data.payload && data.payload.files && data.payload.files.ANNOTATION;
+              if (Array.isArray(ann)) {
+                for (const f of ann) {
+                  if (f && f.fileId) idCache.knownAnnotationFileIds.add(f.fileId);
+                }
+              }
+            }).catch(() => {});
+            return;
+          }
+
+          if (method === 'POST') {
+            const m = url.match(/\/files\/([^/?]+)\/url(?:\?|$)/i);
+            if (m && m[1]) {
+              const fileId = decodeURIComponent(m[1]);
+              let urlType = '';
+              if (typeof reqBody === 'string') {
+                try {
+                  urlType = String(JSON.parse(reqBody).urlType || '');
+                } catch {}
+              }
+              res.clone().json().then((data) => {
+                const pUrl = data && data.payload && data.payload.url;
+                if (typeof pUrl === 'string' && pUrl) {
+                  rememberPresignedUrl(pUrl, { fileId, urlType });
+                }
+              }).catch(() => {});
+            }
+            return;
+          }
+
+          if (method === 'GET') {
+            const meta = idCache.presignedUrlToMeta.get(url);
+            if (!meta) return;
+            const cLen = Number((res.headers && res.headers.get && res.headers.get('content-length')) || 0);
+            const cType = String((res.headers && res.headers.get && res.headers.get('content-type')) || '').toLowerCase();
+            const isSmallJsonFallback =
+              !/\.(pcd|png|jpe?g|webp|bin)(?:\?|$)/i.test(url) &&
+              (/\.json(?:\?|$)/i.test(url) || cType.includes('json')) &&
+              cLen < 3000000;
+            if (idCache.knownAnnotationFileIds.has(meta.fileId) || isSmallJsonFallback) {
+              res.clone().json().then((data) => {
+                const idSet = extractTrackingIdsFromJson(data);
+                if (idSet) {
+                  idCache.knownAnnotationFileIds.add(meta.fileId);
+                  idCache.frameIdsByFileId.set(meta.fileId, idSet);
+                }
+              }).catch(() => {});
+            }
+          }
+        }).catch(() => {});
+      } catch {
+        // Passive observer must never interfere with fetch.
+      }
+      return promise;
+    };
+  }
 
   const origShiftDesc = Object.getOwnPropertyDescriptor(MouseEvent.prototype, 'shiftKey');
   if (origShiftDesc && typeof origShiftDesc.get === 'function' && origShiftDesc.configurable !== false) {
@@ -325,6 +454,21 @@
       };
     }
 
+    if (!eng.__cvcMinIdHooked && typeof eng.generateAnnotationIdHook === 'function') {
+      eng.__cvcMinIdHooked = true;
+      const origGenId = eng.generateAnnotationIdHook;
+      eng.generateAnnotationIdHook = function () {
+        const smartMinOn = document.documentElement.dataset.cvcSmartMinId !== '0';
+        if (smartMinOn) {
+          const minId = computeMinAvailableTrackingId(eng);
+          if (minId !== null) {
+            return `ado-${minId}`;
+          }
+        }
+        return origGenId.apply(this, arguments);
+      };
+    }
+
     if (!eng.__cvcSimplifyStoreSub) {
       eng.__cvcSimplifyStoreSub = true;
       if (typeof annStore.subscribe === 'function') {
@@ -335,11 +479,65 @@
       }
     }
 
+    document.documentElement.dataset.cvcHasSelection = readSelectedIds(selStore).length > 0 ? '1' : '0';
     const initialSeq = readHeaderSequenceName();
     if (initialSeq) lastSeenSeqName = initialSeq;
   }
 
+  function computeMinAvailableTrackingId(eng) {
+    if (!eng || !eng.annotationStore) return null;
+    try {
+      const used = new Set();
+      const liveAll = typeof eng.annotationStore.getAll === 'function' ? eng.annotationStore.getAll() : [];
+      if (Array.isArray(liveAll)) {
+        for (const item of liveAll) {
+          if (!item) continue;
+          let tid = item.meta && item.meta.tracking_id;
+          if (tid == null && typeof item.id === 'string') {
+            const m = /^ado-(\d+)$/.exec(item.id);
+            if (m) tid = Number(m[1]);
+          }
+          if (typeof tid === 'number' && Number.isInteger(tid) && tid >= 0) {
+            used.add(tid);
+          }
+        }
+      }
+
+      const tb = findSubToolbarFiber();
+      const rawFrames = tb ? findFramesArrayFromSubToolbar(tb.fiber) : null;
+      if (!Array.isArray(rawFrames) || rawFrames.length === 0) return null;
+      const curIdx = tb && tb.props && typeof tb.props.currentIndex === 'number' ? tb.props.currentIndex : -1;
+
+      for (let i = 0; i < rawFrames.length; i++) {
+        if (i === curIdx) continue;
+        const fr = rawFrames[i];
+        const fid = fr && fr.annotation && fr.annotation.fileId;
+        if (!fid) continue;
+        idCache.knownAnnotationFileIds.add(fid);
+        const cachedIds = idCache.frameIdsByFileId.get(fid);
+        if (!cachedIds) {
+          return null;
+        }
+        for (const tid of cachedIds) {
+          used.add(tid);
+        }
+      }
+
+      let candidate = 1;
+      while (used.has(candidate)) {
+        candidate += 1;
+      }
+      return candidate;
+    } catch {
+      return null;
+    }
+  }
+
   function scheduleEmitSimplifyState() {
+    if (hookedEngine && hookedEngine.selectionStore) {
+      document.documentElement.dataset.cvcHasSelection =
+        readSelectedIds(hookedEngine.selectionStore).length > 0 ? '1' : '0';
+    }
     if (simplifyEmitRaf) return;
     simplifyEmitRaf = window.requestAnimationFrame(() => {
       simplifyEmitRaf = 0;
