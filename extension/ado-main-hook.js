@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const HOOK_VER = '1.0.20';
+  const HOOK_VER = '1.0.23';
   if (window.__CVC_ADO_MAIN_HOOK_VER__ === HOOK_VER) return;
   window.__CVC_ADO_MAIN_HOOK_VER__ = HOOK_VER;
   document.documentElement.dataset.cvcMainHookReady = HOOK_VER;
@@ -18,11 +18,28 @@
   let lastSeenSeqName = '';
   let simplifyEmitRaf = 0;
 
+  const RAW_TEXT_CACHE_LIMIT = 400;
+  const UNIFY_UNDO_STACK_LIMIT = 10;
+
   const idCache = window.__CVC_SEQ_ID_CACHE__ || (window.__CVC_SEQ_ID_CACHE__ = {
     knownAnnotationFileIds: new Set(),
     presignedUrlToMeta: new Map(),
     frameIdsByFileId: new Map(),
+    rawTextByFileId: new Map(),
+    bridgeAuth: { baseUrl: '', authHeader: '' },
+    unifyUndoStack: [],
+    unifySequenceKey: '',
   });
+  if (!idCache.rawTextByFileId) idCache.rawTextByFileId = new Map();
+  if (!idCache.bridgeAuth) idCache.bridgeAuth = { baseUrl: '', authHeader: '' };
+  if (!Array.isArray(idCache.unifyUndoStack)) idCache.unifyUndoStack = [];
+  if (typeof idCache.unifySequenceKey !== 'string') idCache.unifySequenceKey = '';
+
+  let activeUnifyBatch = null;
+  let unifyFinalizeTimer = 0;
+  let unifyClickArmed = null;
+  let undoRestoring = false;
+  let undoProgress = null;
 
   function extractTrackingIdsFromJson(obj) {
     if (!obj || !Array.isArray(obj.object_list)) return null;
@@ -36,24 +53,55 @@
     return ids;
   }
 
-  async function parseBodyToTrackingIds(body) {
-    if (!body) return null;
+  function extractHeader(headers, name) {
+    if (!headers || !name) return '';
+    const target = String(name).toLowerCase();
     try {
-      let text = '';
-      if (typeof body === 'string') {
-        text = body;
-      } else if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) {
-        text = new TextDecoder().decode(body);
-      } else if (typeof Blob !== 'undefined' && body instanceof Blob) {
-        text = await body.text();
-      } else {
-        return null;
+      if (typeof headers.get === 'function') {
+        return String(headers.get(name) || headers.get(target) || '');
       }
-      if (!text || text.charCodeAt(0) !== 123) return null;
-      return extractTrackingIdsFromJson(JSON.parse(text));
+      if (Array.isArray(headers)) {
+        for (const pair of headers) {
+          if (Array.isArray(pair) && String(pair[0] || '').toLowerCase() === target) {
+            return String(pair[1] || '');
+          }
+        }
+      } else if (typeof headers === 'object') {
+        for (const [k, v] of Object.entries(headers)) {
+          if (String(k).toLowerCase() === target) return String(v || '');
+        }
+      }
     } catch {
-      return null;
+      // ignore malformed headers
     }
+    return '';
+  }
+
+  async function bodyToText(body) {
+    if (!body) return '';
+    try {
+      if (typeof body === 'string') return body;
+      if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) {
+        return new TextDecoder().decode(body);
+      }
+      if (typeof Blob !== 'undefined' && body instanceof Blob) {
+        return await body.text();
+      }
+    } catch {
+      return '';
+    }
+    return '';
+  }
+
+  function storeRawText(fileId, text) {
+    if (!fileId || typeof text !== 'string' || text.charCodeAt(0) !== 123) return;
+    if (idCache.rawTextByFileId.has(fileId)) {
+      idCache.rawTextByFileId.delete(fileId);
+    } else if (idCache.rawTextByFileId.size >= RAW_TEXT_CACHE_LIMIT) {
+      const oldestKey = idCache.rawTextByFileId.keys().next().value;
+      if (oldestKey !== undefined) idCache.rawTextByFileId.delete(oldestKey);
+    }
+    idCache.rawTextByFileId.set(fileId, text);
   }
 
   function rememberPresignedUrl(presignedUrl, meta) {
@@ -65,32 +113,357 @@
     idCache.presignedUrlToMeta.set(presignedUrl, meta);
   }
 
+  function findSizeUnifyAside() {
+    for (const as of document.querySelectorAll('aside')) {
+      const cls = String(as.className || '');
+      if (cls.includes('w-[520px]') && cls.includes('border-l')) {
+        return as;
+      }
+    }
+    return null;
+  }
+
+  function isScanningInAside(aside) {
+    if (!aside) return false;
+    for (const p of aside.querySelectorAll('p')) {
+      const txt = String(p.textContent || '').trim();
+      if (/\d+\s*\/\s*\d+/.test(txt) && !p.closest('header') && !p.closest('footer')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function readSizeUnifyPanelMeta() {
+    const aside = findSizeUnifyAside();
+    if (!aside) {
+      const collapsedTab = Array.from(document.querySelectorAll('button')).find((b) => {
+        const cls = String(b.className || '');
+        return cls.includes('w-9') && cls.includes('border-l');
+      });
+      if (!collapsedTab) return { isOpen: false, applying: false, footerApplyBtn: null, trackingId: null, goldFrameIndex: -1, mode: '' };
+      return { isOpen: true, collapsed: true, applying: false, footerApplyBtn: null, trackingId: null, goldFrameIndex: -1, mode: '' };
+    }
+
+    const headerH2 = aside.querySelector('header h2');
+    const h2Text = headerH2 ? String(headerH2.textContent || '') : '';
+    const tidMatch = h2Text.match(/#(\d+)/);
+    const trackingId = tidMatch ? Number(tidMatch[1]) : null;
+
+    let goldFrameIndex = -1;
+    for (const sp of aside.querySelectorAll('section span')) {
+      const m = String(sp.textContent || '').match(/#(\d+)/);
+      if (m) {
+        goldFrameIndex = Number(m[1]) - 1;
+        break;
+      }
+    }
+
+    const footerBtn = aside.querySelector('footer button');
+    const scanningNow = isScanningInAside(aside);
+    const mode = footerBtn ? 'select' : 'review';
+    const applying = Boolean(footerBtn && footerBtn.disabled && !scanningNow);
+
+    return {
+      isOpen: true,
+      collapsed: false,
+      aside,
+      mode,
+      trackingId,
+      goldFrameIndex,
+      footerApplyBtn: footerBtn || null,
+      scanningNow,
+      applying,
+    };
+  }
+
+  function isSizeUnifyApplyingNow() {
+    if (document.documentElement.dataset.cvcSizeUnifyUndo === '0') return false;
+    if (undoRestoring) return false;
+    const meta = readSizeUnifyPanelMeta();
+    if (!meta.isOpen || meta.mode !== 'select' || !meta.applying) return false;
+    return Boolean(unifyClickArmed && Date.now() - unifyClickArmed.ts < 300000);
+  }
+
+  function getUnifyUndoSummary() {
+    const top = idCache.unifyUndoStack.length > 0
+      ? idCache.unifyUndoStack[idCache.unifyUndoStack.length - 1]
+      : null;
+    let topSummary = null;
+    if (top) {
+      const unifyFrames = [];
+      const retagFrames = [];
+      let missingBeforeCount = 0;
+      for (const f of top.files.values()) {
+        const fNum = f.frameNo != null ? f.frameNo : (f.frameIndex >= 0 ? f.frameIndex + 1 : 0);
+        if (!f.beforeText) missingBeforeCount += 1;
+        if (f.kind === 'retag') {
+          if (fNum) retagFrames.push(fNum);
+        } else {
+          if (fNum) unifyFrames.push(fNum);
+        }
+      }
+      unifyFrames.sort((a, b) => a - b);
+      retagFrames.sort((a, b) => a - b);
+      topSummary = {
+        id: top.id,
+        sequenceName: top.sequenceName,
+        trackingId: top.trackingId,
+        goldFrameIndex: top.goldFrameIndex,
+        newTrackingId: top.newTrackingId,
+        timestamp: top.timestamp,
+        totalFrames: top.files.size,
+        unifyFrames,
+        retagFrames,
+        missingBeforeCount,
+      };
+    }
+    return {
+      count: idCache.unifyUndoStack.length,
+      restoring: undoRestoring,
+      progress: undoProgress ? [undoProgress[0], undoProgress[1]] : null,
+      top: topSummary,
+    };
+  }
+
+  function emitUnifyUndoState() {
+    window.dispatchEvent(new CustomEvent('cvc-unify-undo-state', { detail: getUnifyUndoSummary() }));
+  }
+
+  function resetUndoForNewSequence(nextKey) {
+    if (!nextKey || idCache.unifySequenceKey === nextKey) return;
+    idCache.unifySequenceKey = nextKey;
+    if (unifyFinalizeTimer) {
+      clearTimeout(unifyFinalizeTimer);
+      unifyFinalizeTimer = 0;
+    }
+    activeUnifyBatch = null;
+    unifyClickArmed = null;
+    if (idCache.unifyUndoStack.length > 0 || idCache.rawTextByFileId.size > 0) {
+      idCache.unifyUndoStack.length = 0;
+      idCache.rawTextByFileId.clear();
+      emitUnifyUndoState();
+    }
+  }
+
+  function findDiffNewTrackingId(prevText, nextText, oldTid) {
+    if (!prevText || !nextText || oldTid == null) return null;
+    try {
+      const pObj = JSON.parse(prevText);
+      const nObj = JSON.parse(nextText);
+      const pList = Array.isArray(pObj && pObj.object_list) ? pObj.object_list : [];
+      const nList = Array.isArray(nObj && nObj.object_list) ? nObj.object_list : [];
+      const hadOld = pList.some((x) => x && x.tracking_id === oldTid);
+      const stillHasOld = nList.some((x) => x && x.tracking_id === oldTid);
+      if (hadOld && !stillHasOld) {
+        const oldSet = new Set(pList.map((x) => x && x.tracking_id));
+        for (const item of nList) {
+          if (item && typeof item.tracking_id === 'number' && !oldSet.has(item.tracking_id)) {
+            return item.tracking_id;
+          }
+        }
+      }
+    } catch {
+      // ignore json diff failure
+    }
+    return null;
+  }
+
+  function finalizeActiveUnifyBatch() {
+    if (unifyFinalizeTimer) {
+      clearTimeout(unifyFinalizeTimer);
+      unifyFinalizeTimer = 0;
+    }
+    if (!activeUnifyBatch) return;
+    if (isSizeUnifyApplyingNow()) {
+      unifyFinalizeTimer = window.setTimeout(finalizeActiveUnifyBatch, 400);
+      return;
+    }
+    const batch = activeUnifyBatch;
+    activeUnifyBatch = null;
+    unifyClickArmed = null;
+    if (!batch.files || batch.files.size === 0) return;
+    idCache.unifyUndoStack.push(batch);
+    if (idCache.unifyUndoStack.length > UNIFY_UNDO_STACK_LIMIT) {
+      idCache.unifyUndoStack.shift();
+    }
+    emitUnifyUndoState();
+  }
+
+  function recordUnifyPut(fileId, prevText, nextText, armMeta) {
+    const seqKey = idCache.unifySequenceKey || readHeaderSequenceName() || '';
+    if (seqKey && !idCache.unifySequenceKey) idCache.unifySequenceKey = seqKey;
+
+    if (!activeUnifyBatch) {
+      activeUnifyBatch = {
+        id: `u_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        sequenceName: readHeaderSequenceName() || seqKey,
+        sequenceKey: idCache.unifySequenceKey,
+        trackingId: armMeta && armMeta.trackingId != null ? armMeta.trackingId : null,
+        goldFrameIndex: armMeta && typeof armMeta.goldFrameIndex === 'number' ? armMeta.goldFrameIndex : -1,
+        newTrackingId: null,
+        timestamp: Date.now(),
+        files: new Map(),
+      };
+    }
+
+    const tid = activeUnifyBatch.trackingId;
+    const dsState = findDatasetStoreState();
+    let frameIndex = -1;
+    let frameNo = null;
+    let fileName = '';
+    if (dsState && Array.isArray(dsState.frames)) {
+      for (let i = 0; i < dsState.frames.length; i++) {
+        const fr = dsState.frames[i];
+        if (fr && fr.annotation && fr.annotation.fileId === fileId) {
+          frameIndex = i;
+          frameNo = typeof fr.frameNo === 'number' ? fr.frameNo : i + 1;
+          fileName = fr.annotation.fileName || '';
+          break;
+        }
+      }
+    }
+
+    const detectedNewTid = findDiffNewTrackingId(prevText, nextText, tid);
+    const kind = detectedNewTid !== null ? 'retag' : 'unify';
+    if (detectedNewTid !== null && activeUnifyBatch.newTrackingId === null) {
+      activeUnifyBatch.newTrackingId = detectedNewTid;
+    }
+
+    if (!activeUnifyBatch.files.has(fileId)) {
+      activeUnifyBatch.files.set(fileId, {
+        fileId,
+        frameIndex,
+        frameNo,
+        fileName,
+        beforeText: prevText || null,
+        afterText: nextText || null,
+        kind,
+      });
+    } else {
+      const existing = activeUnifyBatch.files.get(fileId);
+      if (existing) {
+        existing.afterText = nextText || existing.afterText;
+        if (kind === 'retag') existing.kind = 'retag';
+      }
+    }
+
+    if (unifyFinalizeTimer) clearTimeout(unifyFinalizeTimer);
+    unifyFinalizeTimer = window.setTimeout(finalizeActiveUnifyBatch, 900);
+  }
+
+  let rawOrigFetch = null;
   if (!window.__CVC_FETCH_HOOKED__ && typeof window.fetch === 'function') {
     window.__CVC_FETCH_HOOKED__ = true;
     const origFetch = window.fetch;
-    window.fetch = function (input, init) {
-      const promise = origFetch.apply(this, arguments);
-      try {
-        const url = typeof input === 'string' ? input : (input && input.url) || '';
-        const method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
-        const reqBody = init && init.body;
+    rawOrigFetch = origFetch;
 
+    async function ensurePrePutSnapshot(fileId) {
+      if (!fileId || idCache.rawTextByFileId.has(fileId)) return;
+      const { baseUrl, authHeader } = idCache.bridgeAuth;
+      if (!baseUrl || !authHeader) return;
+      try {
+        const preRes = await origFetch(`${baseUrl}/files/${encodeURIComponent(fileId)}/url`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: authHeader },
+          body: JSON.stringify({ urlType: 'GET' }),
+        });
+        if (!preRes || !preRes.ok) return;
+        const preData = await preRes.json();
+        const getUrl = preData && preData.payload && preData.payload.url;
+        if (typeof getUrl !== 'string' || !getUrl) return;
+        const fileRes = await origFetch(getUrl);
+        if (!fileRes || !fileRes.ok) return;
+        const rawText = await fileRes.text();
+        if (rawText && rawText.charCodeAt(0) === 123) {
+          storeRawText(fileId, rawText);
+          idCache.knownAnnotationFileIds.add(fileId);
+          try {
+            const idSet = extractTrackingIdsFromJson(JSON.parse(rawText));
+            if (idSet) idCache.frameIdsByFileId.set(fileId, idSet);
+          } catch {}
+        }
+      } catch {
+        // Never interfere with primary PUT flow.
+      }
+    }
+
+    window.fetch = function (input, init) {
+      const url = typeof input === 'string' ? input : (input && input.url) || '';
+      const method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+      const reqBody = init && init.body;
+
+      // Capture presign base URL & live auth header synchronously when POST /files/:id/url runs
+      let presignMeta = null;
+      if (method === 'POST' && url) {
+        const m = url.match(/^(.*)\/files\/([^/?]+)\/url(?:\?|$)/i);
+        if (m && m[2]) {
+          const base = m[1];
+          const fId = decodeURIComponent(m[2]);
+          const authHdr = extractHeader(init && init.headers, 'authorization');
+          if (base && authHdr) {
+            idCache.bridgeAuth.baseUrl = base;
+            idCache.bridgeAuth.authHeader = authHdr;
+          }
+          let urlType = '';
+          if (typeof reqBody === 'string') {
+            try {
+              urlType = String(JSON.parse(reqBody).urlType || '');
+            } catch {}
+          }
+          presignMeta = { fileId: fId, urlType };
+        }
+      }
+
+      // Snapshot pre-PUT state synchronously before overwriting S3
+      const putMeta = method === 'PUT' && url ? idCache.presignedUrlToMeta.get(url) : null;
+      const putBeforeText = putMeta && !undoRestoring ? (idCache.rawTextByFileId.get(putMeta.fileId) || null) : null;
+      const putFromUnify = Boolean(putMeta && !undoRestoring && isSizeUnifyApplyingNow());
+      const putUnifyMeta = putFromUnify ? (readSizeUnifyPanelMeta().trackingId != null ? readSizeUnifyPanelMeta() : (unifyClickArmed && unifyClickArmed.meta)) : null;
+
+      let promise = origFetch.apply(this, arguments);
+
+      // Safety net: if PUT presign fires during Size Unify Apply and we somehow missed the GET cache, fetch GET first
+      if (
+        presignMeta &&
+        presignMeta.urlType === 'PUT' &&
+        !undoRestoring &&
+        isSizeUnifyApplyingNow() &&
+        !idCache.rawTextByFileId.has(presignMeta.fileId)
+      ) {
+        promise = promise.then(async (res) => {
+          await ensurePrePutSnapshot(presignMeta.fileId);
+          return res;
+        });
+      }
+
+      try {
         promise.then((res) => {
           if (!res || !res.ok || !url) return;
 
           if (method === 'PUT') {
-            const meta = idCache.presignedUrlToMeta.get(url);
-            if (meta && reqBody) {
-              parseBodyToTrackingIds(reqBody).then((idSet) => {
-                if (idSet) idCache.frameIdsByFileId.set(meta.fileId, idSet);
+            if (putMeta && reqBody) {
+              bodyToText(reqBody).then((rawText) => {
+                if (!rawText || rawText.charCodeAt(0) !== 123) return;
+                storeRawText(putMeta.fileId, rawText);
+                try {
+                  const idSet = extractTrackingIdsFromJson(JSON.parse(rawText));
+                  if (idSet) idCache.frameIdsByFileId.set(putMeta.fileId, idSet);
+                } catch {}
+                if (putFromUnify) {
+                  recordUnifyPut(putMeta.fileId, putBeforeText, rawText, putUnifyMeta);
+                }
               }).catch(() => {});
             }
             return;
           }
 
-          if (method === 'GET' && /\/sequences\/[^/]+\/files(?:\?|$)/i.test(url)) {
+          if (method === 'GET' && (/\/sequences\/[^/]+\/files(?:\?|$)/i.test(url) || /\/files\/all(?:\?|$)/i.test(url))) {
             res.clone().json().then((data) => {
-              const ann = data && data.payload && data.payload.files && data.payload.files.ANNOTATION;
+              const payload = data && data.payload;
+              const ann = payload && payload.files && payload.files.ANNOTATION;
+              const seqKey = String((payload && (payload.sequenceId || payload.sequenceName)) || '');
+              if (seqKey) resetUndoForNewSequence(seqKey);
               if (Array.isArray(ann)) {
                 for (const f of ann) {
                   if (f && f.fileId) idCache.knownAnnotationFileIds.add(f.fileId);
@@ -100,23 +473,13 @@
             return;
           }
 
-          if (method === 'POST') {
-            const m = url.match(/\/files\/([^/?]+)\/url(?:\?|$)/i);
-            if (m && m[1]) {
-              const fileId = decodeURIComponent(m[1]);
-              let urlType = '';
-              if (typeof reqBody === 'string') {
-                try {
-                  urlType = String(JSON.parse(reqBody).urlType || '');
-                } catch {}
+          if (method === 'POST' && presignMeta) {
+            res.clone().json().then((data) => {
+              const pUrl = data && data.payload && data.payload.url;
+              if (typeof pUrl === 'string' && pUrl) {
+                rememberPresignedUrl(pUrl, presignMeta);
               }
-              res.clone().json().then((data) => {
-                const pUrl = data && data.payload && data.payload.url;
-                if (typeof pUrl === 'string' && pUrl) {
-                  rememberPresignedUrl(pUrl, { fileId, urlType });
-                }
-              }).catch(() => {});
-            }
+            }).catch(() => {});
             return;
           }
 
@@ -130,11 +493,14 @@
               (/\.json(?:\?|$)/i.test(url) || cType.includes('json')) &&
               cLen < 3000000;
             if (idCache.knownAnnotationFileIds.has(meta.fileId) || isSmallJsonFallback) {
-              res.clone().json().then((data) => {
+              res.clone().text().then((rawText) => {
+                if (!rawText || rawText.charCodeAt(0) !== 123) return;
+                const data = JSON.parse(rawText);
                 const idSet = extractTrackingIdsFromJson(data);
                 if (idSet) {
                   idCache.knownAnnotationFileIds.add(meta.fileId);
                   idCache.frameIdsByFileId.set(meta.fileId, idSet);
+                  storeRawText(meta.fileId, rawText);
                 }
               }).catch(() => {});
             }
@@ -589,10 +955,67 @@
     ensureEngineHooks(true);
   });
 
+  function findDatasetStoreState() {
+    const tb = findSubToolbarFiber();
+    let fib = tb ? tb.fiber : null;
+    for (let up = 0; fib && up < 12; up++) {
+      let h = fib.memoizedState;
+      for (let i = 0; h && i < 28; i++, h = h.next) {
+        const ms = h.memoizedState;
+        const cands = [ms];
+        if (ms && typeof ms === 'object' && 'value' in ms) cands.push(ms.value);
+        if (Array.isArray(ms) && ms.length > 0) cands.push(ms[0]);
+        for (const c of cands) {
+          if (
+            c &&
+            typeof c === 'object' &&
+            Array.isArray(c.frames) &&
+            typeof c.readFrameAnnotation === 'function' &&
+            typeof c.goToIndex === 'function'
+          ) {
+            return c;
+          }
+        }
+      }
+      fib = fib.return;
+    }
+    return null;
+  }
+
+  function camNeedsTO(cam) {
+    if (!cam || cam.is_hidden_forcibly) return false;
+    if (cam.is_decoupled_bounding_box) return true;
+    return cam.bbox !== null && cam.bbox !== undefined;
+  }
+
+  function computeMissingTO(metaObj) {
+    const cams = metaObj && Array.isArray(metaObj.cameras) ? metaObj.cameras : [];
+    if (cams.length === 0) return { missingTO: true, missingTOViews: [] };
+    const missingViews = [];
+    for (const c of cams) {
+      if (camNeedsTO(c) && (c.truncation == null || c.occlusion == null)) {
+        const cname = String(c.name || '').trim().toUpperCase();
+        if (cname) missingViews.push(cname);
+      }
+    }
+    return {
+      missingTO: missingViews.length > 0,
+      missingTOViews: missingViews,
+    };
+  }
+
   function buildSimplifySnapshot() {
     if (!hookedEngine || hookedEngine.state === 'disposed') {
       const eng = findLidarEngine();
       if (eng && eng.state !== 'disposed') hookedEngine = eng;
+    }
+
+    const dsState = findDatasetStoreState();
+    const annByTid = new Map();
+    if (dsState && dsState.annotation && Array.isArray(dsState.annotation.object_list)) {
+      for (const o of dsState.annotation.object_list) {
+        if (o && o.tracking_id != null) annByTid.set(o.tracking_id, o);
+      }
     }
 
     const objects = [];
@@ -605,11 +1028,15 @@
           for (const item of all) {
             const meta = item && item.meta;
             if (!item || !meta || meta.tracking_id == null) continue;
+            const rawMeta = annByTid.get(meta.tracking_id) || meta;
+            const toInfo = computeMissingTO(rawMeta);
             objects.push({
               id: item.id,
               trackingId: meta.tracking_id,
               category: meta.category ?? null,
               subClass: meta.sub_class ?? null,
+              missingTO: toInfo.missingTO,
+              missingTOViews: toInfo.missingTOViews,
             });
           }
           objects.sort((a, b) => Number(a.trackingId) - Number(b.trackingId));
@@ -642,6 +1069,14 @@
     const currentIndex = p && typeof p.currentIndex === 'number' ? p.currentIndex : -1;
     const total = p && typeof p.total === 'number' ? p.total : frames.length;
 
+    const pcdZBounds = findPcdZBoundsFromFiber();
+    const nativeZFilterOn = Boolean(
+      eng &&
+      Array.isArray(eng.__cvcLastNativeZ) &&
+      Number.isFinite(eng.__cvcLastNativeZ[0]) &&
+      Number.isFinite(eng.__cvcLastNativeZ[1])
+    );
+
     return {
       sequenceName: seqName,
       pcdFileName: (p && p.pcdFileName) || '',
@@ -651,7 +1086,82 @@
       frames,
       objects,
       selectedTrackingIds,
+      pcdZBounds,
+      nativeZFilterOn,
     };
+  }
+
+  function findPcdZBoundsFromFiber() {
+    try {
+      const canvases = document.querySelectorAll('main canvas');
+      let lidarCanvas = null;
+      for (const c of canvases) {
+        if (isLidar3DCanvas(c)) {
+          lidarCanvas = c;
+          break;
+        }
+      }
+      if (!lidarCanvas) return null;
+
+      let el = lidarCanvas;
+      let providerFib = null;
+      for (let d = 0; el && d < 5 && !providerFib; d++) {
+        let fib = getReactFiber(el);
+        for (let up = 0; fib && up < 12; up++) {
+          const val = fib.memoizedProps && fib.memoizedProps.value;
+          if (val && typeof val === 'object' && typeof val.setPointCloudZFilter === 'function') {
+            providerFib = fib;
+            break;
+          }
+          fib = fib.return;
+        }
+        el = el.parentElement;
+      }
+      if (!providerFib) return null;
+
+      const queue = [];
+      if (providerFib.child) queue.push(providerFib.child);
+      let cur = providerFib.return;
+      for (let u = 0; cur && u < 6; u++) {
+        queue.push(cur);
+        cur = cur.return;
+      }
+
+      let visited = 0;
+      while (queue.length > 0 && visited < 60) {
+        const node = queue.shift();
+        visited += 1;
+        let h = node && node.memoizedState;
+        for (let i = 0; h && i < 20; i++, h = h.next) {
+          const ms = h.memoizedState;
+          const candidates = [ms];
+          if (Array.isArray(ms) && ms.length > 0 && Array.isArray(ms[0])) candidates.push(ms[0]);
+          if (ms && typeof ms === 'object' && Array.isArray(ms.value)) candidates.push(ms.value);
+          for (const c of candidates) {
+            if (
+              Array.isArray(c) &&
+              c.length === 2 &&
+              typeof c[0] === 'number' &&
+              typeof c[1] === 'number' &&
+              Number.isFinite(c[0]) &&
+              Number.isFinite(c[1]) &&
+              c[0] < c[1] &&
+              c[0] >= -200 &&
+              c[1] <= 300
+            ) {
+              return [c[0], c[1]];
+            }
+          }
+        }
+        if (visited <= 30) {
+          if (node.child) queue.push(node.child);
+          if (node.sibling) queue.push(node.sibling);
+        }
+      }
+    } catch {
+      // ignore fiber traversal error
+    }
+    return null;
   }
 
   window.addEventListener('cvc-simplify-request-state', () => {
@@ -702,11 +1212,213 @@
     }
   });
 
+  document.addEventListener('click', (e) => {
+    const tgt = e.target;
+    if (!tgt || !tgt.closest) return;
+    const aside = tgt.closest('aside');
+    if (!aside) return;
+    const cls = String(aside.className || '');
+    if (!cls.includes('w-[520px]') || !cls.includes('border-l')) return;
+    const footerBtn = tgt.closest('footer button');
+    if (footerBtn) {
+      unifyClickArmed = {
+        ts: Date.now(),
+        meta: readSizeUnifyPanelMeta(),
+      };
+    }
+  }, true);
+
+  window.addEventListener('cvc-unify-undo-request-state', () => {
+    emitUnifyUndoState();
+  });
+
+  async function requestPutPresignUrl(fileId, dsState, fallbackFrameIndex) {
+    const fetchFn = rawOrigFetch || window.fetch;
+    const reqOnce = async () => {
+      const { baseUrl, authHeader } = idCache.bridgeAuth;
+      if (!baseUrl || !authHeader) {
+        throw new Error('Bridge auth unavailable — save or open any frame once first.');
+      }
+      return fetchFn(`${baseUrl}/files/${encodeURIComponent(fileId)}/url`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: authHeader },
+        body: JSON.stringify({ urlType: 'PUT' }),
+      });
+    };
+
+    let res = await reqOnce();
+    if (res.status === 401 && dsState && typeof dsState.readFrameAnnotation === 'function') {
+      const idx = fallbackFrameIndex >= 0 ? fallbackFrameIndex : 0;
+      await dsState.readFrameAnnotation(idx, { fresh: true }).catch(() => null);
+      res = await reqOnce();
+    }
+    if (!res.ok) {
+      throw new Error(`Presign PUT failed (${res.status})`);
+    }
+    const json = await res.json();
+    const putUrl = json && json.payload && json.payload.url;
+    if (typeof putUrl !== 'string' || !putUrl) {
+      throw new Error('Presign PUT URL missing');
+    }
+    return putUrl;
+  }
+
+  async function executeUnifyUndo() {
+    if (undoRestoring) return;
+    const top = idCache.unifyUndoStack.length > 0
+      ? idCache.unifyUndoStack[idCache.unifyUndoStack.length - 1]
+      : null;
+    if (!top) {
+      window.dispatchEvent(new CustomEvent('cvc-unify-undo-result', {
+        detail: { ok: false, error: 'No Size Unify (M) change to undo.' },
+      }));
+      return;
+    }
+
+    const dsState = findDatasetStoreState();
+    if (!dsState) {
+      window.dispatchEvent(new CustomEvent('cvc-unify-undo-result', {
+        detail: { ok: false, error: 'Dataset store is unavailable; wait for frame load.' },
+      }));
+      return;
+    }
+    if (dsState.loading || dsState.saving) {
+      window.dispatchEvent(new CustomEvent('cvc-unify-undo-result', {
+        detail: { ok: false, error: 'Wait for current loading/saving operation to finish.' },
+      }));
+      return;
+    }
+
+    const allFiles = Array.from(top.files.values());
+    const restorable = allFiles.filter((f) => typeof f.beforeText === 'string' && f.beforeText.charCodeAt(0) === 123);
+    const skippedNoSnapshot = allFiles.length - restorable.length;
+    if (restorable.length === 0) {
+      idCache.unifyUndoStack.pop();
+      emitUnifyUndoState();
+      window.dispatchEvent(new CustomEvent('cvc-unify-undo-result', {
+        detail: { ok: false, error: 'Pre-apply frame snapshots were unavailable.' },
+      }));
+      return;
+    }
+
+    const fetchFn = rawOrigFetch || window.fetch;
+    undoRestoring = true;
+    undoProgress = [0, restorable.length];
+    emitUnifyUndoState();
+
+    const failed = [];
+    const restored = [];
+    try {
+      for (let i = 0; i < restorable.length; i++) {
+        const f = restorable[i];
+        try {
+          const putUrl = await requestPutPresignUrl(f.fileId, dsState, f.frameIndex);
+          const putRes = await fetchFn(putUrl, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: f.beforeText,
+          });
+          if (!putRes || !putRes.ok) {
+            throw new Error(`Upload failed (${putRes ? putRes.status : 'err'})`);
+          }
+          storeRawText(f.fileId, f.beforeText);
+          try {
+            const idSet = extractTrackingIdsFromJson(JSON.parse(f.beforeText));
+            if (idSet) idCache.frameIdsByFileId.set(f.fileId, idSet);
+          } catch {}
+          restored.push(f);
+        } catch {
+          failed.push(f);
+        }
+        undoProgress = [i + 1, restorable.length];
+        emitUnifyUndoState();
+      }
+
+      // Refresh ado.treed.ai's internal `fr` cache for every restored frame
+      const liveDs = findDatasetStoreState() || dsState;
+      const withIdx = restored.filter((f) => typeof f.frameIndex === 'number' && f.frameIndex >= 0);
+      for (let i = 0; i < withIdx.length; i += 4) {
+        const chunk = withIdx.slice(i, i + 4);
+        await Promise.all(
+          chunk.map((f) => liveDs.readFrameAnnotation(f.frameIndex, { fresh: true }).catch(() => null))
+        );
+      }
+
+      const restoredIdxSet = new Set(withIdx.map((f) => f.frameIndex));
+      if (typeof liveDs.currentIndex === 'number' && restoredIdxSet.has(liveDs.currentIndex)) {
+        await liveDs.goToIndex(liveDs.currentIndex, {
+          reload: true,
+          freshAnnotation: true,
+          inspect: true,
+          discardEdits: true,
+        }).catch(() => {});
+      }
+
+      // Refresh Bhe (M) panel cards if open
+      const unifyAside = findSizeUnifyAside();
+      if (unifyAside) {
+        const backBtn = Array.from(unifyAside.querySelectorAll('button')).find((b) => {
+          const txt = String(b.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+          return txt.includes('back to selection') || txt.includes('선택으로 돌아가기');
+        });
+        const rereadBtn = !backBtn
+          ? Array.from(unifyAside.querySelectorAll('button')).find((b) => {
+              const txt = String(b.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+              return txt === 're-read' || txt === '다시 읽기';
+            })
+          : null;
+        if (backBtn) {
+          backBtn.click();
+        } else if (rereadBtn) {
+          rereadBtn.click();
+        }
+      }
+
+      scheduleEmitSimplifyState();
+    } finally {
+      if (failed.length === 0) {
+        if (idCache.unifyUndoStack[idCache.unifyUndoStack.length - 1] === top) {
+          idCache.unifyUndoStack.pop();
+        }
+      } else {
+        const nextFiles = new Map();
+        for (const f of failed) nextFiles.set(f.fileId, f);
+        top.files = nextFiles;
+      }
+      undoRestoring = false;
+      undoProgress = null;
+      emitUnifyUndoState();
+    }
+
+    const failedLabels = failed.map((f) => f.fileName || (f.frameNo ? `Fr ${f.frameNo}` : f.fileId));
+    window.dispatchEvent(new CustomEvent('cvc-unify-undo-result', {
+      detail: {
+        ok: failed.length === 0,
+        restoredCount: restored.length,
+        failedFrames: failedLabels,
+        skippedNoSnapshot,
+        trackingId: top.trackingId,
+        newTrackingId: top.newTrackingId,
+      },
+    }));
+  }
+
+  window.addEventListener('cvc-unify-undo-run', () => {
+    void executeUnifyUndo();
+  });
+
   setInterval(() => {
     if (!hookedEngine || hookedEngine.state === 'disposed') {
       ensureEngineHooks(false);
     } else if (!hookedEngine.__cvcSelectionHooked) {
       ensureSelectionHooks(hookedEngine);
+    }
+    const ds = findDatasetStoreState();
+    const curKey = String((ds && (ds.sequenceId || ds.sequenceName)) || readHeaderSequenceName() || '');
+    if (curKey && idCache.unifySequenceKey && curKey !== idCache.unifySequenceKey) {
+      resetUndoForNewSequence(curKey);
+    } else if (curKey && !idCache.unifySequenceKey) {
+      idCache.unifySequenceKey = curKey;
     }
   }, 1200);
 

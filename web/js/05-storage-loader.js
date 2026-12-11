@@ -654,6 +654,21 @@ function renderSelectedSeqChips() {
   }).join('');
 }
 
+function renderVendorBadge(vendor, prominent) {
+  var up = String(vendor || '').trim().toUpperCase();
+  if (!up) return '';
+  var h = 0;
+  for (var i = 0; i < up.length; i++) {
+    h = (h * 31 + up.charCodeAt(i)) % 997;
+  }
+  var colorIdx = Math.abs(h) % 6;
+  return (
+    '<span class="ds-vendor-pill is-company-badge is-vc-' + colorIdx + (prominent ? ' is-prominent' : '') + '">' +
+      esc(up) +
+    '</span>'
+  );
+}
+
 function renderTaskDropdown() {
   var dd = $('pkgTaskDropdown');
   var input = $('pkgTaskInput');
@@ -703,7 +718,7 @@ function renderTaskDropdown() {
       '<button type="button" class="combo-item' + (isSel ? ' is-selected' : '') + '" data-pick-task="' + esc(t.task) + '" data-pick-pkg="' + esc(t.package_id) + '" data-pick-vendor="' + esc(t.vendor || '') + '">' +
         '<span class="combo-item-main">' + esc(t.task) + '</span>' +
         '<span class="combo-item-meta">' +
-          (t.vendor ? '<span class="ds-vendor-pill">' + esc(t.vendor) + '</span>' : '') +
+          renderVendorBadge(t.vendor, false) +
           '<code>' + esc(String(t.package_id || '').slice(0, 8)) + '…</code>' +
         '</span>' +
       '</button>'
@@ -776,7 +791,7 @@ function renderReverseSeqDropdown() {
         ' data-rev-status="' + esc(stUp) + '">' +
         '<div class="combo-rev-top">' +
           '<span class="combo-rev-task">' + esc(m.task) + '</span>' +
-          (m.vendor ? '<span class="ds-vendor-pill">' + esc(m.vendor) + '</span>' : '') +
+          renderVendorBadge(m.vendor, true) +
           '<span class="seq-status-tag ' + (synced ? 'is-synced' : 'is-blocked') + '">' + esc(stUp || 'UNKNOWN') + '</span>' +
         '</div>' +
         '<div class="combo-rev-seq"><code>' + esc(m.sequence_name) + '</code></div>' +
@@ -876,9 +891,11 @@ function renderSeqDropdown() {
 
   var filtered = getFilteredSequencesForDropdown();
   var chosenCount = getSelectedSequencesInOrder().length;
+  var vendorBadgeHead = renderVendorBadge(selectedTaskObj && selectedTaskObj.vendor, true);
+  var vendorBadgeRow = renderVendorBadge(selectedTaskObj && selectedTaskObj.vendor, true);
   var head =
     '<div class="combo-dd-head">' +
-      '<span>' + filtered.length + ' / ' + currentPkgSequences.length + ' seq' +
+      '<span>' + (vendorBadgeHead ? (vendorBadgeHead + ' · ') : '') + filtered.length + ' / ' + currentPkgSequences.length + ' seq' +
         (chosenCount ? (' · <strong>' + chosenCount + ' selected</strong>') : '') + '</span>' +
       '<span class="combo-dd-actions">' +
         '<button type="button" class="combo-mini-btn" data-seq-act="select-visible">Select visible</button>' +
@@ -902,7 +919,10 @@ function renderSeqDropdown() {
           '<span class="combo-chk" aria-hidden="true">' + (checked ? UI_SVG_CHECK : '') + '</span>' +
           '<span>' + esc(s.sequence_name) + '</span>' +
         '</span>' +
-        '<span class="seq-status-tag ' + (synced ? 'is-synced' : 'is-blocked') + '">' + esc(st || 'UNKNOWN') + '</span>' +
+        '<span class="combo-item-meta">' +
+          vendorBadgeRow +
+          '<span class="seq-status-tag ' + (synced ? 'is-synced' : 'is-blocked') + '">' + esc(st || 'UNKNOWN') + '</span>' +
+        '</span>' +
       '</button>'
     );
   }).join('');
@@ -1078,6 +1098,7 @@ function applySelectedServerSequences() {
   if (!selectedTaskObj || running) return;
   var chosen = getSelectedSequencesInOrder();
   if (!chosen.length) return;
+  var taskLabel = selectedTaskObj.task || selectedTaskObj.package_id;
   var descriptors = chosen.map(function (s) {
     return {
       name: s.sequence_name,
@@ -1087,16 +1108,13 @@ function applySelectedServerSequences() {
           sequenceId: s.sequence_id,
           sequenceName: s.sequence_name,
           packageId: selectedTaskObj.package_id,
-          packageName: selectedTaskObj.task || selectedTaskObj.package_id,
+          packageName: taskLabel,
         },
       },
     };
   });
-  selectedSeqMap = Object.create(null);
-  if ($('pkgSeqInput')) $('pkgSeqInput').value = '';
-  closeServerDropdowns();
-  renderSelectedSeqChips();
-  setPkgLoaderHint('Checking ' + descriptors.length + ' sequence(s) from ' + selectedTaskObj.task + '…', 'loading');
+  clearTaskSelection();
+  setPkgLoaderHint('Checking ' + descriptors.length + ' sequence(s) from ' + taskLabel + '…', 'loading');
   enqueueLoadedItems(descriptors);
 }
 

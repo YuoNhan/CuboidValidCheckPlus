@@ -29,6 +29,8 @@ from .heading import (
     HEADING_SIZE_SYNC_TOL_M,
     HYBRID_HEADING_SUBS,
     HYBRID_SQUARE_TRACKING_SUBS,
+    PARALLEL_YAW_MAX_DEG,
+    PARALLEL_YAW_MIN_DEG,
     PILLAR_HEADING_SUBS,
     RECT_AXIS_TOL_M,
     RECT_YAW_TOL_DEG,
@@ -39,6 +41,8 @@ from .heading import (
     _euler_z_index,
     _is_pillar_near_square,
     _wrap_deg,
+    parallel_heading_family,
+    parallel_side_from_yaw,
 )
 
 _FAE = (math.sqrt(0.5), 0.0, 0.0, math.sqrt(0.5))
@@ -305,6 +309,7 @@ def _choose_rect_candidate(
     candidates,
     prev_head_vec=None,
     prefer_ego_inward=False,
+    preferred_parallel_sign=None,
 ):
     """Pick the best rectangle candidate rotation facing ego +X without ~90° frame-to-frame flip-flop."""
     cfg = target_cfg or {
@@ -342,7 +347,14 @@ def _choose_rect_candidate(
     if len(valid_items) == 1:
         chosen = valid_items[0]
     elif len(valid_items) >= 2:
-        if prev_head_vec is not None:
+        par_signs = {
+            (1 if it["head_vec"][1] >= 0.0 else -1)
+            for it in valid_items
+            if PARALLEL_YAW_MIN_DEG <= abs(it["yaw_deg"]) <= PARALLEL_YAW_MAX_DEG
+        }
+        if preferred_parallel_sign in (1, -1) and len(par_signs) >= 2:
+            chosen = max(valid_items, key=lambda it: it["head_vec"][1] * preferred_parallel_sign)
+        elif prev_head_vec is not None:
             chosen = max(
                 valid_items,
                 key=lambda it: it["head_vec"][0] * prev_head_vec[0] + it["head_vec"][1] * prev_head_vec[1],
@@ -374,6 +386,7 @@ def _align_rect_axes(
     keep_without_swap: bool,
     prev_head_vec=None,
     prefer_ego_inward=False,
+    preferred_parallel_sign=None,
 ):
     """Shared helper to align a rectangular object via Alt+3 or keep-orientation candidate."""
     if keep_without_swap:
@@ -385,6 +398,7 @@ def _align_rect_axes(
             [0.0, math.pi],
             prev_head_vec=prev_head_vec,
             prefer_ego_inward=prefer_ego_inward,
+            preferred_parallel_sign=preferred_parallel_sign,
         )
         return delta_rad, new_L, new_W, False
     delta_rad, _ = _choose_rect_candidate(
@@ -395,6 +409,7 @@ def _align_rect_axes(
         [math.pi / 2.0, -math.pi / 2.0],
         prev_head_vec=prev_head_vec,
         prefer_ego_inward=prefer_ego_inward,
+        preferred_parallel_sign=preferred_parallel_sign,
     )
     return delta_rad, new_W, new_L, True
 
@@ -553,6 +568,7 @@ def align_object_heading(
     prev_head_vec=None,
     force_pillar_mode=None,
     sync_size=None,
+    preferred_parallel_sign=None,
 ):
     """Apply ToolOrg Alt+1/Alt+2/Alt+3 (and Pillar Addition) heading alignment to one object dict."""
     sub_raw = str(obj.get("sub_class") or "").strip().lower()
@@ -609,6 +625,7 @@ def align_object_heading(
                 keep_without_swap=keep,
                 prev_head_vec=prev_head_vec,
                 prefer_ego_inward=True,
+                preferred_parallel_sign=preferred_parallel_sign,
             )
             size_changed = size_changed or swapped
     elif sub_key in RECTANGLE_HEADING_SUBS:
@@ -621,6 +638,7 @@ def align_object_heading(
             keep_without_swap=(new_L <= new_W + RECT_AXIS_TOL_M),
             prev_head_vec=prev_head_vec,
             prefer_ego_inward=False,
+            preferred_parallel_sign=preferred_parallel_sign,
         )
         size_changed = size_changed or swapped
     else:
@@ -741,6 +759,7 @@ def _apply_object_transform_across_sequence(
     empty_id_msg,
     transform_builder,
     on_downloaded=None,
+    on_frame_start=None,
 ):
     """Download all ANNOTATION frames, transform selected tracking_id objects, and write updates."""
     from ..bridge import BridgeError
@@ -768,6 +787,8 @@ def _apply_object_transform_across_sequence(
         objs = extract_object_list(frame_data)
         if objs is None:
             continue
+        if on_frame_start is not None:
+            on_frame_start(entry)
 
         frame_changed = False
         new_objs = []
@@ -805,17 +826,17 @@ def _apply_object_transform_across_sequence(
 
 
 def _prepare_track_heading_plans(downloaded, target_tids, calib_data, aliases, allowed_subs):
-    """Compute per-track head continuity seeds, consistent pillar modes, and synced L/W sizes."""
+    """Compute per-track head continuity seeds, pillar modes, synced sizes, and parallel-family majority."""
     l2t = (calib_data or {}).get("lidar_to_target")
     track_entries = {}
+    frame_par_counts = {}
+    seq_par_counts = {}
 
-    for _entry, frame_data, err in downloaded:
+    for entry, frame_data, err in downloaded:
         if err is not None or not isinstance(frame_data, dict):
             continue
+        file_id = str((entry or {}).get("fileId") or "")
         for obj in extract_object_list(frame_data) or []:
-            tid_str = "" if obj.get("tracking_id") is None else str(obj.get("tracking_id")).strip()
-            if tid_str not in target_tids:
-                continue
             sub_raw = str(obj.get("sub_class") or "").strip().lower()
             sub_norm = normalize_sub_class(sub_raw, aliases)
             sub_key = sub_raw if sub_raw in ALL_HEADING_SUBS else sub_norm.lower()
@@ -830,6 +851,20 @@ def _prepare_track_heading_plans(downloaded, target_tids, calib_data, aliases, a
             width = safe_float(obj.get("width"))
             if not (loc and ori and len(ori) >= 4 and length is not None and width is not None):
                 continue
+
+            fam = parallel_heading_family(sub_key)
+            if fam:
+                _, yaw_deg = _target_head_vec_and_yaw(ori, 0.0, l2t)
+                side = parallel_side_from_yaw(yaw_deg)
+                if side != 0:
+                    fc = frame_par_counts.setdefault((file_id, fam), [0, 0])
+                    fc[0 if side > 0 else 1] += 1
+                    sc = seq_par_counts.setdefault(fam, [0, 0])
+                    sc[0 if side > 0 else 1] += 1
+
+            tid_str = "" if obj.get("tracking_id") is None else str(obj.get("tracking_id")).strip()
+            if tid_str not in target_tids:
+                continue
             track_entries.setdefault(tid_str, []).append({
                 "sub_key": sub_key,
                 "loc": loc,
@@ -837,6 +872,16 @@ def _prepare_track_heading_plans(downloaded, target_tids, calib_data, aliases, a
                 "length": length,
                 "width": width,
             })
+
+    frame_parallel_signs = {}
+    for (file_id, fam), (lc, rc) in frame_par_counts.items():
+        if lc > rc:
+            frame_parallel_signs[(file_id, fam)] = 1
+        elif rc > lc:
+            frame_parallel_signs[(file_id, fam)] = -1
+        else:
+            sl, sr = seq_par_counts.get(fam, (0, 0))
+            frame_parallel_signs[(file_id, fam)] = 1 if sl >= sr else -1
 
     track_modes = {}
     for tid_str, entries in track_entries.items():
@@ -891,7 +936,7 @@ def _prepare_track_heading_plans(downloaded, target_tids, calib_data, aliases, a
             side = round((med_L + med_W) / 2.0, 4)
             track_sync_size[tid_str] = (side, side)
 
-    return seeds, track_modes, track_sync_size
+    return seeds, track_modes, track_sync_size, frame_parallel_signs
 
 
 def fix_heading_across_sequence(client, raw_file_item, tracking_ids, aliases=None, scope="tracking"):
@@ -907,7 +952,14 @@ def fix_heading_across_sequence(client, raw_file_item, tracking_ids, aliases=Non
     else:
         allowed_subs = TRACKING_HEADING_SUBS
 
-    state = {"calib": None, "track_head": {}, "track_mode": {}, "track_sync_size": {}}
+    state = {
+        "calib": None,
+        "track_head": {},
+        "track_mode": {},
+        "track_sync_size": {},
+        "frame_parallel_signs": {},
+        "current_file_id": "",
+    }
     seq_info = {"seq_name": "", "seq_id": ""}
     if isinstance(raw_file_item, dict):
         rd = raw_file_item.get("data")
@@ -956,6 +1008,15 @@ def fix_heading_across_sequence(client, raw_file_item, tracking_ids, aliases=Non
         def _transform(obj):
             tid_str = "" if obj.get("tracking_id") is None else str(obj.get("tracking_id")).strip()
             prev_vec = state["track_head"].get(tid_str) if tid_str else None
+            sub_raw = str(obj.get("sub_class") or "").strip().lower()
+            sub_norm = normalize_sub_class(sub_raw, resolved_aliases)
+            sub_key = sub_raw if sub_raw in ALL_HEADING_SUBS else sub_norm.lower()
+            fam = parallel_heading_family(sub_key)
+            pref_par = (
+                state["frame_parallel_signs"].get((state["current_file_id"], fam))
+                if fam
+                else None
+            )
             transformed, changed = align_object_heading(
                 obj,
                 calib_data,
@@ -964,6 +1025,7 @@ def fix_heading_across_sequence(client, raw_file_item, tracking_ids, aliases=Non
                 prev_head_vec=prev_vec,
                 force_pillar_mode=state["track_mode"].get(tid_str) if tid_str else None,
                 sync_size=state["track_sync_size"].get(tid_str) if tid_str else None,
+                preferred_parallel_sign=pref_par,
             )
             if tid_str:
                 ori_out = (transformed.get("pose_in_lidar") or {}).get("orientation")
@@ -975,12 +1037,16 @@ def fix_heading_across_sequence(client, raw_file_item, tracking_ids, aliases=Non
         return _transform
 
     def _on_downloaded(downloaded, target_tids):
-        seeds, track_modes, track_sync_size = _prepare_track_heading_plans(
+        seeds, track_modes, track_sync_size, frame_parallel_signs = _prepare_track_heading_plans(
             downloaded, target_tids, state["calib"], resolved_aliases, allowed_subs
         )
         state["track_head"].update(seeds)
         state["track_mode"].update(track_modes)
         state["track_sync_size"].update(track_sync_size)
+        state["frame_parallel_signs"].update(frame_parallel_signs)
+
+    def _on_frame_start(entry):
+        state["current_file_id"] = str((entry or {}).get("fileId") or "")
 
     return _apply_object_transform_across_sequence(
         client,
@@ -989,6 +1055,7 @@ def fix_heading_across_sequence(client, raw_file_item, tracking_ids, aliases=Non
         "Please select at least one tracking ID to align.",
         _build_transform,
         on_downloaded=_on_downloaded,
+        on_frame_start=_on_frame_start,
     )
 
 

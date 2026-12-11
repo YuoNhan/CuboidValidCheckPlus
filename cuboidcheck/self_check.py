@@ -352,6 +352,26 @@ def check_e2e_pipeline():
     assert hd_changed is True
     assert hd_fixed["length"] <= hd_fixed["width"] + 1e-6
 
+    # Test parallel-to-ego majority consistency (heading.py & autofix.py)
+    from .checks import heading as _hd_mod
+    par_frames = [
+        (1, {
+            "object_list": [
+                _make_obj(21, "parking_obstacle", "stopper", (5.0, 2.0, 0.0), dims=(0.25, 1.0, 0.15), yaw_rad=math.pi / 2.0),
+                _make_obj(22, "parking_obstacle", "stopper", (8.0, 2.0, 0.0), dims=(0.25, 1.0, 0.15), yaw_rad=math.pi / 2.0),
+                _make_obj(23, "parking_obstacle", "stopper", (8.0, -2.0, 0.0), dims=(0.25, 1.0, 0.15), yaw_rad=-math.pi / 2.0),
+            ]
+        })
+    ]
+    par_rows = _hd_mod.check_heading_errors(par_frames, seq_name, pkg_id, "Cuboid_SelfCheck", {})
+    par_hits = [r for r in par_rows if "parallel heading" in r["message"]]
+    assert len(par_hits) == 1 and str(par_hits[0]["tracking_id"]) == "23", par_rows
+    par_obj = json.loads(json.dumps(par_frames[0][1]["object_list"][2]))
+    par_fixed, par_changed = autofix.align_object_heading(
+        par_obj, _make_mock_calib(), {}, preferred_parallel_sign=1
+    )
+    assert par_changed is True and par_fixed["pose_in_lidar_target"]["orientation"][2] > 0.0
+
 
 def check_server_security_and_cache():
     from . import server as srv

@@ -3240,6 +3240,30 @@ button.primary.is-stopping:hover:not(:disabled) {
   background: var(--pill-bg);
   color: var(--pill-text);
 }
+.ds-vendor-pill.is-company-badge {
+  text-transform: uppercase;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  border: 1px solid transparent;
+}
+.ds-vendor-pill.is-company-badge.is-prominent {
+  font-size: 10.5px;
+  padding: 1.5px 7px;
+  border-radius: 5px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.14);
+}
+.ds-vendor-pill.is-vc-0 { background: rgba(6, 182, 212, 0.16); color: #0e7490; border-color: rgba(6, 182, 212, 0.42); }
+.ds-vendor-pill.is-vc-1 { background: rgba(245, 158, 11, 0.16); color: #b45309; border-color: rgba(245, 158, 11, 0.45); }
+.ds-vendor-pill.is-vc-2 { background: rgba(16, 185, 129, 0.16); color: #047857; border-color: rgba(16, 185, 129, 0.42); }
+.ds-vendor-pill.is-vc-3 { background: rgba(139, 92, 246, 0.16); color: #6d28d9; border-color: rgba(139, 92, 246, 0.42); }
+.ds-vendor-pill.is-vc-4 { background: rgba(244, 63, 94, 0.16); color: #be123c; border-color: rgba(244, 63, 94, 0.42); }
+.ds-vendor-pill.is-vc-5 { background: rgba(14, 165, 233, 0.16); color: #0369a1; border-color: rgba(14, 165, 233, 0.42); }
+[data-theme="dark"] .ds-vendor-pill.is-vc-0 { background: rgba(34, 211, 238, 0.18); color: #67e8f9; border-color: rgba(34, 211, 238, 0.45); }
+[data-theme="dark"] .ds-vendor-pill.is-vc-1 { background: rgba(251, 191, 36, 0.18); color: #fde68a; border-color: rgba(251, 191, 36, 0.45); }
+[data-theme="dark"] .ds-vendor-pill.is-vc-2 { background: rgba(52, 211, 153, 0.18); color: #6ee7b7; border-color: rgba(52, 211, 153, 0.45); }
+[data-theme="dark"] .ds-vendor-pill.is-vc-3 { background: rgba(167, 139, 250, 0.18); color: #ddd6fe; border-color: rgba(167, 139, 250, 0.45); }
+[data-theme="dark"] .ds-vendor-pill.is-vc-4 { background: rgba(251, 113, 133, 0.18); color: #fecdd3; border-color: rgba(251, 113, 133, 0.45); }
+[data-theme="dark"] .ds-vendor-pill.is-vc-5 { background: rgba(56, 189, 248, 0.18); color: #7dd3fc; border-color: rgba(56, 189, 248, 0.45); }
 .ds-action-cell {
   display: inline-flex;
   align-items: center;

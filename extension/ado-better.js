@@ -8,7 +8,7 @@
 
   const STORAGE_KEY = 'cvc_better_opts';
   const ZFILTER_STORAGE_KEY = 'cvc_saved_zfilter';
-  const MAIN_HOOK_VER = '1.0.20';
+  const MAIN_HOOK_VER = '1.0.23';
   const DEFAULT_OPTS = {
     smartFocus: true,
     bClickCreate: true,
@@ -19,6 +19,7 @@
     simplifyEdit: true,
     smartMinId: true,
     dblRightClickPreview: true,
+    sizeUnifyUndo: true,
   };
   const ZFILTER_ROW_HINTS = ['height (z) filter', '높이(z) 필터'];
   const ZRANGE_HINTS = ['height range', '높이 범위'];
@@ -74,6 +75,15 @@
   let lastRightClick = null;
   let suppressNextContextMenuUntil = 0;
 
+  // Size Unify (M) Undo state
+  let unifyUndoState = { count: 0, restoring: false, progress: null, top: null };
+  let dismissedUndoId = '';
+  let unifyUndoPillEl = null;
+  let unifyUndoToastEl = null;
+  let unifyUndoToastTimer = 0;
+  let unifyPanelObserver = null;
+  let unifyObservedAside = null;
+
   function ensureMainHookLoaded() {
     if (document.documentElement.dataset.cvcMainHookReady === MAIN_HOOK_VER) return;
     try {
@@ -101,6 +111,7 @@
     document.documentElement.dataset.cvcSmartFrameSelect = opts.smartFrameSelect ? '1' : '0';
     document.documentElement.dataset.cvcKeepFocusOnSave = opts.keepFocusOnSave ? '1' : '0';
     document.documentElement.dataset.cvcSmartMinId = opts.smartMinId ? '1' : '0';
+    document.documentElement.dataset.cvcSizeUnifyUndo = opts.sizeUnifyUndo ? '1' : '0';
     syncBCreateState();
   }
 
@@ -116,6 +127,7 @@
       simplifyEdit: o.simplifyEdit !== false,
       smartMinId: o.smartMinId !== false,
       dblRightClickPreview: o.dblRightClickPreview !== false,
+      sizeUnifyUndo: o.sizeUnifyUndo !== false,
     };
   }
 
@@ -250,6 +262,111 @@
       #cvc-zfilter-pill[data-visible="true"] {
         display: inline-flex;
       }
+      #cvc-unify-undo-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 2px 8px;
+        border-radius: 5px;
+        border: 1px solid rgba(251, 191, 36, 0.55);
+        background: rgba(120, 53, 15, 0.55);
+        color: #fde68a;
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
+      #cvc-unify-undo-btn:hover:not(:disabled) {
+        border-color: #fbbf24;
+        background: rgba(180, 83, 9, 0.72);
+        color: #fef3c7;
+      }
+      #cvc-unify-undo-btn:disabled {
+        opacity: 0.55;
+        cursor: wait;
+      }
+      #cvc-unify-undo-pill {
+        position: fixed;
+        right: 14px;
+        bottom: 14px;
+        z-index: 48;
+        display: none;
+        align-items: center;
+        gap: 6px;
+        padding: 5px 8px 5px 10px;
+        border-radius: 999px;
+        border: 1px solid rgba(251, 191, 36, 0.55);
+        background: rgba(15, 23, 42, 0.94);
+        backdrop-filter: blur(8px);
+        color: #fde68a;
+        font-family: "Segoe UI", system-ui, sans-serif;
+        font-size: 11.5px;
+        font-weight: 600;
+        box-shadow: 0 8px 22px rgba(0, 0, 0, 0.55);
+      }
+      #cvc-unify-undo-pill[data-visible="true"] {
+        display: inline-flex;
+      }
+      #cvc-unify-undo-pill-btn {
+        border: none;
+        background: transparent;
+        color: inherit;
+        font: inherit;
+        cursor: pointer;
+        padding: 0;
+      }
+      #cvc-unify-undo-pill-btn:hover:not(:disabled) {
+        color: #fef3c7;
+      }
+      #cvc-unify-undo-pill-btn:disabled {
+        opacity: 0.6;
+        cursor: wait;
+      }
+      #cvc-unify-undo-pill-close {
+        border: none;
+        background: rgba(51, 65, 85, 0.6);
+        color: #cbd5e1;
+        width: 17px;
+        height: 17px;
+        border-radius: 999px;
+        font-size: 11px;
+        line-height: 1;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 0;
+      }
+      #cvc-unify-undo-pill-close:hover {
+        background: rgba(100, 116, 139, 0.85);
+        color: #fff;
+      }
+      #cvc-unify-undo-toast {
+        position: fixed;
+        right: 14px;
+        bottom: 50px;
+        z-index: 49;
+        display: none;
+        max-width: 340px;
+        padding: 7px 12px;
+        border-radius: 8px;
+        border: 1px solid rgba(52, 211, 153, 0.5);
+        background: rgba(6, 78, 59, 0.94);
+        color: #ecfdf5;
+        font-family: "Segoe UI", system-ui, sans-serif;
+        font-size: 11.5px;
+        font-weight: 600;
+        box-shadow: 0 8px 20px rgba(0, 0, 0, 0.55);
+      }
+      #cvc-unify-undo-toast.is-error {
+        border-color: rgba(248, 113, 113, 0.55);
+        background: rgba(127, 29, 29, 0.94);
+        color: #fee2e2;
+      }
+      #cvc-unify-undo-toast[data-visible="true"] {
+        display: block;
+      }
     `;
     (document.head || document.documentElement).appendChild(styleEl);
   }
@@ -366,7 +483,7 @@
       bPillEl.removeAttribute('data-visible');
     }
 
-    if (isZFilterActiveNow()) {
+    if (isZFilterActiveNow() && !opts.simplifyEdit) {
       const zp = ensureZPill();
       zp.textContent = `Z: ${savedZ.minZ.toFixed(2)} ~ ${savedZ.maxZ.toFixed(2)}m · Off`;
       items.push(zp);
@@ -1321,6 +1438,236 @@
     repositionBottomLeftPills();
   });
 
+  function findSizeUnifyAside() {
+    for (const as of document.querySelectorAll('aside')) {
+      const cls = String(as.className || '');
+      if (cls.includes('w-[520px]') && cls.includes('border-l')) {
+        return as;
+      }
+    }
+    return null;
+  }
+
+  function findSizeUnifyActionBar(aside) {
+    if (!aside) return null;
+    const bars = aside.querySelectorAll('div.border-b');
+    for (const bar of bars) {
+      if (bar.querySelector('header')) continue;
+      const btns = bar.querySelectorAll('button');
+      if (btns.length >= 2 && !bar.querySelector('section')) {
+        return bar;
+      }
+    }
+    return null;
+  }
+
+  function formatFrameListBrief(nums) {
+    if (!Array.isArray(nums) || nums.length === 0) return '';
+    const labels = nums.slice(0, 12).map((n) => `Fr ${n}`);
+    return nums.length > 12 ? `${labels.join(', ')} (+${nums.length - 12})` : labels.join(', ');
+  }
+
+  function triggerUnifyUndoWithConfirm() {
+    if (!unifyUndoState || unifyUndoState.restoring || !unifyUndoState.top) return;
+    const top = unifyUndoState.top;
+    const idLabel = top.trackingId != null ? `#${top.trackingId}` : 'target ID';
+    const lines = [
+      `Undo last Size Unify (M) Apply for ${idLabel}?`,
+      '',
+    ];
+    if (Array.isArray(top.unifyFrames) && top.unifyFrames.length > 0) {
+      lines.push(`• Restore sizes on ${top.unifyFrames.length} frame(s): ${formatFrameListBrief(top.unifyFrames)}`);
+    }
+    if (Array.isArray(top.retagFrames) && top.retagFrames.length > 0) {
+      const movedLabel = top.newTrackingId != null ? ` (from new ID #${top.newTrackingId} back to ${idLabel})` : '';
+      lines.push(`• Revert ID split on ${top.retagFrames.length} frame(s)${movedLabel}: ${formatFrameListBrief(top.retagFrames)}`);
+    }
+    if (top.missingBeforeCount > 0) {
+      lines.push('');
+      lines.push(`Warning: ${top.missingBeforeCount} frame(s) lacked a pre-apply snapshot and will be skipped.`);
+    }
+    lines.push('');
+    lines.push('This will overwrite the affected annotation files on Bridge with their exact pre-apply JSONs.');
+    if (!window.confirm(lines.join('\n'))) return;
+    window.dispatchEvent(new CustomEvent('cvc-unify-undo-run'));
+  }
+
+  function showUnifyUndoToast(message, isError = false) {
+    ensureStyles();
+    if (!unifyUndoToastEl || !unifyUndoToastEl.isConnected) {
+      unifyUndoToastEl = document.getElementById('cvc-unify-undo-toast');
+      if (!unifyUndoToastEl) {
+        unifyUndoToastEl = document.createElement('div');
+        unifyUndoToastEl.id = 'cvc-unify-undo-toast';
+        document.body.appendChild(unifyUndoToastEl);
+      }
+    }
+    unifyUndoToastEl.textContent = String(message || '');
+    unifyUndoToastEl.classList.toggle('is-error', Boolean(isError));
+    unifyUndoToastEl.setAttribute('data-visible', 'true');
+    if (unifyUndoToastTimer) clearTimeout(unifyUndoToastTimer);
+    unifyUndoToastTimer = window.setTimeout(() => {
+      if (unifyUndoToastEl && unifyUndoToastEl.isConnected) {
+        unifyUndoToastEl.removeAttribute('data-visible');
+      }
+    }, 4500);
+  }
+
+  function ensureUnifyUndoPill() {
+    ensureStyles();
+    if (unifyUndoPillEl && unifyUndoPillEl.isConnected) return unifyUndoPillEl;
+    unifyUndoPillEl = document.getElementById('cvc-unify-undo-pill');
+    if (unifyUndoPillEl) return unifyUndoPillEl;
+
+    unifyUndoPillEl = document.createElement('div');
+    unifyUndoPillEl.id = 'cvc-unify-undo-pill';
+
+    const actBtn = document.createElement('button');
+    actBtn.id = 'cvc-unify-undo-pill-btn';
+    actBtn.type = 'button';
+    actBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      triggerUnifyUndoWithConfirm();
+    });
+
+    const closeBtn = document.createElement('button');
+    closeBtn.id = 'cvc-unify-undo-pill-close';
+    closeBtn.type = 'button';
+    closeBtn.title = 'Hide floating Undo pill (still available inside M panel)';
+    closeBtn.textContent = '×';
+    closeBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (unifyUndoState && unifyUndoState.top) {
+        dismissedUndoId = unifyUndoState.top.id || '';
+      }
+      renderUnifyUndoUI();
+    });
+
+    unifyUndoPillEl.appendChild(actBtn);
+    unifyUndoPillEl.appendChild(closeBtn);
+    document.body.appendChild(unifyUndoPillEl);
+    return unifyUndoPillEl;
+  }
+
+  function renderUnifyUndoUI() {
+    const top = unifyUndoState && unifyUndoState.top ? unifyUndoState.top : null;
+    const active = Boolean(opts.sizeUnifyUndo && top);
+    const aside = findSizeUnifyAside();
+    const existingPanelBtn = document.getElementById('cvc-unify-undo-btn');
+
+    if (!active) {
+      if (existingPanelBtn && existingPanelBtn.parentNode) {
+        existingPanelBtn.parentNode.removeChild(existingPanelBtn);
+      }
+      if (unifyUndoPillEl && unifyUndoPillEl.isConnected) {
+        unifyUndoPillEl.removeAttribute('data-visible');
+      }
+      return;
+    }
+
+    const idPart = top.trackingId != null ? `#${top.trackingId}` : 'ID';
+    const prog = Array.isArray(unifyUndoState.progress) ? unifyUndoState.progress : null;
+    const busyText = unifyUndoState.restoring
+      ? `Undoing ${prog ? `${prog[0]}/${prog[1]}` : '...'}...`
+      : `↩ Undo Apply (${idPart} · ${top.totalFrames} fr)`;
+
+    if (aside) {
+      if (unifyObservedAside !== aside) {
+        if (unifyPanelObserver) unifyPanelObserver.disconnect();
+        unifyObservedAside = aside;
+        unifyPanelObserver = new MutationObserver(() => renderUnifyUndoUI());
+        unifyPanelObserver.observe(aside, { childList: true, subtree: true });
+      }
+      const bar = findSizeUnifyActionBar(aside);
+      if (bar) {
+        ensureStyles();
+        let btn = bar.querySelector('#cvc-unify-undo-btn');
+        if (!btn) {
+          btn = document.createElement('button');
+          btn.id = 'cvc-unify-undo-btn';
+          btn.type = 'button';
+          btn.title = 'Restore exact pre-Apply annotation JSONs (sizes and original IDs)';
+          btn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            triggerUnifyUndoWithConfirm();
+          });
+          bar.appendChild(btn);
+        }
+        const hasRightCounter = Array.from(bar.children).some(
+          (ch) => ch !== btn && String(ch.className || '').includes('ml-auto')
+        );
+        btn.style.marginLeft = hasRightCounter ? '6px' : 'auto';
+        btn.disabled = Boolean(unifyUndoState.restoring);
+        btn.textContent = busyText;
+      }
+      if (unifyUndoPillEl && unifyUndoPillEl.isConnected) {
+        unifyUndoPillEl.removeAttribute('data-visible');
+      }
+      return;
+    }
+
+    if (unifyPanelObserver) {
+      unifyPanelObserver.disconnect();
+      unifyPanelObserver = null;
+      unifyObservedAside = null;
+    }
+
+    const collapsedTab = Array.from(document.querySelectorAll('button')).find((b) => {
+      const cls = String(b.className || '');
+      return cls.includes('w-9') && cls.includes('border-l');
+    });
+
+    if (dismissedUndoId && top.id === dismissedUndoId && !collapsedTab) {
+      if (unifyUndoPillEl && unifyUndoPillEl.isConnected) {
+        unifyUndoPillEl.removeAttribute('data-visible');
+      }
+      return;
+    }
+
+    const pill = ensureUnifyUndoPill();
+    const actBtn = pill.querySelector('#cvc-unify-undo-pill-btn');
+    if (actBtn) {
+      actBtn.disabled = Boolean(unifyUndoState.restoring);
+      actBtn.textContent = unifyUndoState.restoring ? busyText : `↩ Undo M (${idPart} · ${top.totalFrames} fr)`;
+      actBtn.title = 'Undo last Size Unify (M) Apply — restores sizes and reverted IDs across all affected frames';
+    }
+    pill.setAttribute('data-visible', 'true');
+  }
+
+  window.addEventListener('cvc-unify-undo-state', (ev) => {
+    if (ev && ev.detail && typeof ev.detail === 'object') {
+      const prevTopId = unifyUndoState && unifyUndoState.top ? unifyUndoState.top.id : '';
+      unifyUndoState = ev.detail;
+      const nextTopId = unifyUndoState && unifyUndoState.top ? unifyUndoState.top.id : '';
+      if (nextTopId && nextTopId !== prevTopId) {
+        dismissedUndoId = '';
+      }
+      renderUnifyUndoUI();
+    }
+  });
+
+  window.addEventListener('cvc-unify-undo-result', (ev) => {
+    const d = (ev && ev.detail) || {};
+    if (d.error) {
+      showUnifyUndoToast(d.error, true);
+      return;
+    }
+    if (d.ok) {
+      const idStr = d.trackingId != null ? `#${d.trackingId}` : '';
+      const extra = d.skippedNoSnapshot > 0 ? ` (${d.skippedNoSnapshot} skipped)` : '';
+      showUnifyUndoToast(`Restored ${d.restoredCount} frame(s) for ${idStr}${extra}.`);
+    } else {
+      const failList = Array.isArray(d.failedFrames) ? d.failedFrames.slice(0, 4).join(', ') : '';
+      showUnifyUndoToast(
+        `Undo partial: ${d.restoredCount || 0} restored, ${(d.failedFrames || []).length} failed (${failList}).`,
+        true
+      );
+    }
+  });
+
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (!msg || !msg.action) return false;
     if (msg.action === 'better_update_options') {
@@ -1336,6 +1683,7 @@
       if (!opts.doubleClickEdit) {
         lockEdit();
       }
+      renderUnifyUndoUI();
       sendResponse({ ok: true });
       return false;
     }
@@ -1447,6 +1795,7 @@
       if (!opts.doubleClickEdit) {
         lockEdit();
       }
+      renderUnifyUndoUI();
     }
     if (changes[ZFILTER_STORAGE_KEY]) {
       savedZ = normalizeSavedZ(changes[ZFILTER_STORAGE_KEY].newValue);
@@ -1470,7 +1819,15 @@
     if (!opts.doubleClickEdit) {
       lockEdit();
     }
+    renderUnifyUndoUI();
+    window.dispatchEvent(new CustomEvent('cvc-unify-undo-request-state'));
   });
+
+  setInterval(() => {
+    if (opts.sizeUnifyUndo && unifyUndoState && unifyUndoState.top) {
+      renderUnifyUndoUI();
+    }
+  }, 700);
 
   window.__CVC_ADO_BETTER__ = {
     isSmartFocusEnabled: () => Boolean(opts.smartFocus),

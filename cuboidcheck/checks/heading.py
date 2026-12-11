@@ -67,10 +67,46 @@ PILLAR_SQUARE_DIFF_M = 0.05
 PILLAR_SQUARE_RATIO = 1.20
 HEADING_SIZE_SYNC_TOL_M = 0.01
 
+# Parallel-to-ego heading consistency: rectangular obstacles / speedbumps / *square* / pillars
+# pointing near ±90° (parallel to ego Y axis) must share one majority direction per family per frame.
+PARALLEL_YAW_MIN_DEG = 75.0
+PARALLEL_YAW_MAX_DEG = 105.0
+
 # Vehicle sudden ~180° yaw flip detection (for Heading Rule Check Errors)
 VEHICLE_FLIP_TOL_DEG = 25.0
 VEHICLE_FLIP_MAX_FRAME_GAP = 2
 VEHICLE_EGO_ROT_INLIER_TOL_DEG = 20.0
+
+
+def parallel_heading_family(sub_key: str):
+    """Return canonical parallel-consistency family key for rectangular Parking Obstacles, or None."""
+    s = str(sub_key or "").strip().lower()
+    if s in ("stopper", "stopper_long"):
+        return "STOPPER"
+    if s in ("speedbump", "speed_bump"):
+        return "SPEED_BUMP"
+    if s in PILLAR_HEADING_SUBS:
+        return "PILLAR"
+    if s == "bollard_square":
+        return "BOLLARD_SQUARE"
+    if s in ("no_park_sign_square", "no_parking_sign_square"):
+        return "NO_PARKING_SIGN_SQUARE"
+    if s == "parking_gate_body":
+        return "PARKING_GATE_BODY"
+    if s in ("close_bar", "moving_bar", "open_bar"):
+        return "GATE_BAR"
+    if "square" in s:
+        return s.upper()
+    return None
+
+
+def parallel_side_from_yaw(yaw_deg: float) -> int:
+    """Return +1 for Left (+Y, 75..105 deg), -1 for Right (-Y, -105..-75 deg), or 0 otherwise."""
+    if PARALLEL_YAW_MIN_DEG <= yaw_deg <= PARALLEL_YAW_MAX_DEG:
+        return 1
+    if -PARALLEL_YAW_MAX_DEG <= yaw_deg <= -PARALLEL_YAW_MIN_DEG:
+        return -1
+    return 0
 
 
 def _is_pillar_near_square(length: float, width: float) -> bool:
@@ -436,11 +472,147 @@ def _check_vehicle_yaw_flips(frames, seq_name, package_id, package, aliases):
     return rows
 
 
+def _check_parallel_heading_consistency(
+    frames,
+    seq_name,
+    package_id,
+    package,
+    aliases,
+    hybrid_track_modes,
+    pillar_track_modes,
+    existing_rows,
+):
+    """Flag minority-side objects when parallel-to-ego (±90°) objects of the same family split Left vs Right."""
+    frame_groups = {}
+    seq_counts = {}
+
+    for set_num, data in frames:
+        if isinstance(data, dict) and data.get("_missing_frame"):
+            continue
+        f_num = int(set_num)
+        for obj in extract_object_list(data) or []:
+            cat = obj.get("category") or ""
+            sub_raw = str(obj.get("sub_class") or "").strip().lower()
+            obj_cls = resolve_class(cat, sub_raw)
+            if obj_cls != "Parking Obstacle":
+                continue
+
+            sub_norm = normalize_sub_class(sub_raw, aliases)
+            sub_key = sub_raw if sub_raw in ALL_HEADING_SUBS else sub_norm.lower()
+            if sub_key in (CIRCLE_HEADING_SUBS | SQUARE_HEADING_SUBS):
+                continue
+            fam = parallel_heading_family(sub_key)
+            if not fam:
+                continue
+
+            length = safe_float(obj.get("length"))
+            width = safe_float(obj.get("width"))
+            if length is None or width is None:
+                continue
+
+            tid_raw = obj.get("tracking_id")
+            tid_str = "" if tid_raw is None else str(tid_raw).strip()
+            valid_tid = tid_str if (tid_str and tid_str != "-1") else None
+
+            if sub_key in HYBRID_SQUARE_TRACKING_SUBS or fam == "PILLAR":
+                mode = (
+                    (pillar_track_modes.get(valid_tid) if fam == "PILLAR" else hybrid_track_modes.get(valid_tid))
+                    if valid_tid
+                    else None
+                )
+                is_near_sq = (
+                    (mode == "pillar_square")
+                    if mode is not None
+                    else _is_pillar_near_square(length, width)
+                )
+                if is_near_sq:
+                    continue
+
+            if sub_key == "bollard_square":
+                if length < width - RECT_AXIS_TOL_M:
+                    continue
+            elif length > width + RECT_AXIS_TOL_M:
+                continue
+
+            yaw_deg = _wrap_deg(math.degrees(_extract_yaw_rad(obj)))
+            side = parallel_side_from_yaw(yaw_deg)
+            if side == 0:
+                continue
+
+            item = {
+                "frame": f_num,
+                "tid": "" if tid_raw is None else str(tid_raw),
+                "class": obj_cls,
+                "category": cat,
+                "sub_raw": sub_raw,
+                "sub_norm": sub_norm,
+                "fam": fam,
+                "yaw_deg": yaw_deg,
+                "side": side,
+                "camera": visible_cameras_str(obj),
+                "err_type": "pillar_heading" if fam == "PILLAR" else "heading_rule",
+            }
+            frame_groups.setdefault((f_num, fam), []).append(item)
+            sc = seq_counts.setdefault(fam, [0, 0])
+            sc[0 if side > 0 else 1] += 1
+
+    row_index = {}
+    for row in existing_rows:
+        key = (int(row["frame"]), str(row["tracking_id"]), row["error_type"])
+        row_index[key] = row
+
+    for (f_num, fam), items in frame_groups.items():
+        left_items = [it for it in items if it["side"] > 0]
+        right_items = [it for it in items if it["side"] < 0]
+        if not left_items or not right_items:
+            continue
+
+        if len(left_items) > len(right_items):
+            maj_side = 1
+        elif len(right_items) > len(left_items):
+            maj_side = -1
+        else:
+            sl, sr = seq_counts.get(fam, (0, 0))
+            maj_side = 1 if sl >= sr else -1
+
+        maj_cnt = len(left_items) if maj_side > 0 else len(right_items)
+        min_cnt = len(right_items) if maj_side > 0 else len(left_items)
+        maj_lbl = "Left (+Y)" if maj_side > 0 else "Right (-Y)"
+
+        for it in (right_items if maj_side > 0 else left_items):
+            side_lbl = "Left" if it["side"] > 0 else "Right"
+            msg = (
+                f"[{it['sub_norm']}] parallel heading {it['yaw_deg']:.1f}° ({side_lbl}) "
+                f"≠ majority {maj_lbl} ({maj_cnt} vs {min_cnt})"
+            )
+            r_key = (f_num, it["tid"], it["err_type"])
+            existing = row_index.get(r_key)
+            if existing is not None:
+                existing["message"] = f"{existing['message']} · {msg}"
+            else:
+                new_row = {
+                    "package_id": package_id,
+                    "package": package,
+                    "sequence": seq_name,
+                    "frame": f_num,
+                    "tracking_id": it["tid"],
+                    "class": it["class"],
+                    "sub_class": it["sub_raw"],
+                    "class_subclass": format_class_subclass(it["category"], it["sub_raw"]),
+                    "error_type": it["err_type"],
+                    "message": msg,
+                    "camera": it["camera"],
+                }
+                existing_rows.append(new_row)
+                row_index[r_key] = new_row
+
+
 def check_heading_errors(frames, seq_name, package_id, package, aliases):
     """Run all heading-rule checks (`heading_rule`, `pillar_heading`, and `vehicle_yaw_flip`).
 
     Consolidated under Heading Rule Check Errors:
     - Parking Obstacle base-shape rules (Alt+1/Alt+2/Alt+3 & Hybrid Smart Alt+2/Alt+3 for `*square*`)
+    - Parallel-to-ego (±90°) same-direction consistency per object family per frame
     - Pillar heading rules (`pillar`, `pillar_unknown`, `unknown_pillar`)
     - Vehicle sudden ~180° yaw flip anomaly (`vehicle_yaw_flip`)
     """
@@ -476,6 +648,16 @@ def check_heading_errors(frames, seq_name, package_id, package, aliases):
                 p_row.update(package_id=package_id, package=package, sequence=seq_name)
                 rows.append(p_row)
 
+    _check_parallel_heading_consistency(
+        frames,
+        seq_name,
+        package_id,
+        package,
+        aliases,
+        hybrid_track_modes,
+        pillar_track_modes,
+        rows,
+    )
     rows.extend(_check_vehicle_yaw_flips(frames, seq_name, package_id, package, aliases))
 
     rows.sort(

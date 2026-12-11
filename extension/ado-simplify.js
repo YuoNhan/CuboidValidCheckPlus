@@ -5,13 +5,19 @@
   window.__CVC_ADO_SIMPLIFY_LOADED__ = true;
 
   const BETTER_STORAGE_KEY = 'cvc_better_opts';
+  const ZFILTER_STORAGE_KEY = 'cvc_saved_zfilter';
   const OPACITY_STORAGE_KEY = 'cvc_simplify_opacity';
   const FRAME_FILTERS_STORAGE_KEY = 'cvc_applied_frame_filters';
   const STYLE_ID = 'cvc-simplify-style';
   const ROOT_ID = 'cvc-simplify-root';
   const CAM_ORDER = { FRONT: 0, REAR: 1, LEFT: 2, RIGHT: 3 };
+  const ZFILTER_ROW_HINTS = ['height (z) filter', '높이(z) 필터'];
+  const SETTINGS_TAB_HINTS = ['settings', '설정'];
+  const OBJECTS_TAB_HINTS = ['objects', '객체'];
 
   let enabled = true;
+  let savedZFilterOpt = true;
+  let savedZ = { enabled: false, minZ: null, maxZ: null };
   let hudOpacity = 0.94;
   let appliedFiltersMap = {};
   let latestSnapshot = {
@@ -23,6 +29,8 @@
     frames: [],
     objects: [],
     selectedTrackingIds: [],
+    pcdZBounds: null,
+    nativeZFilterOn: false,
   };
   let searchDropdownOpen = false;
   let frameMenuOpen = false;
@@ -36,7 +44,20 @@
   let renderRafId = 0;
   let snapRafId = 0;
   let ensureTabCooldownAt = 0;
+  let nativeZCooldownAt = 0;
+  let persistZTimer = 0;
   let mainCamObservedEl = null;
+
+  function normalizeSavedZ(raw) {
+    const o = raw && typeof raw === 'object' ? raw : {};
+    const minZ = typeof o.minZ === 'number' && Number.isFinite(o.minZ) ? o.minZ : null;
+    const maxZ = typeof o.maxZ === 'number' && Number.isFinite(o.maxZ) ? o.maxZ : null;
+    return {
+      enabled: Boolean(o.enabled && minZ !== null && maxZ !== null && minZ < maxZ),
+      minZ,
+      maxZ,
+    };
+  }
 
   function clampOpacity(v) {
     const num = Number(v);
@@ -187,7 +208,7 @@
         position: absolute;
         top: calc(100% + 4px);
         left: 0;
-        width: 248px;
+        width: 276px;
         max-height: 230px;
         overflow-y: auto;
         border-radius: 8px;
@@ -224,10 +245,37 @@
         background: rgba(245, 158, 11, 0.16);
         color: #fde68a;
       }
+      .cvc-se-dd-left {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        min-width: 0;
+        overflow: hidden;
+      }
       .cvc-se-dd-tid {
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
         color: #fde68a;
         font-weight: 700;
+        flex-shrink: 0;
+      }
+      .cvc-se-dd-cat {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .cvc-se-dd-cat.is-unspec {
+        color: rgba(253, 230, 138, 0.85);
+      }
+      .cvc-se-dd-to {
+        border-radius: 4px;
+        background: rgba(245, 158, 11, 0.22);
+        color: #fde68a;
+        border: 1px solid rgba(245, 158, 11, 0.38);
+        padding: 0 4px;
+        font-size: 9px;
+        font-weight: 700;
+        line-height: 1.45;
+        flex-shrink: 0;
       }
       .cvc-se-dd-sub {
         color: #94a3b8;
@@ -235,7 +283,8 @@
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
-        max-width: 110px;
+        max-width: 105px;
+        flex-shrink: 0;
       }
       .cvc-se-dd-empty {
         padding: 8px 6px;
@@ -502,9 +551,20 @@
         color: #fff;
       }
 
-      /* Bottom-left PCD Frame Selector */
-      .cvc-se-frame-bar {
+      /* Bottom-left PCD Stack: Frame Selector + Compact Height Range Bar */
+      .cvc-se-bottom-stack {
         position: fixed;
+        pointer-events: none;
+        display: none;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 4px;
+      }
+      .cvc-se-bottom-stack.is-visible {
+        display: flex;
+      }
+      .cvc-se-frame-bar {
+        position: relative;
         pointer-events: auto;
         display: none;
         align-items: center;
@@ -518,6 +578,127 @@
       }
       .cvc-se-frame-bar.is-visible {
         display: flex;
+      }
+      .cvc-se-z-bar {
+        pointer-events: auto;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 3px 7px;
+        border-radius: 8px;
+        border: 1px solid rgba(51, 65, 85, 0.92);
+        background: rgba(2, 6, 23, 0.9);
+        backdrop-filter: blur(8px);
+        box-shadow: 0 10px 24px rgba(0, 0, 0, 0.55);
+      }
+      .cvc-se-z-bar.is-active {
+        border-color: rgba(34, 211, 238, 0.5);
+      }
+      .cvc-se-z-lbl {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 10px;
+        font-weight: 700;
+        color: #94a3b8;
+        user-select: none;
+      }
+      .cvc-se-z-bar.is-active .cvc-se-z-lbl {
+        color: #22d3ee;
+      }
+      .cvc-se-z-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 999px;
+        background: #475569;
+      }
+      .cvc-se-z-bar.is-active .cvc-se-z-dot {
+        background: #22d3ee;
+        box-shadow: 0 0 6px rgba(34, 211, 238, 0.85);
+      }
+      .cvc-se-z-slider {
+        position: relative;
+        width: 126px;
+        height: 16px;
+        display: flex;
+        align-items: center;
+      }
+      .cvc-se-z-track {
+        position: absolute;
+        left: 0;
+        right: 0;
+        height: 4px;
+        border-radius: 999px;
+        background: #1e293b;
+        pointer-events: none;
+      }
+      .cvc-se-z-fill {
+        position: absolute;
+        height: 4px;
+        border-radius: 999px;
+        background: #475569;
+        pointer-events: none;
+      }
+      .cvc-se-z-bar.is-active .cvc-se-z-fill {
+        background: #22d3ee;
+      }
+      .cvc-se-z-range {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 100%;
+        height: 16px;
+        margin: 0;
+        background: transparent;
+        appearance: none;
+        -webkit-appearance: none;
+        pointer-events: none;
+      }
+      .cvc-se-z-range::-webkit-slider-thumb {
+        -webkit-appearance: none;
+        appearance: none;
+        width: 11px;
+        height: 11px;
+        border-radius: 999px;
+        background: #f8fafc;
+        border: 2px solid #22d3ee;
+        box-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+        cursor: ew-resize;
+        pointer-events: auto;
+      }
+      .cvc-se-z-range:not(:disabled)::-webkit-slider-thumb:hover {
+        transform: scale(1.12);
+      }
+      .cvc-se-z-val {
+        min-width: 72px;
+        text-align: center;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 10px;
+        color: #94a3b8;
+        font-variant-numeric: tabular-nums;
+      }
+      .cvc-se-z-bar.is-active .cvc-se-z-val {
+        color: #cffafe;
+      }
+      .cvc-se-z-btn {
+        height: 20px;
+        padding: 0 6px;
+        border-radius: 5px;
+        border: 1px solid #334155;
+        background: rgba(15, 23, 42, 0.9);
+        color: #cbd5e1;
+        font-size: 10px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .cvc-se-z-btn:hover {
+        border-color: #22d3ee;
+        color: #fff;
+      }
+      .cvc-se-z-bar.is-active .cvc-se-z-btn {
+        border-color: rgba(34, 211, 238, 0.45);
+        background: rgba(14, 116, 144, 0.3);
+        color: #cffafe;
       }
       .cvc-se-fstep {
         width: 24px;
@@ -764,22 +945,36 @@
         </div>
       </div>
 
-      <div class="cvc-se-frame-bar" id="cvc-se-frame-bar">
-        <div class="cvc-se-fmenu" id="cvc-se-fmenu">
-          <div class="cvc-se-fmenu-head" id="cvc-se-fmenu-head">
-            <span>Frames</span>
-            <span id="cvc-se-fmenu-hint"></span>
+      <div class="cvc-se-bottom-stack" id="cvc-se-bottom-stack">
+        <div class="cvc-se-frame-bar" id="cvc-se-frame-bar">
+          <div class="cvc-se-fmenu" id="cvc-se-fmenu">
+            <div class="cvc-se-fmenu-head" id="cvc-se-fmenu-head">
+              <span>Frames</span>
+              <span id="cvc-se-fmenu-hint"></span>
+            </div>
+            <div class="cvc-se-fmenu-list" id="cvc-se-fmenu-list"></div>
           </div>
-          <div class="cvc-se-fmenu-list" id="cvc-se-fmenu-list"></div>
+          <button type="button" class="cvc-se-fstep" id="cvc-se-fprev" title="Previous frame">&#9664;</button>
+          <button type="button" class="cvc-se-ftrigger" id="cvc-se-ftrigger" title="Select frame">
+            <span class="cvc-se-fnum" id="cvc-se-fnum">Fr -/-</span>
+            <span class="cvc-se-fname" id="cvc-se-fname"></span>
+            <span class="cvc-se-fbadge" id="cvc-se-fbadge" style="display:none;"></span>
+            <span class="cvc-se-fchev">&#9650;</span>
+          </button>
+          <button type="button" class="cvc-se-fstep" id="cvc-se-fnext" title="Next frame">&#9654;</button>
         </div>
-        <button type="button" class="cvc-se-fstep" id="cvc-se-fprev" title="Previous frame">&#9664;</button>
-        <button type="button" class="cvc-se-ftrigger" id="cvc-se-ftrigger" title="Select frame">
-          <span class="cvc-se-fnum" id="cvc-se-fnum">Fr -/-</span>
-          <span class="cvc-se-fname" id="cvc-se-fname"></span>
-          <span class="cvc-se-fbadge" id="cvc-se-fbadge" style="display:none;"></span>
-          <span class="cvc-se-fchev">&#9650;</span>
-        </button>
-        <button type="button" class="cvc-se-fstep" id="cvc-se-fnext" title="Next frame">&#9654;</button>
+
+        <div class="cvc-se-z-bar" id="cvc-se-z-bar" title="Height (Z) Range Filter (Scroll left=Min, right=Max, Shift+Scroll=Move range)">
+          <span class="cvc-se-z-lbl"><span class="cvc-se-z-dot"></span>H(Z)</span>
+          <div class="cvc-se-z-slider" id="cvc-se-z-slider">
+            <div class="cvc-se-z-track"></div>
+            <div class="cvc-se-z-fill" id="cvc-se-z-fill"></div>
+            <input type="range" step="0.1" class="cvc-se-z-range" id="cvc-se-z-min" title="Min Z (meters)" />
+            <input type="range" step="0.1" class="cvc-se-z-range" id="cvc-se-z-max" title="Max Z (meters)" />
+          </div>
+          <span class="cvc-se-z-val" id="cvc-se-z-val">All</span>
+          <button type="button" class="cvc-se-z-btn" id="cvc-se-z-btn" title="Enable / Disable Height (Z) Filter">On</button>
+        </div>
       </div>
     `;
 
@@ -787,8 +982,10 @@
 
     const hudEl = root.querySelector('#cvc-se-hud');
     const frameBarEl = root.querySelector('#cvc-se-frame-bar');
+    const zBarEl = root.querySelector('#cvc-se-z-bar');
     isolateEvents(hudEl);
     isolateEvents(frameBarEl);
+    isolateEvents(zBarEl);
 
     wireHudEvents(root);
     return root;
@@ -1049,6 +1246,30 @@
     };
   }
 
+  function readAsideObjectTOBadges() {
+    const map = new Map();
+    const aside = document.querySelector('aside');
+    if (!aside) return map;
+    for (const btn of aside.querySelectorAll('ul li > button')) {
+      const leftSpan = btn.firstElementChild;
+      const tidSpan = leftSpan ? leftSpan.querySelector('span') : null;
+      const tidRaw = tidSpan ? String(tidSpan.textContent || '').trim() : '';
+      if (!/^\d+$/.test(tidRaw)) continue;
+      const tid = Number(tidRaw);
+      let hasTO = false;
+      let toTitle = '';
+      for (const sp of leftSpan.querySelectorAll('span')) {
+        if (String(sp.textContent || '').trim() === 'T/O') {
+          hasTO = true;
+          toTitle = sp.getAttribute('title') || '';
+          break;
+        }
+      }
+      map.set(tid, { hasTO, toTitle });
+    }
+    return map;
+  }
+
   function renderSearchDropdown(root) {
     const ddEl = root.querySelector('#cvc-se-dropdown');
     const searchEl = root.querySelector('#cvc-se-search');
@@ -1059,13 +1280,15 @@
     if (!searchDropdownOpen) return;
 
     const selSet = new Set(latestSnapshot.selectedTrackingIds || []);
+    const asideTO = readAsideObjectTOBadges();
     const objs = Array.isArray(latestSnapshot.objects) ? latestSnapshot.objects : [];
     const filtered = q
       ? objs.filter((o) => {
           const tidStr = String(o.trackingId);
           const catStr = String(o.category || '').toLowerCase();
           const subStr = String(o.subClass || '').toLowerCase();
-          return tidStr.includes(q) || catStr.includes(q) || subStr.includes(q);
+          const hasTO = asideTO.has(o.trackingId) ? asideTO.get(o.trackingId).hasTO : Boolean(o.missingTO);
+          return tidStr.includes(q) || catStr.includes(q) || subStr.includes(q) || (hasTO && (q === 't/o' || q === 'to'));
         })
       : objs;
 
@@ -1076,14 +1299,42 @@
 
     ddEl.innerHTML = '';
     for (const o of filtered) {
+      const asideInfo = asideTO.get(o.trackingId);
+      const isMissingTO = asideInfo ? asideInfo.hasTO : Boolean(o.missingTO);
+      const toViews = Array.isArray(o.missingTOViews) && o.missingTOViews.length > 0
+        ? ` (${o.missingTOViews.join(', ')})`
+        : '';
+      const toTitle = (asideInfo && asideInfo.toTitle) || `Missing T/O${toViews}`;
+
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'cvc-se-dd-item' + (selSet.has(o.trackingId) ? ' is-selected' : '');
+
       const left = document.createElement('span');
-      left.innerHTML = `<span class="cvc-se-dd-tid">#${o.trackingId}</span> <span>${o.category || 'Unspecified'}</span>`;
+      left.className = 'cvc-se-dd-left';
+
+      const tidSp = document.createElement('span');
+      tidSp.className = 'cvc-se-dd-tid';
+      tidSp.textContent = `#${o.trackingId}`;
+      left.appendChild(tidSp);
+
+      const catSp = document.createElement('span');
+      catSp.className = 'cvc-se-dd-cat' + (!o.category ? ' is-unspec' : '');
+      catSp.textContent = o.category || 'Unspecified';
+      left.appendChild(catSp);
+
+      if (isMissingTO) {
+        const toSp = document.createElement('span');
+        toSp.className = 'cvc-se-dd-to';
+        toSp.textContent = 'T/O';
+        toSp.title = toTitle;
+        left.appendChild(toSp);
+      }
+
       const right = document.createElement('span');
       right.className = 'cvc-se-dd-sub';
       right.textContent = o.subClass || '';
+
       btn.appendChild(left);
       btn.appendChild(right);
       btn.addEventListener('click', () => {
@@ -1120,13 +1371,187 @@
     return excluded;
   }
 
+  function findAsideTabBtnByHints(aside, hints) {
+    if (!aside) return null;
+    for (const btn of aside.querySelectorAll('button')) {
+      if (!btn.isConnected) continue;
+      const lbl = String(btn.getAttribute('aria-label') || btn.getAttribute('title') || btn.textContent || '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+      if (hints.includes(lbl)) return btn;
+    }
+    return null;
+  }
+
+  function ensureNativeZFilterState(wantOn) {
+    const now = Date.now();
+    if (now - nativeZCooldownAt < 350) return;
+    if (Boolean(latestSnapshot.nativeZFilterOn) === Boolean(wantOn)) return;
+    const aside = document.querySelector('aside');
+    if (!aside) return;
+
+    nativeZCooldownAt = now;
+    const collapsedNow = isAsideCollapsed();
+    const prevActiveBtn = Array.from(aside.querySelectorAll('button[aria-pressed="true"]')).find((b) =>
+      b.getAttribute('aria-label')
+    );
+
+    const clickTargetBtn = (rootAside) => {
+      const wantLabel = wantOn ? 'on' : 'off';
+      for (const sp of rootAside.querySelectorAll('span')) {
+        if (!sp.isConnected) continue;
+        const txt = String(sp.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+        if (!ZFILTER_ROW_HINTS.some((h) => txt.includes(h))) continue;
+        let cur = sp.parentElement;
+        for (let d = 0; cur && d < 4; d++) {
+          if (cur.tagName === 'ASIDE') break;
+          const btn = Array.from(cur.querySelectorAll('button')).find(
+            (b) => b.isConnected && String(b.textContent || '').trim().toLowerCase() === wantLabel
+          );
+          if (btn) {
+            btn.click();
+            return true;
+          }
+          cur = cur.parentElement;
+        }
+      }
+      return false;
+    };
+
+    if (clickTargetBtn(aside)) {
+      scheduleSnapshotRequest();
+      return;
+    }
+
+    const settingsBtn = findAsideTabBtnByHints(aside, SETTINGS_TAB_HINTS);
+    if (!settingsBtn) return;
+    settingsBtn.click();
+    window.setTimeout(() => {
+      const liveAside = document.querySelector('aside');
+      if (liveAside) clickTargetBtn(liveAside);
+      window.setTimeout(() => {
+        const a2 = document.querySelector('aside');
+        if (!a2) return;
+        if (collapsedNow) {
+          const objBtn = findAsideTabBtnByHints(a2, OBJECTS_TAB_HINTS);
+          if (objBtn && objBtn.getAttribute('aria-pressed') !== 'true') objBtn.click();
+        } else if (prevActiveBtn && prevActiveBtn.isConnected && prevActiveBtn.getAttribute('aria-pressed') !== 'true') {
+          prevActiveBtn.click();
+        }
+        scheduleSnapshotRequest();
+        scheduleRender();
+      }, 60);
+    }, 60);
+  }
+
+  function getZBoundsPair() {
+    const raw = Array.isArray(latestSnapshot.pcdZBounds) && latestSnapshot.pcdZBounds.length === 2
+      ? latestSnapshot.pcdZBounds
+      : [-5, 10];
+    let bMin = Math.floor(raw[0] * 10) / 10;
+    let bMax = Math.ceil(raw[1] * 10) / 10;
+    if (!Number.isFinite(bMin) || !Number.isFinite(bMax) || bMin >= bMax) {
+      bMin = -5;
+      bMax = 10;
+    }
+    if (savedZ.minZ !== null && savedZ.maxZ !== null) {
+      bMin = Math.min(bMin, Math.floor(savedZ.minZ * 10) / 10);
+      bMax = Math.max(bMax, Math.ceil(savedZ.maxZ * 10) / 10);
+    }
+    return [bMin, bMax];
+  }
+
+  function applyMiniZRange(minVal, maxVal, enableFlag, immediatePersist = false) {
+    const cleanMin = Number(Number(minVal).toFixed(1));
+    const cleanMax = Number(Number(maxVal).toFixed(1));
+    savedZ = {
+      enabled: Boolean(enableFlag && cleanMin < cleanMax),
+      minZ: cleanMin,
+      maxZ: cleanMax,
+    };
+
+    if (savedZ.enabled && !savedZFilterOpt) {
+      savedZFilterOpt = true;
+      try {
+        chrome.storage.local.get(BETTER_STORAGE_KEY, (data) => {
+          const next = Object.assign({}, (data && data[BETTER_STORAGE_KEY]) || {}, { savedZFilter: true });
+          chrome.storage.local.set({ [BETTER_STORAGE_KEY]: next }, () => {
+            void chrome.runtime.lastError;
+          });
+        });
+      } catch {}
+    }
+
+    document.documentElement.dataset.cvcSavedZFilter = JSON.stringify(
+      savedZ.enabled ? { active: true, minZ: savedZ.minZ, maxZ: savedZ.maxZ } : { active: false }
+    );
+    window.dispatchEvent(new CustomEvent('cvc-apply-zfilter'));
+    ensureNativeZFilterState(savedZ.enabled);
+
+    if (persistZTimer) {
+      clearTimeout(persistZTimer);
+      persistZTimer = 0;
+    }
+    const doSave = () => {
+      try {
+        chrome.storage.local.set({ [ZFILTER_STORAGE_KEY]: savedZ }, () => {
+          void chrome.runtime.lastError;
+        });
+      } catch {}
+    };
+    if (immediatePersist) {
+      doSave();
+    } else {
+      persistZTimer = window.setTimeout(() => {
+        persistZTimer = 0;
+        doSave();
+      }, 120);
+    }
+    scheduleRender();
+  }
+
+  function renderMiniZBar(root) {
+    const zBar = root.querySelector('#cvc-se-z-bar');
+    const minEl = root.querySelector('#cvc-se-z-min');
+    const maxEl = root.querySelector('#cvc-se-z-max');
+    const fillEl = root.querySelector('#cvc-se-z-fill');
+    const valEl = root.querySelector('#cvc-se-z-val');
+    const btnEl = root.querySelector('#cvc-se-z-btn');
+    if (!zBar || !minEl || !maxEl) return;
+
+    const [bMin, bMax] = getZBoundsPair();
+    const isActive = Boolean(savedZFilterOpt && savedZ.enabled && savedZ.minZ !== null && savedZ.maxZ !== null);
+    const curMin = isActive ? savedZ.minZ : (savedZ.minZ !== null ? savedZ.minZ : bMin);
+    const curMax = isActive ? savedZ.maxZ : (savedZ.maxZ !== null ? savedZ.maxZ : bMax);
+
+    zBar.classList.toggle('is-active', isActive);
+    minEl.min = String(bMin);
+    minEl.max = String(bMax);
+    maxEl.min = String(bMin);
+    maxEl.max = String(bMax);
+    if (document.activeElement !== minEl) minEl.value = String(curMin);
+    if (document.activeElement !== maxEl) maxEl.value = String(curMax);
+
+    const span = Math.max(0.1, bMax - bMin);
+    const leftPct = Math.max(0, Math.min(100, ((curMin - bMin) / span) * 100));
+    const rightPct = Math.max(0, Math.min(100, ((curMax - bMin) / span) * 100));
+    fillEl.style.left = `${leftPct.toFixed(1)}%`;
+    fillEl.style.width = `${Math.max(0, rightPct - leftPct).toFixed(1)}%`;
+
+    valEl.textContent = isActive ? `${curMin.toFixed(1)}~${curMax.toFixed(1)}m` : 'All Z';
+    btnEl.textContent = isActive ? 'Off' : 'On';
+  }
+
   function renderFrameSelector(root, pcdRect) {
+    const stackEl = root.querySelector('#cvc-se-bottom-stack');
     const barEl = root.querySelector('#cvc-se-frame-bar');
     const frames = Array.isArray(latestSnapshot.frames) ? latestSnapshot.frames : [];
     const total = Math.max(Number(latestSnapshot.total) || 0, frames.length);
     const curIdx = Number(latestSnapshot.currentIndex);
 
     const canShow = enabled && total > 0 && pcdRect && pcdRect.width > 120;
+    stackEl.classList.toggle('is-visible', Boolean(canShow));
     barEl.classList.toggle('is-visible', Boolean(canShow));
     if (!canShow) {
       frameMenuOpen = false;
@@ -1134,8 +1559,10 @@
       return;
     }
 
-    barEl.style.left = `${Math.round(pcdRect.left + 8)}px`;
-    barEl.style.bottom = `${Math.round(Math.max(8, window.innerHeight - pcdRect.bottom + 8))}px`;
+    stackEl.style.left = `${Math.round(pcdRect.left + 8)}px`;
+    stackEl.style.bottom = `${Math.round(Math.max(8, window.innerHeight - pcdRect.bottom + 8))}px`;
+    stackEl.style.opacity = String(hudOpacity);
+    renderMiniZBar(root);
 
     const safeIdx = curIdx >= 0 && curIdx < total ? curIdx : 0;
     const curFrame = frames[safeIdx] || { index: safeIdx, frameNo: safeIdx + 1, label: String(safeIdx + 1) };
@@ -1459,6 +1886,7 @@
             const targetEl = kind === 'T' ? targetCam.t.el : targetCam.o.el;
             if (!targetEl) return;
             setNativeInputValue(targetEl, rawVal, true);
+            scheduleSnapshotRequest();
             scheduleRender();
           };
 
@@ -1613,7 +2041,9 @@
     opRange.addEventListener('input', () => {
       hudOpacity = clampOpacity(Number(opRange.value) / 100);
       const hudEl = root.querySelector('#cvc-se-hud');
+      const stackEl = root.querySelector('#cvc-se-bottom-stack');
       hudEl.style.opacity = String(hudOpacity);
+      if (stackEl) stackEl.style.opacity = String(hudOpacity);
       root.querySelector('#cvc-se-opacity-val').textContent = `${Math.round(hudOpacity * 100)}%`;
       try {
         chrome.storage.local.set({ [OPACITY_STORAGE_KEY]: hudOpacity }, () => {
@@ -1652,6 +2082,96 @@
       scheduleSnapshotRequest();
       renderFrameSelector(root, findPcdViewportEl()?.getBoundingClientRect());
     });
+
+    const zMinEl = root.querySelector('#cvc-se-z-min');
+    const zMaxEl = root.querySelector('#cvc-se-z-max');
+    const zBtnEl = root.querySelector('#cvc-se-z-btn');
+
+    const handleZInput = (isMin, isFinal) => {
+      const [bMin, bMax] = getZBoundsPair();
+      let vMin = parseFloat(zMinEl.value);
+      let vMax = parseFloat(zMaxEl.value);
+      if (!Number.isFinite(vMin)) vMin = bMin;
+      if (!Number.isFinite(vMax)) vMax = bMax;
+      if (isMin && vMin >= vMax - 0.1) {
+        vMin = Math.max(bMin, Number((vMax - 0.1).toFixed(1)));
+        zMinEl.value = String(vMin);
+      } else if (!isMin && vMax <= vMin + 0.1) {
+        vMax = Math.min(bMax, Number((vMin + 0.1).toFixed(1)));
+        zMaxEl.value = String(vMax);
+      }
+      applyMiniZRange(vMin, vMax, true, isFinal);
+    };
+
+    zMinEl.addEventListener('input', () => handleZInput(true, false));
+    zMinEl.addEventListener('change', () => handleZInput(true, true));
+    zMaxEl.addEventListener('input', () => handleZInput(false, false));
+    zMaxEl.addEventListener('change', () => handleZInput(false, true));
+
+    zBtnEl.addEventListener('click', () => {
+      const isActive = Boolean(savedZFilterOpt && savedZ.enabled && savedZ.minZ !== null && savedZ.maxZ !== null);
+      const [bMin, bMax] = getZBoundsPair();
+      if (isActive) {
+        const curMin = savedZ.minZ !== null ? savedZ.minZ : bMin;
+        const curMax = savedZ.maxZ !== null ? savedZ.maxZ : bMax;
+        applyMiniZRange(curMin, curMax, false, true);
+      } else {
+        const curMin = savedZ.minZ !== null ? savedZ.minZ : bMin;
+        const curMax = savedZ.maxZ !== null ? savedZ.maxZ : bMax;
+        applyMiniZRange(curMin, curMax, true, true);
+      }
+    });
+
+    const zBarEl = root.querySelector('#cvc-se-z-bar');
+    const zSliderEl = root.querySelector('#cvc-se-z-slider');
+    if (zBarEl) {
+      zBarEl.addEventListener('wheel', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.deltaY) return;
+        const step = e.deltaY < 0 ? 0.1 : -0.1;
+        const [bMin, bMax] = getZBoundsPair();
+        const isActive = Boolean(savedZFilterOpt && savedZ.enabled && savedZ.minZ !== null && savedZ.maxZ !== null);
+        let curMin = isActive ? savedZ.minZ : (savedZ.minZ !== null ? savedZ.minZ : bMin);
+        let curMax = isActive ? savedZ.maxZ : (savedZ.maxZ !== null ? savedZ.maxZ : bMax);
+
+        if (e.shiftKey) {
+          const width = Math.max(0.1, curMax - curMin);
+          let nextMin = Number((curMin + step).toFixed(1));
+          let nextMax = Number((nextMin + width).toFixed(1));
+          if (nextMin < bMin) {
+            nextMin = bMin;
+            nextMax = Math.min(bMax, Number((nextMin + width).toFixed(1)));
+          } else if (nextMax > bMax) {
+            nextMax = bMax;
+            nextMin = Math.max(bMin, Number((nextMax - width).toFixed(1)));
+          }
+          curMin = nextMin;
+          curMax = nextMax;
+        } else {
+          let adjustMin = false;
+          if (zSliderEl) {
+            const sr = zSliderEl.getBoundingClientRect();
+            if (sr.width > 0) {
+              const frac = (e.clientX - sr.left) / sr.width;
+              const span = Math.max(0.1, bMax - bMin);
+              const leftFrac = (curMin - bMin) / span;
+              const rightFrac = (curMax - bMin) / span;
+              adjustMin = Math.abs(frac - leftFrac) < Math.abs(frac - rightFrac);
+            }
+          }
+          if (adjustMin) {
+            curMin = Math.max(bMin, Math.min(Number((curMax - 0.1).toFixed(1)), Number((curMin + step).toFixed(1))));
+          } else {
+            curMax = Math.min(bMax, Math.max(Number((curMin + 0.1).toFixed(1)), Number((curMax + step).toFixed(1))));
+          }
+        }
+
+        zMinEl.value = String(curMin);
+        zMaxEl.value = String(curMax);
+        applyMiniZRange(curMin, curMax, true, false);
+      }, { passive: false });
+    }
 
     document.addEventListener('pointerdown', (e) => {
       const searchWrap = root.querySelector('#cvc-se-search-wrap');
@@ -1761,7 +2281,11 @@
     if (!msg) return;
     if (msg.action === 'better_update_options' && msg.options) {
       enabled = msg.options.simplifyEdit !== false;
+      savedZFilterOpt = msg.options.savedZFilter !== false;
       scheduleSnapshotRequest();
+      scheduleRender();
+    } else if (msg.action === 'zfilter_update' && msg.savedZ) {
+      savedZ = normalizeSavedZ(msg.savedZ);
       scheduleRender();
     } else if (msg.action === 'frame_filters_updated') {
       appliedFiltersMap = msg.filters && typeof msg.filters === 'object' ? msg.filters : {};
@@ -1774,7 +2298,12 @@
     if (changes[BETTER_STORAGE_KEY]) {
       const next = changes[BETTER_STORAGE_KEY].newValue || {};
       enabled = next.simplifyEdit !== false;
+      savedZFilterOpt = next.savedZFilter !== false;
       scheduleSnapshotRequest();
+      scheduleRender();
+    }
+    if (changes[ZFILTER_STORAGE_KEY]) {
+      savedZ = normalizeSavedZ(changes[ZFILTER_STORAGE_KEY].newValue);
       scheduleRender();
     }
     if (changes[OPACITY_STORAGE_KEY]) {
@@ -1787,19 +2316,26 @@
     }
   });
 
-  chrome.storage.local.get([BETTER_STORAGE_KEY, OPACITY_STORAGE_KEY, FRAME_FILTERS_STORAGE_KEY], (data) => {
-    const o = data && data[BETTER_STORAGE_KEY];
-    enabled = !o || o.simplifyEdit !== false;
-    if (data && data[OPACITY_STORAGE_KEY] !== undefined) {
-      hudOpacity = clampOpacity(data[OPACITY_STORAGE_KEY]);
+  chrome.storage.local.get(
+    [BETTER_STORAGE_KEY, ZFILTER_STORAGE_KEY, OPACITY_STORAGE_KEY, FRAME_FILTERS_STORAGE_KEY],
+    (data) => {
+      const o = data && data[BETTER_STORAGE_KEY];
+      enabled = !o || o.simplifyEdit !== false;
+      savedZFilterOpt = !o || o.savedZFilter !== false;
+      if (data && data[ZFILTER_STORAGE_KEY]) {
+        savedZ = normalizeSavedZ(data[ZFILTER_STORAGE_KEY]);
+      }
+      if (data && data[OPACITY_STORAGE_KEY] !== undefined) {
+        hudOpacity = clampOpacity(data[OPACITY_STORAGE_KEY]);
+      }
+      if (data && data[FRAME_FILTERS_STORAGE_KEY] && typeof data[FRAME_FILTERS_STORAGE_KEY] === 'object') {
+        appliedFiltersMap = data[FRAME_FILTERS_STORAGE_KEY];
+      }
+      ensureRootDom();
+      scheduleSnapshotRequest();
+      scheduleRender();
     }
-    if (data && data[FRAME_FILTERS_STORAGE_KEY] && typeof data[FRAME_FILTERS_STORAGE_KEY] === 'object') {
-      appliedFiltersMap = data[FRAME_FILTERS_STORAGE_KEY];
-    }
-    ensureRootDom();
-    scheduleSnapshotRequest();
-    scheduleRender();
-  });
+  );
 
   const initTimer = setInterval(() => {
     const aside = document.querySelector('aside');

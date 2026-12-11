@@ -16,6 +16,7 @@
     simplifyEdit: true,
     smartMinId: true,
     dblRightClickPreview: true,
+    sizeUnifyUndo: true,
   };
 
   const DEFAULT_CAM360 = {
@@ -45,6 +46,7 @@
       simplifyEdit: o.simplifyEdit !== false,
       smartMinId: o.smartMinId !== false,
       dblRightClickPreview: o.dblRightClickPreview !== false,
+      sizeUnifyUndo: o.sizeUnifyUndo !== false,
     };
   }
 
@@ -87,6 +89,7 @@
     const simplifyEl = $('optSimplifyEdit');
     const smartMinEl = $('optSmartMinId');
     const dblPreviewEl = $('optDblRightClickPreview');
+    const unifyUndoEl = $('optSizeUnifyUndo');
     if (smartEl) smartEl.checked = betterOpts.smartFocus;
     if (bCreateEl) bCreateEl.checked = betterOpts.bClickCreate;
     if (dblEditEl) dblEditEl.checked = betterOpts.doubleClickEdit;
@@ -97,6 +100,7 @@
     if (simplifyEl) simplifyEl.checked = betterOpts.simplifyEdit;
     if (smartMinEl) smartMinEl.checked = betterOpts.smartMinId;
     if (dblPreviewEl) dblPreviewEl.checked = betterOpts.dblRightClickPreview;
+    if (unifyUndoEl) unifyUndoEl.checked = betterOpts.sizeUnifyUndo;
 
     const activeCount = [
       betterOpts.smartFocus,
@@ -108,10 +112,11 @@
       betterOpts.simplifyEdit,
       betterOpts.smartMinId,
       betterOpts.dblRightClickPreview,
+      betterOpts.sizeUnifyUndo,
     ].filter(Boolean).length;
     const badgeEl = $('betterBadge');
     if (badgeEl) {
-      badgeEl.textContent = activeCount > 0 ? `${activeCount}/9 ON` : 'OFF';
+      badgeEl.textContent = activeCount > 0 ? `${activeCount}/10 ON` : 'OFF';
       badgeEl.classList.toggle('badge-on', activeCount > 0);
       badgeEl.classList.toggle('badge-off', activeCount === 0);
     }
@@ -251,7 +256,7 @@
   document.addEventListener('DOMContentLoaded', () => {
     const verEl = $('extVersionLbl');
     if (verEl && chrome.runtime && chrome.runtime.getManifest) {
-      verEl.textContent = `v${chrome.runtime.getManifest().version || '1.0.20'}`;
+      verEl.textContent = `v${chrome.runtime.getManifest().version || '1.0.23'}`;
     }
 
     wireAccordions();
@@ -330,6 +335,12 @@
 
     $('optDblRightClickPreview').addEventListener('change', (e) => {
       betterOpts.dblRightClickPreview = Boolean(e.target.checked);
+      renderBetter();
+      saveBetterAndApply();
+    });
+
+    $('optSizeUnifyUndo').addEventListener('change', (e) => {
+      betterOpts.sizeUnifyUndo = Boolean(e.target.checked);
       renderBetter();
       saveBetterAndApply();
     });
