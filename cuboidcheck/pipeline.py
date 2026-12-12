@@ -21,6 +21,7 @@ from .checks.common import (
     find_calibration_entries,
     natural_sort_key,
     resolve_live_files_map,
+    split_frame_files,
 )
 from .progress import begin_overall, is_cancelled, overall_step, set_progress, set_sub
 
@@ -53,11 +54,12 @@ def _build_sequence_frames(client, files, missing_files_out, read_errors_out, on
     corrupt/unreadable ANNOTATION JSON, missing PCD file, or missing 2D IMAGE file(s).
     Drawable empty_json frames (valid PCD + valid IMAGEs + empty object_list: []) are NOT missing.
     """
+    raw_pcds, raw_anns = split_frame_files(files)
     annotations = sorted(
-        files.get("ANNOTATION") or [],
+        raw_anns,
         key=lambda f: natural_sort_key(f.get("fileName", "")),
     )
-    pcds = files.get("PCD") or []
+    pcds = raw_pcds
     images = files.get("IMAGE") or []
 
     pcd_by_key = {}

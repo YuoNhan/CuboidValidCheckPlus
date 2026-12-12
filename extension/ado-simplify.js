@@ -1024,7 +1024,14 @@
     return aside.getBoundingClientRect().width <= 2;
   }
 
+  let mainObsDebounceTimer = 0;
+
+  function isJumpLocked() {
+    return document.documentElement.dataset.cvcJumpInProgress === '1';
+  }
+
   function ensureAsideObjectsTabActive() {
+    if (isJumpLocked()) return;
     const now = Date.now();
     if (now - ensureTabCooldownAt < 400) return;
     const aside = document.querySelector('aside');
@@ -2188,6 +2195,7 @@
   }
 
   function renderAll() {
+    if (isJumpLocked()) return;
     const root = ensureRootDom();
     const pcdEl = findPcdViewportEl();
     const pcdRect = pcdEl ? pcdEl.getBoundingClientRect() : null;
@@ -2196,7 +2204,7 @@
   }
 
   function scheduleRender() {
-    if (renderRafId) return;
+    if (isJumpLocked() || renderRafId) return;
     renderRafId = window.requestAnimationFrame(() => {
       renderRafId = 0;
       renderAll();
@@ -2204,21 +2212,24 @@
   }
 
   function scheduleSnapshotRequest() {
-    if (snapRafId) return;
+    if (isJumpLocked() || snapRafId) return;
     snapRafId = window.requestAnimationFrame(() => {
       snapRafId = 0;
-      window.dispatchEvent(new CustomEvent('cvc-simplify-request-state'));
+      if (!isJumpLocked()) {
+        window.dispatchEvent(new CustomEvent('cvc-simplify-request-state'));
+      }
     });
   }
 
   window.addEventListener('cvc-simplify-state', (ev) => {
     if (ev && ev.detail && typeof ev.detail === 'object') {
       latestSnapshot = ev.detail;
-      scheduleRender();
+      if (!isJumpLocked()) scheduleRender();
     }
   });
 
   window.addEventListener('cvc-simplify-force-sync', () => {
+    if (isJumpLocked()) return;
     scheduleSnapshotRequest();
     scheduleRender();
   });
@@ -2228,7 +2239,9 @@
     const main = document.querySelector('main');
 
     if (aside) {
-      const asideObs = new MutationObserver(() => scheduleRender());
+      const asideObs = new MutationObserver(() => {
+        if (!isJumpLocked()) scheduleRender();
+      });
       asideObs.observe(aside, {
         childList: true,
         subtree: true,
@@ -2236,22 +2249,30 @@
         attributes: true,
         attributeFilter: ['aria-hidden', 'style', 'class', 'disabled', 'aria-pressed'],
       });
-      aside.addEventListener('transitionend', () => scheduleRender());
+      aside.addEventListener('transitionend', () => {
+        if (!isJumpLocked()) scheduleRender();
+      });
     }
 
     if (main && !mainCamObservedEl) {
       mainCamObservedEl = main;
-      const mainObs = new MutationObserver(() => scheduleRender());
+      const mainObs = new MutationObserver(() => {
+        if (isJumpLocked() || mainObsDebounceTimer) return;
+        mainObsDebounceTimer = window.setTimeout(() => {
+          mainObsDebounceTimer = 0;
+          if (!isJumpLocked()) scheduleRender();
+        }, 120);
+      });
       mainObs.observe(main, {
         childList: true,
         subtree: true,
-        attributes: true,
-        attributeFilter: ['class'],
       });
     }
 
     if (main && typeof ResizeObserver === 'function') {
-      const ro = new ResizeObserver(() => scheduleRender());
+      const ro = new ResizeObserver(() => {
+        if (!isJumpLocked()) scheduleRender();
+      });
       ro.observe(main);
       if (aside) ro.observe(aside);
     }
@@ -2261,6 +2282,7 @@
     );
     if (tbBar) {
       const tbObs = new MutationObserver(() => {
+        if (isJumpLocked()) return;
         scheduleSnapshotRequest();
         scheduleRender();
       });
@@ -2349,7 +2371,7 @@
   }, 500);
 
   setInterval(() => {
-    if (!document.hidden && enabled) {
+    if (!document.hidden && enabled && !isJumpLocked()) {
       scheduleSnapshotRequest();
       scheduleRender();
     }

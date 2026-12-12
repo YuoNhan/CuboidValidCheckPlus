@@ -8,7 +8,8 @@
 
   const STORAGE_KEY = 'cvc_better_opts';
   const ZFILTER_STORAGE_KEY = 'cvc_saved_zfilter';
-  const MAIN_HOOK_VER = '1.0.23';
+  const UNIFY_UNDO_MIGRATION_KEY = 'cvc_unify_undo_default_off_v26';
+  const MAIN_HOOK_VER = '1.0.26';
   const DEFAULT_OPTS = {
     smartFocus: true,
     bClickCreate: true,
@@ -19,7 +20,7 @@
     simplifyEdit: true,
     smartMinId: true,
     dblRightClickPreview: true,
-    sizeUnifyUndo: true,
+    sizeUnifyUndo: false,
   };
   const ZFILTER_ROW_HINTS = ['height (z) filter', '높이(z) 필터'];
   const ZRANGE_HINTS = ['height range', '높이 범위'];
@@ -83,6 +84,8 @@
   let unifyUndoToastTimer = 0;
   let unifyPanelObserver = null;
   let unifyObservedAside = null;
+  let unifyRenderRaf = 0;
+  let isRenderingUnifyUndo = false;
 
   function ensureMainHookLoaded() {
     if (document.documentElement.dataset.cvcMainHookReady === MAIN_HOOK_VER) return;
@@ -127,7 +130,7 @@
       simplifyEdit: o.simplifyEdit !== false,
       smartMinId: o.smartMinId !== false,
       dblRightClickPreview: o.dblRightClickPreview !== false,
-      sizeUnifyUndo: o.sizeUnifyUndo !== false,
+      sizeUnifyUndo: o.sizeUnifyUndo === true,
     };
   }
 
@@ -944,7 +947,7 @@
     hiddenEls.forEach((el) => el.removeAttribute('data-cvc-sf-hidden'));
     hidePill();
 
-    if (hadHidden) {
+    if (hadHidden && document.documentElement.dataset.cvcJumpInProgress !== '1') {
       window.dispatchEvent(new Event('resize'));
     }
   }
@@ -1551,90 +1554,145 @@
     return unifyUndoPillEl;
   }
 
-  function renderUnifyUndoUI() {
-    const top = unifyUndoState && unifyUndoState.top ? unifyUndoState.top : null;
-    const active = Boolean(opts.sizeUnifyUndo && top);
-    const aside = findSizeUnifyAside();
-    const existingPanelBtn = document.getElementById('cvc-unify-undo-btn');
-
-    if (!active) {
-      if (existingPanelBtn && existingPanelBtn.parentNode) {
-        existingPanelBtn.parentNode.removeChild(existingPanelBtn);
-      }
-      if (unifyUndoPillEl && unifyUndoPillEl.isConnected) {
-        unifyUndoPillEl.removeAttribute('data-visible');
-      }
-      return;
-    }
-
-    const idPart = top.trackingId != null ? `#${top.trackingId}` : 'ID';
-    const prog = Array.isArray(unifyUndoState.progress) ? unifyUndoState.progress : null;
-    const busyText = unifyUndoState.restoring
-      ? `Undoing ${prog ? `${prog[0]}/${prog[1]}` : '...'}...`
-      : `↩ Undo Apply (${idPart} · ${top.totalFrames} fr)`;
-
-    if (aside) {
-      if (unifyObservedAside !== aside) {
-        if (unifyPanelObserver) unifyPanelObserver.disconnect();
-        unifyObservedAside = aside;
-        unifyPanelObserver = new MutationObserver(() => renderUnifyUndoUI());
-        unifyPanelObserver.observe(aside, { childList: true, subtree: true });
-      }
-      const bar = findSizeUnifyActionBar(aside);
-      if (bar) {
-        ensureStyles();
-        let btn = bar.querySelector('#cvc-unify-undo-btn');
-        if (!btn) {
-          btn = document.createElement('button');
-          btn.id = 'cvc-unify-undo-btn';
-          btn.type = 'button';
-          btn.title = 'Restore exact pre-Apply annotation JSONs (sizes and original IDs)';
-          btn.addEventListener('click', (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            triggerUnifyUndoWithConfirm();
-          });
-          bar.appendChild(btn);
-        }
-        const hasRightCounter = Array.from(bar.children).some(
-          (ch) => ch !== btn && String(ch.className || '').includes('ml-auto')
-        );
-        btn.style.marginLeft = hasRightCounter ? '6px' : 'auto';
-        btn.disabled = Boolean(unifyUndoState.restoring);
-        btn.textContent = busyText;
-      }
-      if (unifyUndoPillEl && unifyUndoPillEl.isConnected) {
-        unifyUndoPillEl.removeAttribute('data-visible');
-      }
-      return;
-    }
-
+  function disconnectUnifyPanelObserver() {
     if (unifyPanelObserver) {
       unifyPanelObserver.disconnect();
       unifyPanelObserver = null;
-      unifyObservedAside = null;
     }
+    unifyObservedAside = null;
+    if (unifyRenderRaf) {
+      cancelAnimationFrame(unifyRenderRaf);
+      unifyRenderRaf = 0;
+    }
+  }
 
-    const collapsedTab = Array.from(document.querySelectorAll('button')).find((b) => {
-      const cls = String(b.className || '');
-      return cls.includes('w-9') && cls.includes('border-l');
+  function scheduleRenderUnifyUndoUI() {
+    if (unifyRenderRaf) return;
+    unifyRenderRaf = requestAnimationFrame(() => {
+      unifyRenderRaf = 0;
+      renderUnifyUndoUI();
     });
+  }
 
-    if (dismissedUndoId && top.id === dismissedUndoId && !collapsedTab) {
-      if (unifyUndoPillEl && unifyUndoPillEl.isConnected) {
-        unifyUndoPillEl.removeAttribute('data-visible');
+  function isSelfUnifyUndoMutation(mutations) {
+    if (!Array.isArray(mutations) || mutations.length === 0) return false;
+    for (const m of mutations) {
+      const tgt = m && m.target;
+      const tgtEl = tgt && tgt.nodeType === 1 ? tgt : (tgt && tgt.parentElement);
+      if (tgtEl && tgtEl.id === 'cvc-unify-undo-btn') continue;
+      if (tgtEl && tgtEl.closest && tgtEl.closest('#cvc-unify-undo-btn')) continue;
+      const changed = [
+        ...(m.addedNodes ? Array.from(m.addedNodes) : []),
+        ...(m.removedNodes ? Array.from(m.removedNodes) : []),
+      ];
+      if (
+        changed.length > 0 &&
+        changed.every((n) => n && (n.id === 'cvc-unify-undo-btn' || (n.parentElement && n.parentElement.id === 'cvc-unify-undo-btn')))
+      ) {
+        continue;
       }
-      return;
+      return false;
     }
+    return true;
+  }
 
-    const pill = ensureUnifyUndoPill();
-    const actBtn = pill.querySelector('#cvc-unify-undo-pill-btn');
-    if (actBtn) {
-      actBtn.disabled = Boolean(unifyUndoState.restoring);
-      actBtn.textContent = unifyUndoState.restoring ? busyText : `↩ Undo M (${idPart} · ${top.totalFrames} fr)`;
-      actBtn.title = 'Undo last Size Unify (M) Apply — restores sizes and reverted IDs across all affected frames';
+  function renderUnifyUndoUI() {
+    if (isRenderingUnifyUndo) return;
+    isRenderingUnifyUndo = true;
+    try {
+      const top = unifyUndoState && unifyUndoState.top ? unifyUndoState.top : null;
+      const active = Boolean(opts.sizeUnifyUndo && top);
+      const aside = findSizeUnifyAside();
+      const existingPanelBtn = document.getElementById('cvc-unify-undo-btn');
+
+      if (!active) {
+        disconnectUnifyPanelObserver();
+        if (existingPanelBtn && existingPanelBtn.parentNode) {
+          existingPanelBtn.parentNode.removeChild(existingPanelBtn);
+        }
+        if (unifyUndoPillEl && unifyUndoPillEl.isConnected) {
+          unifyUndoPillEl.removeAttribute('data-visible');
+        }
+        return;
+      }
+
+      const idPart = top.trackingId != null ? `#${top.trackingId}` : 'ID';
+      const prog = Array.isArray(unifyUndoState.progress) ? unifyUndoState.progress : null;
+      const busyText = unifyUndoState.restoring
+        ? `Undoing ${prog ? `${prog[0]}/${prog[1]}` : '...'}...`
+        : `↩ Undo Apply (${idPart} · ${top.totalFrames} fr)`;
+
+      if (aside) {
+        if (unifyObservedAside !== aside) {
+          if (unifyPanelObserver) unifyPanelObserver.disconnect();
+          unifyObservedAside = aside;
+          unifyPanelObserver = new MutationObserver((mutations) => {
+            if (isRenderingUnifyUndo || isSelfUnifyUndoMutation(mutations)) return;
+            scheduleRenderUnifyUndoUI();
+          });
+          unifyPanelObserver.observe(aside, { childList: true, subtree: true });
+        }
+        const bar = findSizeUnifyActionBar(aside);
+        if (bar) {
+          ensureStyles();
+          let btn = bar.querySelector('#cvc-unify-undo-btn');
+          if (!btn) {
+            btn = document.createElement('button');
+            btn.id = 'cvc-unify-undo-btn';
+            btn.type = 'button';
+            btn.title = 'Restore exact pre-Apply annotation JSONs (sizes and original IDs)';
+            btn.addEventListener('click', (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              triggerUnifyUndoWithConfirm();
+            });
+            bar.appendChild(btn);
+          }
+          const hasRightCounter = Array.from(bar.children).some(
+            (ch) => ch !== btn && String(ch.className || '').includes('ml-auto')
+          );
+          const nextMarginLeft = hasRightCounter ? '6px' : 'auto';
+          const nextDisabled = Boolean(unifyUndoState.restoring);
+          if (btn.style.marginLeft !== nextMarginLeft) btn.style.marginLeft = nextMarginLeft;
+          if (btn.disabled !== nextDisabled) btn.disabled = nextDisabled;
+          if (btn.textContent !== busyText) btn.textContent = busyText;
+        }
+        if (unifyUndoPillEl && unifyUndoPillEl.isConnected && unifyUndoPillEl.hasAttribute('data-visible')) {
+          unifyUndoPillEl.removeAttribute('data-visible');
+        }
+        return;
+      }
+
+      disconnectUnifyPanelObserver();
+
+      const collapsedTab = Array.from(document.querySelectorAll('button')).find((b) => {
+        const cls = String(b.className || '');
+        return cls.includes('w-9') && cls.includes('border-l');
+      });
+
+      if (dismissedUndoId && top.id === dismissedUndoId && !collapsedTab) {
+        if (unifyUndoPillEl && unifyUndoPillEl.isConnected && unifyUndoPillEl.hasAttribute('data-visible')) {
+          unifyUndoPillEl.removeAttribute('data-visible');
+        }
+        return;
+      }
+
+      const pill = ensureUnifyUndoPill();
+      const actBtn = pill.querySelector('#cvc-unify-undo-pill-btn');
+      if (actBtn) {
+        const pillDisabled = Boolean(unifyUndoState.restoring);
+        const pillText = unifyUndoState.restoring ? busyText : `↩ Undo M (${idPart} · ${top.totalFrames} fr)`;
+        const pillTitle = 'Undo last Size Unify (M) Apply — restores sizes and reverted IDs across all affected frames';
+        if (actBtn.disabled !== pillDisabled) actBtn.disabled = pillDisabled;
+        if (actBtn.textContent !== pillText) actBtn.textContent = pillText;
+        if (actBtn.title !== pillTitle) actBtn.title = pillTitle;
+      }
+      if (pill.getAttribute('data-visible') !== 'true') {
+        pill.setAttribute('data-visible', 'true');
+      }
+    } finally {
+      isRenderingUnifyUndo = false;
     }
-    pill.setAttribute('data-visible', 'true');
   }
 
   window.addEventListener('cvc-unify-undo-state', (ev) => {
@@ -1804,8 +1862,15 @@
   });
 
   ensureMainHookLoaded();
-  chrome.storage.local.get([STORAGE_KEY, ZFILTER_STORAGE_KEY], (data) => {
+  chrome.storage.local.get([STORAGE_KEY, ZFILTER_STORAGE_KEY, UNIFY_UNDO_MIGRATION_KEY], (data) => {
     opts = normalizeOpts(data && data[STORAGE_KEY]);
+    if (!data || !data[UNIFY_UNDO_MIGRATION_KEY]) {
+      opts.sizeUnifyUndo = false;
+      chrome.storage.local.set({
+        [STORAGE_KEY]: { ...opts },
+        [UNIFY_UNDO_MIGRATION_KEY]: true,
+      });
+    }
     savedZ = normalizeSavedZ(data && data[ZFILTER_STORAGE_KEY]);
     syncMainHookFlags();
     syncSavedZFilterToMain(true);

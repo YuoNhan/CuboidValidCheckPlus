@@ -197,8 +197,93 @@ def error_row_sort_key(row: dict, *, include_error_type: bool = False):
 
 
 _NON_CALIB_FILE_GROUPS = frozenset(
-    {"ANNOTATION", "IMAGE", "PCD", "REVIEW_BOX", "GT", "DESKEWING_PCD"}
+    {"ANNOTATION", "IMAGE", "PCD", "REVIEW_BOX", "GT", "DESKEWING_PCD", "GM", "GM_ANNOTATION"}
 )
+
+_GM_DIR_RE = re.compile(r"(^|_)gm$", re.IGNORECASE)
+_GM_ISOLATED_PREFIXES = frozenset({1000, 2000, 3000, 4000})
+
+
+def _is_gm_dir(dir_path) -> bool:
+    """Return True if any path segment in `dir_path` ends with `_gm` or equals `gm`."""
+    if not dir_path:
+        return False
+    return any(_GM_DIR_RE.search(part) for part in str(dir_path).split("/") if part)
+
+
+def _file_base_stem(file_name: str) -> str:
+    """Strip trailing .gz and extension so .pcd/.pcd.gz/.json match by base name."""
+    s = re.sub(r"\.gz$", "", str(file_name or ""), flags=re.IGNORECASE)
+    return re.sub(r"\.[^/.]+$", "", s)
+
+
+def _file_num_prefix(file_name: str):
+    """Extract leading integer frame prefix (e.g. 1000 from 1000_map.pcd) or None."""
+    m = re.match(r"^(\d+)_", str(file_name or ""))
+    return int(m.group(1)) if m else None
+
+
+def split_frame_files(files):
+    """Filter out Global Map (GM / GM_ANNOTATION / isolated 1000..4000_000) entries from PCD & ANNOTATION lists.
+
+    Matches `ado.treed.ai`'s `iF(files)` Global Map separation so GM point clouds/annotations are
+    never treated as frame slots or shifted into frame indices.
+    Returns `(frame_pcds, frame_anns)`.
+    """
+    if not isinstance(files, dict):
+        return [], []
+    pcds = list(files.get("PCD") or [])
+    anns = list(files.get("ANNOTATION") or [])
+    imgs = list(files.get("IMAGE") or [])
+    gm_group = list(files.get("GM") or [])
+
+    gm_pcds_by_dir = [v for v in pcds if _is_gm_dir((v or {}).get("directoryPath"))]
+    non_gm_pcds = [v for v in pcds if not _is_gm_dir((v or {}).get("directoryPath"))]
+
+    pcd_nums = set()
+    for v in non_gm_pcds:
+        p = _file_num_prefix((v or {}).get("fileName"))
+        if p is not None:
+            pcd_nums.add(p)
+
+    img_nums = set()
+    for v in imgs:
+        p = _file_num_prefix((v or {}).get("fileName"))
+        if p is not None:
+            img_nums.add(p)
+
+    isolated_gm = []
+    for v in non_gm_pcds:
+        fname = str((v or {}).get("fileName") or "")
+        w = _file_num_prefix(fname)
+        if (
+            w is not None
+            and w in _GM_ISOLATED_PREFIXES
+            and re.search(r"_0+$", _file_base_stem(fname))
+            and (w - 1) not in pcd_nums
+            and (w + 1) not in pcd_nums
+            and w not in img_nums
+        ):
+            isolated_gm.append(v)
+
+    use_isolated = len(isolated_gm) < len(non_gm_pcds)
+    if use_isolated and isolated_gm:
+        isolated_ids = {id(v) for v in isolated_gm}
+        frame_pcds = [v for v in non_gm_pcds if id(v) not in isolated_ids]
+        gm_pcds_all = gm_group + gm_pcds_by_dir + isolated_gm
+    else:
+        frame_pcds = non_gm_pcds
+        gm_pcds_all = gm_group + gm_pcds_by_dir
+
+    gm_stems = {_file_base_stem((v or {}).get("fileName") or "") for v in gm_pcds_all if (v or {}).get("fileName")}
+
+    def _is_gm_ann(v):
+        if _is_gm_dir((v or {}).get("directoryPath")):
+            return True
+        return _file_base_stem((v or {}).get("fileName") or "") in gm_stems
+
+    frame_anns = [v for v in anns if not _is_gm_ann(v)]
+    return frame_pcds, frame_anns
 
 
 def find_calibration_entries(files):

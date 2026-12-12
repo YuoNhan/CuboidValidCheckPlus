@@ -28,6 +28,7 @@ from .checks.common import (
     extract_object_list,
     natural_sort_key,
     resolve_live_files_map,
+    split_frame_files,
 )
 from .checks.validation import set_num_from_name
 from .pipeline import (
@@ -853,8 +854,9 @@ def _cached_ann_files(seq_id: str, force_refresh: bool = False):
                 return cached[1]
 
     files = resolve_live_files_map(client, sid_key)
+    _, frame_anns = split_frame_files(files)
     ann_files = sorted(
-        files.get("ANNOTATION") or [],
+        frame_anns,
         key=lambda f: natural_sort_key(f.get("fileName") or ""),
     )
     with _SEQ_META_CACHE_LOCK:

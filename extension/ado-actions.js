@@ -10,6 +10,30 @@
   // during consecutive ID jumps; reset whenever user presses P or changes Settings manually.
   let knownFollowState = null;
   let knownFollowSeq = '';
+  let activeJumpSeq = 0;
+
+  function requestMainWorldCall(reqEvent, resEvent, detailPayload, timeoutMs = 15000) {
+    return new Promise((resolve) => {
+      const reqId = `cvc_act_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      let settled = false;
+      const onDone = (ev) => {
+        const d = ev && ev.detail;
+        if (!d || d.reqId !== reqId || settled) return;
+        settled = true;
+        clearTimeout(timer);
+        window.removeEventListener(resEvent, onDone);
+        resolve(d);
+      };
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        window.removeEventListener(resEvent, onDone);
+        resolve({ reqId, ok: false, fallback: true, timedOut: true });
+      }, timeoutMs);
+      window.addEventListener(resEvent, onDone);
+      window.dispatchEvent(new CustomEvent(reqEvent, { detail: { reqId, ...detailPayload } }));
+    });
+  }
 
   function resetFollowCache() {
     knownFollowState = null;
@@ -254,6 +278,31 @@
   }
 
   async function jumpToFrame(targetFrame) {
+    const desired = Math.max(1, Math.round(Number(targetFrame) || 1));
+
+    // Fast path: direct Zustand store `goToIndex(..., { inspect: true })` in MAIN world
+    if (document.documentElement.dataset.cvcMainHookReady) {
+      const mainRes = await requestMainWorldCall(
+        'cvc-ado-jump-frame',
+        'cvc-ado-jump-frame-done',
+        { frame: desired },
+        16000
+      );
+      if (mainRes && mainRes.ok) {
+        await D.sleep(mainRes.changed ? 140 : 40);
+        return {
+          ok: true,
+          frame: mainRes.frame || desired,
+          totalFrames: mainRes.totalFrames || 0,
+          changed: Boolean(mainRes.changed),
+        };
+      }
+      if (mainRes && !mainRes.fallback) {
+        return { ok: false, error: mainRes.error || 'Failed to switch frame.' };
+      }
+    }
+
+    // Fallback: DOM frame input navigation (without Enter+blur double-firing)
     const info = await D.waitUntil(() => {
       const fr = D.findFrameInput();
       return fr && !fr.input.disabled ? fr : null;
@@ -263,16 +312,16 @@
     }
 
     const total = info.totalFrames || 0;
-    let desired = Math.max(1, Math.round(Number(targetFrame) || 1));
-    if (total > 0) desired = Math.min(total, desired);
+    let clampedDesired = desired;
+    if (total > 0) clampedDesired = Math.min(total, desired);
 
-    if (info.currentFrame === desired) {
-      return { ok: true, frame: desired, totalFrames: total, changed: false };
+    if (info.currentFrame === clampedDesired) {
+      return { ok: true, frame: clampedDesired, totalFrames: total, changed: false };
     }
 
     const prevHeader = D.readAdoHeaderSpanText();
     info.input.focus();
-    D.setReactInputValue(info.input, String(desired));
+    D.setReactInputValue(info.input, String(clampedDesired));
     await D.sleep(60);
     info.input.dispatchEvent(new KeyboardEvent('keydown', {
       key: 'Enter',
@@ -282,26 +331,45 @@
       bubbles: true,
       cancelable: true,
     }));
-    info.input.blur();
+    if (document.activeElement === info.input) {
+      info.input.blur();
+    }
 
     const startedAt = Date.now();
     await D.waitUntil(() => {
       const frNow = D.findFrameInput();
       if (!frNow || frNow.input.disabled) return false;
-      if (frNow.currentFrame !== desired) return false;
+      if (frNow.currentFrame !== clampedDesired) return false;
       const hdrNow = D.readAdoHeaderSpanText();
       if (prevHeader && hdrNow && hdrNow !== prevHeader) return true;
-      return Date.now() - startedAt >= 800;
-    }, 15000, 100);
+      return Date.now() - startedAt >= 600;
+    }, 12000, 100);
 
-    await D.sleep(240);
-    return { ok: true, frame: desired, totalFrames: total, changed: true };
+    await D.sleep(160);
+    return { ok: true, frame: clampedDesired, totalFrames: total, changed: true };
   }
 
   async function selectObjectByTrackingId(trackingId, opts = {}) {
     const preserveCollapsed = Boolean(opts && opts.preserveCollapsed);
     const tidTarget = D.normText(trackingId);
     if (!tidTarget) return { found: false };
+
+    // Fast path: direct engine `selectionStore.select` in MAIN world (zero aside clicks/waits)
+    if (document.documentElement.dataset.cvcMainHookReady) {
+      const mainSel = await requestMainWorldCall(
+        'cvc-ado-select-tracking-id',
+        'cvc-ado-select-tracking-id-done',
+        { trackingId: tidTarget },
+        2500
+      );
+      if (mainSel && mainSel.ok) {
+        if (mainSel.found) {
+          await D.sleep(120);
+          return { found: true };
+        }
+        return { found: false };
+      }
+    }
 
     const aside = (preserveCollapsed && document.querySelector('aside'))
       ? document.querySelector('aside')
@@ -363,6 +431,7 @@
   }
 
   async function executeJumpToObject({ frame, trackingId = '', focusObject = true }) {
+    const myJumpId = ++activeJumpSeq;
     const cur = D.readAdoState();
     if (!cur.sequenceName) {
       return { ok: false, code: 'NO_SEQUENCE', error: 'No sequence loaded in ado.treed.ai tab.' };
@@ -372,54 +441,65 @@
     }
 
     const wasCollapsed = D.isAsideCollapsed();
+    document.documentElement.dataset.cvcJumpInProgress = '1';
 
-    if (window.__CVC_ADO_BETTER__ && typeof window.__CVC_ADO_BETTER__.releaseHold === 'function') {
-      window.__CVC_ADO_BETTER__.releaseHold();
-    }
+    try {
+      if (window.__CVC_ADO_BETTER__ && typeof window.__CVC_ADO_BETTER__.releaseHold === 'function') {
+        window.__CVC_ADO_BETTER__.releaseHold();
+      }
 
-    const frRes = await jumpToFrame(frame);
-    if (!frRes.ok) {
-      return { ok: false, code: 'FRAME_JUMP_FAILED', error: frRes.error || 'Failed to switch frame.' };
-    }
+      const frRes = await jumpToFrame(frame);
+      if (myJumpId !== activeJumpSeq) {
+        return { ok: false, code: 'SUPERSEDED', error: 'Superseded by a newer jump.' };
+      }
+      if (!frRes.ok) {
+        return { ok: false, code: 'FRAME_JUMP_FAILED', error: frRes.error || 'Failed to switch frame.' };
+      }
 
-    await D.exitSingleCameraFocusView();
+      await D.exitSingleCameraFocusView();
 
-    const wantFocusObj = Boolean(focusObject) && String(trackingId || '').trim() !== '';
-    await ensureFollowSelectedObject(wantFocusObj, { preserveCollapsed: wasCollapsed });
+      const wantFocusObj = Boolean(focusObject) && String(trackingId || '').trim() !== '';
+      await ensureFollowSelectedObject(wantFocusObj, { preserveCollapsed: wasCollapsed });
 
-    if (!wantFocusObj) {
-      await finalizeAsideAndSimplify(wasCollapsed);
-      const reported = D.readAdoState();
-      notifyState(reported);
-      return { ok: true, found: null, frameOnly: true, frame: frRes.frame, state: reported };
-    }
+      if (!wantFocusObj) {
+        await finalizeAsideAndSimplify(wasCollapsed);
+        const reported = D.readAdoState();
+        notifyState(reported);
+        return { ok: true, found: null, frameOnly: true, frame: frRes.frame, state: reported };
+      }
 
-    const selRes = await selectObjectByTrackingId(trackingId, { preserveCollapsed: wasCollapsed });
-    if (!selRes.found) {
-      await ensureFollowSelectedObject(false, { preserveCollapsed: wasCollapsed });
+      const selRes = await selectObjectByTrackingId(trackingId, { preserveCollapsed: wasCollapsed });
+      if (!selRes.found) {
+        await ensureFollowSelectedObject(false, { preserveCollapsed: wasCollapsed });
+        await finalizeAsideAndSimplify(wasCollapsed);
+        const reported = D.readAdoState();
+        notifyState(reported);
+        return {
+          ok: true,
+          found: false,
+          frame: frRes.frame,
+          trackingId: String(trackingId).trim(),
+          state: reported,
+        };
+      }
+
+      await D.exitSingleCameraFocusView();
       await finalizeAsideAndSimplify(wasCollapsed);
       const reported = D.readAdoState();
       notifyState(reported);
       return {
         ok: true,
-        found: false,
+        found: true,
         frame: frRes.frame,
         trackingId: String(trackingId).trim(),
         state: reported,
       };
+    } finally {
+      if (myJumpId === activeJumpSeq) {
+        delete document.documentElement.dataset.cvcJumpInProgress;
+        window.dispatchEvent(new CustomEvent('cvc-simplify-force-sync'));
+      }
     }
-
-    await D.exitSingleCameraFocusView();
-    await finalizeAsideAndSimplify(wasCollapsed);
-    const reported = D.readAdoState();
-    notifyState(reported);
-    return {
-      ok: true,
-      found: true,
-      frame: frRes.frame,
-      trackingId: String(trackingId).trim(),
-      state: reported,
-    };
   }
 
   async function executeOpenSequence({ packageId, sequenceName, startFrame = 1, forceReload = false }) {
@@ -679,8 +759,15 @@
       };
     }
 
-    const setup = await applyPostLoadWorkspaceSetup();
-    await finalizeAsideAndSimplify(wasCollapsed);
+    let setup;
+    document.documentElement.dataset.cvcJumpInProgress = '1';
+    try {
+      setup = await applyPostLoadWorkspaceSetup();
+      await finalizeAsideAndSimplify(wasCollapsed);
+    } finally {
+      delete document.documentElement.dataset.cvcJumpInProgress;
+      window.dispatchEvent(new CustomEvent('cvc-simplify-force-sync'));
+    }
     return { ok: true, sequenceName: reported.sequenceName, state: reported, setup };
   }
 

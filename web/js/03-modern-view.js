@@ -1807,7 +1807,8 @@ function getHeadingRuleCandidates(rows) {
     var subRaw = getRowSubClass(r);
     var msg = String(r.message || '');
     var isPillarErr = r.error_type === 'pillar_heading';
-    var isNearSquareMsg = /near-square|4-way\s+Alt\+2/i.test(msg);
+    var isNearSquareMsg = /near-sq|4-way\s+Alt\+2/i.test(msg);
+    var isParallelMsg = /parallel heading/i.test(msg);
     var needsSwap = /swap\s+L↔W|length\s*\([^)]+\)\s*[<>]\s*width/i.test(msg);
     if (!byTid[tid]) {
       var isCircle = Boolean(PRIORITY_CIRCLE[subRaw]);
@@ -1822,6 +1823,7 @@ function getHeadingRuleCandidates(rows) {
         isSquare: isSquare,
         isPillarErr: isPillarErr,
         isNearSquare: isNearSquareMsg,
+        isParallel: isParallelMsg,
         needsSwap: needsSwap,
         shortcut: '',
         frames: [],
@@ -1830,6 +1832,7 @@ function getHeadingRuleCandidates(rows) {
       order.push(byTid[tid]);
     } else {
       if (isNearSquareMsg) byTid[tid].isNearSquare = true;
+      if (isParallelMsg) byTid[tid].isParallel = true;
       if (needsSwap) byTid[tid].needsSwap = true;
     }
     var fr = r.frame == null ? '' : String(r.frame);
@@ -1846,6 +1849,8 @@ function getHeadingRuleCandidates(rows) {
       c.shortcut = 'Alt+2 (head +X)';
     } else if (c.isNearSquare && !c.needsSwap) {
       c.shortcut = '4-way Alt+2 (L↔W safe)';
+    } else if (c.isParallel && !c.needsSwap) {
+      c.shortcut = 'Parallel Majority (180°)';
     } else if (c.isPillarErr) {
       c.shortcut = c.needsSwap ? 'Swap L↔W & Align +X' : 'Align +X';
     } else {

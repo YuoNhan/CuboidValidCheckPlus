@@ -10,7 +10,7 @@ const openedMetaByTab = new Map(); // tabId -> { packageId, packageName, sequenc
 const SESSION_META_KEY = 'cvc_opened_meta_by_tab';
 const SESSION_CAM360_ENABLED_KEY = 'cvc_cam360_enabled';
 const FRAME_FILTERS_STORAGE_KEY = 'cvc_applied_frame_filters';
-const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.0.23';
+const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.0.26';
 
 let _metaLoadPromise = null;
 async function ensureOpenedMetaLoaded() {
@@ -234,7 +234,8 @@ async function ensureAdoContentScript(tabId) {
   throw new Error('Could not attach to ado.treed.ai tab script. Try refreshing that tab once.');
 }
 
-async function collectAdoTabs(senderWindowId) {
+async function collectAdoTabs(senderWindowId, opts = {}) {
+  const pingTabs = opts.pingTabs !== false;
   await ensureOpenedMetaLoaded();
   const rawTabs = await chrome.tabs.query({ url: ADO_URL_MATCHES });
   const stackLabels = new Map();
@@ -244,11 +245,13 @@ async function collectAdoTabs(senderWindowId) {
   const results = await Promise.all(ordered.map(async (tab) => {
     const grp = await parseVivaldiGroup(tab, stackLabels);
     let st = adoStateByTab.get(tab.id) || null;
-    if (!tab.discarded && tab.status === 'complete') {
-      const ping = await sendTabMessageWithTimeout(tab.id, { action: 'ado_ping' }, 800);
+    let lastPingOk = false;
+    if (pingTabs && !tab.discarded && tab.status === 'complete') {
+      const ping = await sendTabMessageWithTimeout(tab.id, { action: 'ado_ping' }, 700);
       if (ping && ping.ok && ping.state) {
         st = { ...ping.state, updatedAt: Date.now() };
         adoStateByTab.set(tab.id, st);
+        lastPingOk = true;
       }
     }
     return {
@@ -260,6 +263,7 @@ async function collectAdoTabs(senderWindowId) {
       active: Boolean(tab.active),
       pinned: Boolean(tab.pinned),
       discarded: Boolean(tab.discarded),
+      lastPingOk,
       sameWindow: typeof senderWindowId === 'number' ? tab.windowId === senderWindowId : false,
       groupId: grp.groupId,
       groupTitle: grp.groupTitle,
@@ -286,7 +290,7 @@ async function broadcastTabsStateNow() {
     const cvcTabs = await chrome.tabs.query({ url: CVC_URL_MATCHES });
     if (!cvcTabs.length) return;
     const senderWin = cvcTabs[0].windowId;
-    const tabs = await collectAdoTabs(senderWin);
+    const tabs = await collectAdoTabs(senderWin, { pingTabs: false });
     for (const ct of cvcTabs) {
       chrome.tabs.sendMessage(ct.id, { type: 'ado_tabs_state', tabs }, () => {
         void chrome.runtime.lastError;
@@ -409,8 +413,10 @@ async function handleJumpToObject(payload, senderWindowId) {
 
   if (matchedTab) {
     await focusVivaldiTab(matchedTab.tabId);
-    await sleep(180);
-    await ensureAdoContentScript(matchedTab.tabId);
+    await sleep(80);
+    if (!matchedTab.lastPingOk || matchedTab.discarded) {
+      await ensureAdoContentScript(matchedTab.tabId);
+    }
     const resp = await sendTabMessageWithTimeout(
       matchedTab.tabId,
       { action: 'ado_jump_to_object', frame, trackingId, focusObject },

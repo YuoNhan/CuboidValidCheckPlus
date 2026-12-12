@@ -372,6 +372,79 @@ def check_e2e_pipeline():
     )
     assert par_changed is True and par_fixed["pose_in_lidar_target"]["orientation"][2] > 0.0
 
+    # Regression Test 1: Split-frame parallel stoppers with angled yaw (+87 deg vs -87 deg -> +93 deg)
+    angled_frames = [
+        (1, {
+            "object_list": [
+                _make_obj(901, "parking_obstacle", "stopper", (5.0, 2.0, 0.0), dims=(0.25, 1.0, 0.15), yaw_rad=math.radians(87.0)),
+                _make_obj(902, "parking_obstacle", "stopper", (7.0, 2.0, 0.0), dims=(0.25, 1.0, 0.15), yaw_rad=math.radians(87.0)),
+                _make_obj(903, "parking_obstacle", "stopper", (9.0, 2.0, 0.0), dims=(0.25, 1.0, 0.15), yaw_rad=math.radians(87.0)),
+                _make_obj(904, "parking_obstacle", "stopper", (9.0, -2.0, 0.0), dims=(0.25, 1.0, 0.15), yaw_rad=math.radians(-87.0)),
+            ]
+        })
+    ]
+    ang_rows = _hd_mod.check_heading_errors(angled_frames, seq_name, pkg_id, "Cuboid_SelfCheck", {})
+    assert len(ang_rows) == 1 and str(ang_rows[0]["tracking_id"]) == "904" and "parallel heading" in ang_rows[0]["message"], ang_rows
+    ang_fixed, ang_changed = autofix.align_object_heading(
+        json.loads(json.dumps(angled_frames[0][1]["object_list"][3])),
+        _make_mock_calib(),
+        {},
+        preferred_parallel_sign=1,
+    )
+    assert ang_changed is True
+    assert math.isclose(math.degrees(ang_fixed["pose_in_lidar_target"]["orientation"][2]), 93.0, abs_tol=0.1)
+    angled_frames[0][1]["object_list"][3] = ang_fixed
+    ang_after = _hd_mod.check_heading_errors(angled_frames, seq_name, pkg_id, "Cuboid_SelfCheck", {})
+    assert ang_after == [], ang_after
+
+    # Regression Test 2: Single speedbump flipping across frames (+88, +88, -88, +88 -> +92)
+    sb_frames = [
+        (1, {"object_list": [_make_obj(31, "parking_obstacle", "speedbump", (8.0, 0.0, 0.0), dims=(1.5, 4.0, 0.2), yaw_rad=math.radians(88.0))]}),
+        (2, {"object_list": [_make_obj(31, "parking_obstacle", "speedbump", (7.0, 0.0, 0.0), dims=(1.5, 4.0, 0.2), yaw_rad=math.radians(88.0))]}),
+        (3, {"object_list": [_make_obj(31, "parking_obstacle", "speedbump", (6.0, 0.0, 0.0), dims=(1.5, 4.0, 0.2), yaw_rad=math.radians(-88.0))]}),
+        (4, {"object_list": [_make_obj(31, "parking_obstacle", "speedbump", (5.0, 0.0, 0.0), dims=(1.5, 4.0, 0.2), yaw_rad=math.radians(88.0))]}),
+    ]
+    sb_rows = _hd_mod.check_heading_errors(sb_frames, seq_name, pkg_id, "Cuboid_SelfCheck", {})
+    assert len(sb_rows) == 1 and sb_rows[0]["frame"] == 3 and "parallel heading" in sb_rows[0]["message"], sb_rows
+    sb_fixed, sb_changed = autofix.align_object_heading(
+        json.loads(json.dumps(sb_frames[2][1]["object_list"][0])),
+        _make_mock_calib(),
+        {},
+        preferred_parallel_sign=1,
+    )
+    assert sb_changed is True
+    assert math.isclose(math.degrees(sb_fixed["pose_in_lidar_target"]["orientation"][2]), 92.0, abs_tol=0.1)
+    sb_frames[2][1]["object_list"][0] = sb_fixed
+    sb_after = _hd_mod.check_heading_errors(sb_frames, seq_name, pkg_id, "Cuboid_SelfCheck", {})
+    assert sb_after == [], sb_after
+
+    # Regression Test 3: Global Map (GM) file filtering matching ado.treed.ai iF(files)
+    from .checks.common import split_frame_files
+    gm_test_files = {
+        "PCD": [
+            {"fileId": "p0", "fileName": "0000_lidar.pcd", "directoryPath": "01_pcd"},
+            {"fileId": "p1", "fileName": "0001_lidar.pcd", "directoryPath": "01_pcd"},
+            {"fileId": "p2", "fileName": "0002_lidar.pcd", "directoryPath": "01_pcd"},
+            {"fileId": "pgm_dir", "fileName": "1000_map.pcd.gz", "directoryPath": "05_gm"},
+            {"fileId": "pgm_iso", "fileName": "2000_seq_000000.pcd", "directoryPath": "01_pcd"},
+        ],
+        "IMAGE": [
+            {"fileId": "im0", "fileName": "0000_IMG_Camera1.jpg"},
+            {"fileId": "im1", "fileName": "0001_IMG_Camera1.jpg"},
+            {"fileId": "im2", "fileName": "0002_IMG_Camera1.jpg"},
+        ],
+        "ANNOTATION": [
+            {"fileId": "a0", "fileName": "0000_lidar.json", "directoryPath": "04_ann"},
+            {"fileId": "a1", "fileName": "0001_lidar.json", "directoryPath": "04_ann"},
+            {"fileId": "a2", "fileName": "0002_lidar.json", "directoryPath": "04_ann"},
+            {"fileId": "agm_dir", "fileName": "1000_map.json", "directoryPath": "05_gm"},
+            {"fileId": "agm_iso", "fileName": "2000_seq_000000.json", "directoryPath": "04_ann"},
+        ],
+    }
+    fr_pcds, fr_anns = split_frame_files(gm_test_files)
+    assert [f["fileId"] for f in fr_pcds] == ["p0", "p1", "p2"], fr_pcds
+    assert [f["fileId"] for f in fr_anns] == ["a0", "a1", "a2"], fr_anns
+
 
 def check_server_security_and_cache():
     from . import server as srv

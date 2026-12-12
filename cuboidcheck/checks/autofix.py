@@ -21,6 +21,7 @@ from .common import (
     qrot as _qrot,
     resolve_live_files_map,
     safe_float,
+    split_frame_files,
 )
 from .ratio import normalize_sub_class
 from .heading import (
@@ -343,18 +344,22 @@ def _choose_rect_candidate(
             "valid": abs(yaw_deg) <= RECT_YAW_TOL_DEG,
         })
 
+    if preferred_parallel_sign in (1, -1):
+        par_cands = [
+            it
+            for it in evals
+            if PARALLEL_YAW_MIN_DEG <= abs(it["yaw_deg"]) <= PARALLEL_YAW_MAX_DEG
+        ]
+        par_signs = {(1 if it["head_vec"][1] >= 0.0 else -1) for it in par_cands}
+        if len(par_signs) >= 2:
+            chosen = max(par_cands, key=lambda it: it["head_vec"][1] * preferred_parallel_sign)
+            return chosen["u"], chosen["head_vec"]
+
     valid_items = [it for it in evals if it["valid"]]
     if len(valid_items) == 1:
         chosen = valid_items[0]
     elif len(valid_items) >= 2:
-        par_signs = {
-            (1 if it["head_vec"][1] >= 0.0 else -1)
-            for it in valid_items
-            if PARALLEL_YAW_MIN_DEG <= abs(it["yaw_deg"]) <= PARALLEL_YAW_MAX_DEG
-        }
-        if preferred_parallel_sign in (1, -1) and len(par_signs) >= 2:
-            chosen = max(valid_items, key=lambda it: it["head_vec"][1] * preferred_parallel_sign)
-        elif prev_head_vec is not None:
+        if prev_head_vec is not None:
             chosen = max(
                 valid_items,
                 key=lambda it: it["head_vec"][0] * prev_head_vec[0] + it["head_vec"][1] * prev_head_vec[1],
@@ -574,7 +579,9 @@ def align_object_heading(
     sub_raw = str(obj.get("sub_class") or "").strip().lower()
     sub_norm = normalize_sub_class(sub_raw, aliases)
     sub_key = sub_raw if sub_raw in ALL_HEADING_SUBS else sub_norm.lower()
-    if allowed_subs is not None and sub_key not in allowed_subs:
+    if allowed_subs is not None and sub_key not in allowed_subs and not (
+        sub_key == "bollard_u" and preferred_parallel_sign in (1, -1)
+    ):
         return obj, False
 
     pose_lidar = obj.get("pose_in_lidar") or {}
@@ -628,7 +635,7 @@ def align_object_heading(
                 preferred_parallel_sign=preferred_parallel_sign,
             )
             size_changed = size_changed or swapped
-    elif sub_key in RECTANGLE_HEADING_SUBS:
+    elif sub_key in RECTANGLE_HEADING_SUBS or (sub_key == "bollard_u" and preferred_parallel_sign in (1, -1)):
         delta_rad, new_L, new_W, swapped = _align_rect_axes(
             loc,
             ori,
@@ -742,8 +749,9 @@ def _resolve_sequence_annotations(client, raw_file_item):
         raise ValueError("No sequenceId or ANNOTATION file list found.")
 
     files = resolve_live_files_map(client, seq_id, raw_files_map)
+    _, frame_anns = split_frame_files(files)
     annotations = sorted(
-        files.get("ANNOTATION") or [],
+        frame_anns,
         key=lambda f: natural_sort_key(f.get("fileName", "")),
     )
     if not annotations:
@@ -825,11 +833,29 @@ def _apply_object_transform_across_sequence(
     }
 
 
+def _choose_parallel_sign_from_counts(info, seq_lr_counts):
+    """Pick +1 (Left) or -1 (Right) majority side with forward-validity check."""
+    lc, rc, l_fwd, r_fwd = info
+    if lc > rc:
+        maj = 1
+    elif rc > lc:
+        maj = -1
+    else:
+        sl, sr = seq_lr_counts
+        maj = 1 if sl >= sr else -1
+    maj_fwd = l_fwd if maj > 0 else r_fwd
+    opp_fwd = r_fwd if maj > 0 else l_fwd
+    if not maj_fwd and opp_fwd:
+        maj = -maj
+    return maj
+
+
 def _prepare_track_heading_plans(downloaded, target_tids, calib_data, aliases, allowed_subs):
     """Compute per-track head continuity seeds, pillar modes, synced sizes, and parallel-family majority."""
     l2t = (calib_data or {}).get("lidar_to_target")
     track_entries = {}
-    frame_par_counts = {}
+    frame_par_info = {}
+    track_par_info = {}
     seq_par_counts = {}
 
     for entry, frame_data, err in downloaded:
@@ -840,9 +866,11 @@ def _prepare_track_heading_plans(downloaded, target_tids, calib_data, aliases, a
             sub_raw = str(obj.get("sub_class") or "").strip().lower()
             sub_norm = normalize_sub_class(sub_raw, aliases)
             sub_key = sub_raw if sub_raw in ALL_HEADING_SUBS else sub_norm.lower()
-            if allowed_subs is not None and sub_key not in allowed_subs:
+            fam = parallel_heading_family(sub_key)
+            is_bollard_u_par = fam == "BOLLARD_U"
+            if allowed_subs is not None and sub_key not in allowed_subs and not is_bollard_u_par:
                 continue
-            if sub_key not in (RECTANGLE_HEADING_SUBS | PILLAR_HEADING_SUBS):
+            if sub_key not in (RECTANGLE_HEADING_SUBS | PILLAR_HEADING_SUBS) and not is_bollard_u_par:
                 continue
             pose_lidar = obj.get("pose_in_lidar") or {}
             loc = pose_lidar.get("location")
@@ -852,17 +880,28 @@ def _prepare_track_heading_plans(downloaded, target_tids, calib_data, aliases, a
             if not (loc and ori and len(ori) >= 4 and length is not None and width is not None):
                 continue
 
-            fam = parallel_heading_family(sub_key)
+            tid_raw = obj.get("tracking_id")
+            tid_str = "" if tid_raw is None else str(tid_raw).strip()
+
             if fam:
                 _, yaw_deg = _target_head_vec_and_yaw(ori, 0.0, l2t)
                 side = parallel_side_from_yaw(yaw_deg)
                 if side != 0:
-                    fc = frame_par_counts.setdefault((file_id, fam), [0, 0])
+                    is_fwd = abs(yaw_deg) <= RECT_YAW_TOL_DEG
+                    fc = frame_par_info.setdefault((file_id, fam), [0, 0, False, False])
                     fc[0 if side > 0 else 1] += 1
+                    if is_fwd:
+                        fc[2 if side > 0 else 3] = True
                     sc = seq_par_counts.setdefault(fam, [0, 0])
                     sc[0 if side > 0 else 1] += 1
+                    if tid_str and tid_str != "-1":
+                        tc = track_par_info.setdefault((tid_str, fam), [0, 0, False, False])
+                        tc[0 if side > 0 else 1] += 1
+                        if is_fwd:
+                            tc[2 if side > 0 else 3] = True
 
-            tid_str = "" if obj.get("tracking_id") is None else str(obj.get("tracking_id")).strip()
+            if is_bollard_u_par and (allowed_subs is not None and sub_key not in allowed_subs):
+                continue
             if tid_str not in target_tids:
                 continue
             track_entries.setdefault(tid_str, []).append({
@@ -874,14 +913,18 @@ def _prepare_track_heading_plans(downloaded, target_tids, calib_data, aliases, a
             })
 
     frame_parallel_signs = {}
-    for (file_id, fam), (lc, rc) in frame_par_counts.items():
-        if lc > rc:
-            frame_parallel_signs[(file_id, fam)] = 1
-        elif rc > lc:
-            frame_parallel_signs[(file_id, fam)] = -1
-        else:
-            sl, sr = seq_par_counts.get(fam, (0, 0))
-            frame_parallel_signs[(file_id, fam)] = 1 if sl >= sr else -1
+    for (file_id, fam), info in frame_par_info.items():
+        if info[0] > 0 and info[1] > 0:
+            frame_parallel_signs[(file_id, fam)] = _choose_parallel_sign_from_counts(
+                info, seq_par_counts.get(fam, (0, 0))
+            )
+
+    track_parallel_signs = {}
+    for (tid_str, fam), info in track_par_info.items():
+        if info[0] > 0 and info[1] > 0:
+            track_parallel_signs[tid_str] = _choose_parallel_sign_from_counts(
+                info, seq_par_counts.get(fam, (0, 0))
+            )
 
     track_modes = {}
     for tid_str, entries in track_entries.items():
@@ -936,7 +979,7 @@ def _prepare_track_heading_plans(downloaded, target_tids, calib_data, aliases, a
             side = round((med_L + med_W) / 2.0, 4)
             track_sync_size[tid_str] = (side, side)
 
-    return seeds, track_modes, track_sync_size, frame_parallel_signs
+    return seeds, track_modes, track_sync_size, frame_parallel_signs, track_parallel_signs
 
 
 def fix_heading_across_sequence(client, raw_file_item, tracking_ids, aliases=None, scope="tracking"):
@@ -958,6 +1001,7 @@ def fix_heading_across_sequence(client, raw_file_item, tracking_ids, aliases=Non
         "track_mode": {},
         "track_sync_size": {},
         "frame_parallel_signs": {},
+        "track_parallel_signs": {},
         "current_file_id": "",
     }
     seq_info = {"seq_name": "", "seq_id": ""}
@@ -1017,6 +1061,8 @@ def fix_heading_across_sequence(client, raw_file_item, tracking_ids, aliases=Non
                 if fam
                 else None
             )
+            if pref_par is None and tid_str:
+                pref_par = state["track_parallel_signs"].get(tid_str)
             transformed, changed = align_object_heading(
                 obj,
                 calib_data,
@@ -1037,13 +1083,14 @@ def fix_heading_across_sequence(client, raw_file_item, tracking_ids, aliases=Non
         return _transform
 
     def _on_downloaded(downloaded, target_tids):
-        seeds, track_modes, track_sync_size, frame_parallel_signs = _prepare_track_heading_plans(
+        seeds, track_modes, track_sync_size, frame_parallel_signs, track_parallel_signs = _prepare_track_heading_plans(
             downloaded, target_tids, state["calib"], resolved_aliases, allowed_subs
         )
         state["track_head"].update(seeds)
         state["track_mode"].update(track_modes)
         state["track_sync_size"].update(track_sync_size)
         state["frame_parallel_signs"].update(frame_parallel_signs)
+        state["track_parallel_signs"].update(track_parallel_signs)
 
     def _on_frame_start(entry):
         state["current_file_id"] = str((entry or {}).get("fileId") or "")

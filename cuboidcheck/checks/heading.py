@@ -89,6 +89,8 @@ def parallel_heading_family(sub_key: str):
         return "PILLAR"
     if s == "bollard_square":
         return "BOLLARD_SQUARE"
+    if s == "bollard_u":
+        return "BOLLARD_U"
     if s in ("no_park_sign_square", "no_parking_sign_square"):
         return "NO_PARKING_SIGN_SQUARE"
     if s == "parking_gate_body":
@@ -189,7 +191,13 @@ def _compute_hybrid_track_modes(frames, aliases, target_subs):
     return modes
 
 
-def _check_heading_rule_obj(obj, set_num, aliases, force_hybrid_mode=None):
+def _check_heading_rule_obj(
+    obj,
+    set_num,
+    aliases,
+    force_hybrid_mode=None,
+    exempt_parallel_yaw: bool = False,
+):
     """Check Parking Obstacle orientation/axis convention matching ToolOrg Alt+1/Alt+2/Alt+3 (and Hybrid Square)."""
     cat = obj.get("category") or ""
     sub_raw = str(obj.get("sub_class") or "").strip().lower()
@@ -206,6 +214,7 @@ def _check_heading_rule_obj(obj, set_num, aliases, force_hybrid_mode=None):
         return None
 
     yaw_deg = _wrap_deg(math.degrees(_extract_yaw_rad(obj)))
+    yaw_limit = PARALLEL_YAW_MAX_DEG if exempt_parallel_yaw else RECT_YAW_TOL_DEG
     issues = []
 
     if sub_key in CIRCLE_HEADING_SUBS:
@@ -233,17 +242,17 @@ def _check_heading_rule_obj(obj, set_num, aliases, force_hybrid_mode=None):
             elif sub_key == "bollard_square":
                 if length < width - RECT_AXIS_TOL_M:
                     issues.append(f"[{sub_norm}] L {_fn(length)}m < W {_fn(width)}m (long=L)")
-                if abs(yaw_deg) > RECT_YAW_TOL_DEG:
+                if abs(yaw_deg) > yaw_limit:
                     issues.append(f"[{sub_norm}] yaw {yaw_deg:.1f}° (out of ±90°, face +X)")
             else:
                 if length > width + RECT_AXIS_TOL_M:
                     issues.append(f"[{sub_norm}] L {_fn(length)}m > W {_fn(width)}m (Alt+3)")
-                if abs(yaw_deg) > RECT_YAW_TOL_DEG:
+                if abs(yaw_deg) > yaw_limit:
                     issues.append(f"[{sub_norm}] yaw {yaw_deg:.1f}° (out of ±90°, Alt+2/3)")
         else:
             if length > width + RECT_AXIS_TOL_M:
                 issues.append(f"[{sub_norm}] L {_fn(length)}m > W {_fn(width)}m (Alt+3)")
-            if abs(yaw_deg) > RECT_YAW_TOL_DEG:
+            if abs(yaw_deg) > yaw_limit:
                 issues.append(f"[{sub_norm}] yaw {yaw_deg:.1f}° (out of ±90°, Alt+2/3)")
 
     if not issues:
@@ -263,7 +272,13 @@ def _check_heading_rule_obj(obj, set_num, aliases, force_hybrid_mode=None):
     }
 
 
-def _check_pillar_heading_obj(obj, set_num, aliases, force_pillar_mode=None):
+def _check_pillar_heading_obj(
+    obj,
+    set_num,
+    aliases,
+    force_pillar_mode=None,
+    exempt_parallel_yaw: bool = False,
+):
     """Check pillar heading convention (Hybrid Alt+2 / Alt+3) for Addition Check Errors.
 
     Applies to `pillar`, `pillar_unknown`, `unknown_pillar` (`pillar_circle` remains governed
@@ -291,6 +306,7 @@ def _check_pillar_heading_obj(obj, set_num, aliases, force_pillar_mode=None):
         return None
 
     yaw_deg = _wrap_deg(math.degrees(_extract_yaw_rad(obj)))
+    yaw_limit = PARALLEL_YAW_MAX_DEG if exempt_parallel_yaw else RECT_YAW_TOL_DEG
     issues = []
     is_near_sq = (
         (force_pillar_mode == "pillar_square")
@@ -307,7 +323,7 @@ def _check_pillar_heading_obj(obj, set_num, aliases, force_pillar_mode=None):
             issues.append(
                 f"[{sub_norm}] L {_fn(length)}m > W {_fn(width)}m (swap L↔W ±90°)"
             )
-        if abs(yaw_deg) > RECT_YAW_TOL_DEG:
+        if abs(yaw_deg) > yaw_limit:
             issues.append(
                 f"[{sub_norm}] yaw {yaw_deg:.1f}° (out of ±90°, face +X)"
             )
@@ -472,33 +488,70 @@ def _check_vehicle_yaw_flips(frames, seq_name, package_id, package, aliases):
     return rows
 
 
-def _check_parallel_heading_consistency(
+def _has_forward_valid_item(items) -> bool:
+    """Return True if at least one item faces forward within ±RECT_YAW_TOL_DEG."""
+    return any(abs(it["yaw_deg"]) <= RECT_YAW_TOL_DEG for it in items)
+
+
+def _pick_parallel_majority_side(left_items, right_items, seq_lr_counts):
+    """Pick (+1 Left / -1 Right) majority side while verifying at least one forward-valid candidate."""
+    if len(left_items) > len(right_items):
+        maj_side = 1
+    elif len(right_items) > len(left_items):
+        maj_side = -1
+    else:
+        sl, sr = seq_lr_counts
+        maj_side = 1 if sl >= sr else -1
+
+    maj_items = left_items if maj_side > 0 else right_items
+    opp_items = right_items if maj_side > 0 else left_items
+    if not _has_forward_valid_item(maj_items) and _has_forward_valid_item(opp_items):
+        maj_side = -maj_side
+    return maj_side
+
+
+def _build_parallel_consistency_plan(
     frames,
-    seq_name,
-    package_id,
-    package,
     aliases,
     hybrid_track_modes,
     pillar_track_modes,
-    existing_rows,
 ):
-    """Flag minority-side objects when parallel-to-ego (±90°) objects of the same family split Left vs Right."""
+    """Analyze parallel-to-ego (±75°..105°) Parking Obstacles per frame and per continuous track.
+
+    Returns (exempt_keys, violations) where:
+    - exempt_keys: set of (frame, obj_idx) on the valid majority side so slight ±91°..105° drift
+      aligned with forward-valid peers is not falsely flagged as out of ±90°.
+    - violations: list of parallel consistency mismatches (per-frame split and per-track flip).
+    """
     frame_groups = {}
     seq_counts = {}
+    frame_rigid_yaws = {}
+    track_obs = {}
 
     for set_num, data in frames:
         if isinstance(data, dict) and data.get("_missing_frame"):
             continue
         f_num = int(set_num)
-        for obj in extract_object_list(data) or []:
+        rigid_map = frame_rigid_yaws.setdefault(f_num, {})
+        for obj_idx, obj in enumerate(extract_object_list(data) or []):
+            tid_raw = obj.get("tracking_id")
+            tid_str = "" if tid_raw is None else str(tid_raw).strip()
+            valid_tid = tid_str if (tid_str and tid_str != "-1") else None
+
             cat = obj.get("category") or ""
             sub_raw = str(obj.get("sub_class") or "").strip().lower()
             obj_cls = resolve_class(cat, sub_raw)
-            if obj_cls != "Parking Obstacle":
-                continue
-
             sub_norm = normalize_sub_class(sub_raw, aliases)
             sub_key = sub_raw if sub_raw in ALL_HEADING_SUBS else sub_norm.lower()
+            yaw_deg = _wrap_deg(math.degrees(_extract_yaw_rad(obj)))
+
+            if valid_tid and (
+                obj_cls == "Vehicle" or (obj_cls == "Parking Obstacle" and sub_key not in CIRCLE_HEADING_SUBS)
+            ):
+                rigid_map[valid_tid] = yaw_deg
+
+            if obj_cls != "Parking Obstacle":
+                continue
             if sub_key in (CIRCLE_HEADING_SUBS | SQUARE_HEADING_SUBS):
                 continue
             fam = parallel_heading_family(sub_key)
@@ -509,10 +562,6 @@ def _check_parallel_heading_consistency(
             width = safe_float(obj.get("width"))
             if length is None or width is None:
                 continue
-
-            tid_raw = obj.get("tracking_id")
-            tid_str = "" if tid_raw is None else str(tid_raw).strip()
-            valid_tid = tid_str if (tid_str and tid_str != "-1") else None
 
             if sub_key in HYBRID_SQUARE_TRACKING_SUBS or fam == "PILLAR":
                 mode = (
@@ -534,14 +583,16 @@ def _check_parallel_heading_consistency(
             elif length > width + RECT_AXIS_TOL_M:
                 continue
 
-            yaw_deg = _wrap_deg(math.degrees(_extract_yaw_rad(obj)))
             side = parallel_side_from_yaw(yaw_deg)
             if side == 0:
                 continue
 
             item = {
                 "frame": f_num,
+                "obj_idx": obj_idx,
+                "obj_key": (f_num, obj_idx),
                 "tid": "" if tid_raw is None else str(tid_raw),
+                "valid_tid": valid_tid,
                 "class": obj_cls,
                 "category": cat,
                 "sub_raw": sub_raw,
@@ -555,56 +606,98 @@ def _check_parallel_heading_consistency(
             frame_groups.setdefault((f_num, fam), []).append(item)
             sc = seq_counts.setdefault(fam, [0, 0])
             sc[0 if side > 0 else 1] += 1
+            if valid_tid:
+                track_obs.setdefault((valid_tid, fam), []).append(item)
 
-    row_index = {}
-    for row in existing_rows:
-        key = (int(row["frame"]), str(row["tracking_id"]), row["error_type"])
-        row_index[key] = row
+    exempt_keys = set()
+    split_frame_keys = set()
+    flagged_keys = set()
+    violations = []
 
-    for (f_num, fam), items in frame_groups.items():
+    # Rule A: Per-frame family majority consistency
+    for (_f_num, fam), items in frame_groups.items():
         left_items = [it for it in items if it["side"] > 0]
         right_items = [it for it in items if it["side"] < 0]
-        if not left_items or not right_items:
+        if left_items and right_items:
+            maj_side = _pick_parallel_majority_side(left_items, right_items, seq_counts.get(fam, (0, 0)))
+            maj_items = left_items if maj_side > 0 else right_items
+            min_items = right_items if maj_side > 0 else left_items
+            maj_cnt = len(maj_items)
+            min_cnt = len(min_items)
+            maj_lbl = "Left (+Y)" if maj_side > 0 else "Right (-Y)"
+
+            for it in items:
+                split_frame_keys.add(it["obj_key"])
+            if _has_forward_valid_item(maj_items):
+                for it in maj_items:
+                    exempt_keys.add(it["obj_key"])
+
+            for it in min_items:
+                side_lbl = "Left" if it["side"] > 0 else "Right"
+                flagged_keys.add(it["obj_key"])
+                violations.append({
+                    **it,
+                    "message": (
+                        f"[{it['sub_norm']}] parallel heading {it['yaw_deg']:.1f}° ({side_lbl}) "
+                        f"≠ majority {maj_lbl} ({maj_cnt} vs {min_cnt})"
+                    ),
+                })
+        elif len(items) >= 2 and _has_forward_valid_item(items):
+            for it in items:
+                exempt_keys.add(it["obj_key"])
+
+    # Rule B: Per-track temporal consistency (catches single-per-frame objects like speedbump)
+    for (valid_tid, fam), obs in track_obs.items():
+        obs_sorted = sorted(obs, key=lambda it: (it["frame"], it["obj_idx"]))
+        if len(obs_sorted) < 2:
             continue
 
-        if len(left_items) > len(right_items):
-            maj_side = 1
-        elif len(right_items) > len(left_items):
-            maj_side = -1
-        else:
-            sl, sr = seq_counts.get(fam, (0, 0))
-            maj_side = 1 if sl >= sr else -1
-
-        maj_cnt = len(left_items) if maj_side > 0 else len(right_items)
-        min_cnt = len(right_items) if maj_side > 0 else len(left_items)
-        maj_lbl = "Left (+Y)" if maj_side > 0 else "Right (-Y)"
-
-        for it in (right_items if maj_side > 0 else left_items):
-            side_lbl = "Left" if it["side"] > 0 else "Right"
-            msg = (
-                f"[{it['sub_norm']}] parallel heading {it['yaw_deg']:.1f}° ({side_lbl}) "
-                f"≠ majority {maj_lbl} ({maj_cnt} vs {min_cnt})"
-            )
-            r_key = (f_num, it["tid"], it["err_type"])
-            existing = row_index.get(r_key)
-            if existing is not None:
-                existing["message"] = f"{existing['message']} · {msg}"
+        runs = [[obs_sorted[0]]]
+        for cur in obs_sorted[1:]:
+            prev = runs[-1][-1]
+            frame_gap = cur["frame"] - prev["frame"]
+            scene_dyaw = abs(_estimate_scene_dyaw(prev["frame"], cur["frame"], frame_rigid_yaws, valid_tid))
+            if 0 < frame_gap <= 3 and scene_dyaw < 45.0:
+                runs[-1].append(cur)
             else:
-                new_row = {
-                    "package_id": package_id,
-                    "package": package,
-                    "sequence": seq_name,
-                    "frame": f_num,
-                    "tracking_id": it["tid"],
-                    "class": it["class"],
-                    "sub_class": it["sub_raw"],
-                    "class_subclass": format_class_subclass(it["category"], it["sub_raw"]),
-                    "error_type": it["err_type"],
-                    "message": msg,
-                    "camera": it["camera"],
-                }
-                existing_rows.append(new_row)
-                row_index[r_key] = new_row
+                runs.append([cur])
+
+        for run in runs:
+            if len(run) < 2:
+                continue
+            left_obs = [it for it in run if it["side"] > 0]
+            right_obs = [it for it in run if it["side"] < 0]
+            if left_obs and right_obs:
+                maj_side = _pick_parallel_majority_side(left_obs, right_obs, seq_counts.get(fam, (0, 0)))
+                maj_obs = left_obs if maj_side > 0 else right_obs
+                min_obs = right_obs if maj_side > 0 else left_obs
+                maj_cnt = len(maj_obs)
+                min_cnt = len(min_obs)
+                maj_lbl = "Left (+Y)" if maj_side > 0 else "Right (-Y)"
+
+                if _has_forward_valid_item(maj_obs):
+                    for it in maj_obs:
+                        if it["obj_key"] not in split_frame_keys and it["obj_key"] not in flagged_keys:
+                            exempt_keys.add(it["obj_key"])
+
+                for it in min_obs:
+                    if it["obj_key"] in split_frame_keys or it["obj_key"] in flagged_keys:
+                        continue
+                    side_lbl = "Left" if it["side"] > 0 else "Right"
+                    flagged_keys.add(it["obj_key"])
+                    violations.append({
+                        **it,
+                        "message": (
+                            f"[{it['sub_norm']}] parallel heading {it['yaw_deg']:.1f}° ({side_lbl}) "
+                            f"≠ track majority {maj_lbl} ({maj_cnt} vs {min_cnt} fr)"
+                        ),
+                    })
+            elif _has_forward_valid_item(run):
+                for it in run:
+                    if it["obj_key"] not in split_frame_keys and it["obj_key"] not in flagged_keys:
+                        exempt_keys.add(it["obj_key"])
+
+    return exempt_keys, violations
 
 
 def check_heading_errors(frames, seq_name, package_id, package, aliases):
@@ -612,18 +705,25 @@ def check_heading_errors(frames, seq_name, package_id, package, aliases):
 
     Consolidated under Heading Rule Check Errors:
     - Parking Obstacle base-shape rules (Alt+1/Alt+2/Alt+3 & Hybrid Smart Alt+2/Alt+3 for `*square*`)
-    - Parallel-to-ego (±90°) same-direction consistency per object family per frame
+    - Parallel-to-ego (±90°) same-direction consistency per object family per frame & per track
     - Pillar heading rules (`pillar`, `pillar_unknown`, `unknown_pillar`)
     - Vehicle sudden ~180° yaw flip anomaly (`vehicle_yaw_flip`)
     """
     hybrid_track_modes = _compute_hybrid_track_modes(frames, aliases, HYBRID_SQUARE_TRACKING_SUBS)
     pillar_track_modes = _compute_hybrid_track_modes(frames, aliases, PILLAR_HEADING_SUBS)
+    exempt_parallel_keys, parallel_violations = _build_parallel_consistency_plan(
+        frames, aliases, hybrid_track_modes, pillar_track_modes
+    )
 
     rows = []
+    row_by_obj_type = {}
     for set_num, data in frames:
         if isinstance(data, dict) and data.get("_missing_frame"):
             continue
-        for obj in extract_object_list(data) or []:
+        f_num = int(set_num)
+        for obj_idx, obj in enumerate(extract_object_list(data) or []):
+            obj_key = (f_num, obj_idx)
+            exempt_par = obj_key in exempt_parallel_keys
             tid_raw = obj.get("tracking_id")
             tid_str = "" if tid_raw is None else str(tid_raw).strip()
             valid_tid = tid_str if (tid_str and tid_str != "-1") else None
@@ -633,31 +733,47 @@ def check_heading_errors(frames, seq_name, package_id, package, aliases):
                 set_num,
                 aliases,
                 force_hybrid_mode=hybrid_track_modes.get(valid_tid) if valid_tid else None,
+                exempt_parallel_yaw=exempt_par,
             )
             if h_row is not None:
                 h_row.update(package_id=package_id, package=package, sequence=seq_name)
                 rows.append(h_row)
+                row_by_obj_type[(f_num, obj_idx, h_row["error_type"])] = h_row
 
             p_row = _check_pillar_heading_obj(
                 obj,
                 set_num,
                 aliases,
                 force_pillar_mode=pillar_track_modes.get(valid_tid) if valid_tid else None,
+                exempt_parallel_yaw=exempt_par,
             )
             if p_row is not None:
                 p_row.update(package_id=package_id, package=package, sequence=seq_name)
                 rows.append(p_row)
+                row_by_obj_type[(f_num, obj_idx, p_row["error_type"])] = p_row
 
-    _check_parallel_heading_consistency(
-        frames,
-        seq_name,
-        package_id,
-        package,
-        aliases,
-        hybrid_track_modes,
-        pillar_track_modes,
-        rows,
-    )
+    for pv in parallel_violations:
+        rk = (pv["frame"], pv["obj_idx"], pv["err_type"])
+        existing = row_by_obj_type.get(rk)
+        if existing is not None:
+            existing["message"] = f"{existing['message']} · {pv['message']}"
+        else:
+            new_row = {
+                "package_id": package_id,
+                "package": package,
+                "sequence": seq_name,
+                "frame": pv["frame"],
+                "tracking_id": pv["tid"],
+                "class": pv["class"],
+                "sub_class": pv["sub_raw"],
+                "class_subclass": format_class_subclass(pv["category"], pv["sub_raw"]),
+                "error_type": pv["err_type"],
+                "message": pv["message"],
+                "camera": pv["camera"],
+            }
+            rows.append(new_row)
+            row_by_obj_type[rk] = new_row
+
     rows.extend(_check_vehicle_yaw_flips(frames, seq_name, package_id, package, aliases))
 
     rows.sort(

@@ -5,6 +5,7 @@
   const ZFILTER_STORAGE_KEY = 'cvc_saved_zfilter';
   const CAM360_STORAGE_KEY = 'cvc_cam360_opts';
   const SESSION_CAM360_ENABLED_KEY = 'cvc_cam360_enabled';
+  const UNIFY_UNDO_MIGRATION_KEY = 'cvc_unify_undo_default_off_v26';
 
   const DEFAULT_BETTER = {
     smartFocus: true,
@@ -16,7 +17,7 @@
     simplifyEdit: true,
     smartMinId: true,
     dblRightClickPreview: true,
-    sizeUnifyUndo: true,
+    sizeUnifyUndo: false,
   };
 
   const DEFAULT_CAM360 = {
@@ -46,7 +47,7 @@
       simplifyEdit: o.simplifyEdit !== false,
       smartMinId: o.smartMinId !== false,
       dblRightClickPreview: o.dblRightClickPreview !== false,
-      sizeUnifyUndo: o.sizeUnifyUndo !== false,
+      sizeUnifyUndo: o.sizeUnifyUndo === true,
     };
   }
 
@@ -256,7 +257,7 @@
   document.addEventListener('DOMContentLoaded', () => {
     const verEl = $('extVersionLbl');
     if (verEl && chrome.runtime && chrome.runtime.getManifest) {
-      verEl.textContent = `v${chrome.runtime.getManifest().version || '1.0.23'}`;
+      verEl.textContent = `v${chrome.runtime.getManifest().version || '1.0.26'}`;
     }
 
     wireAccordions();
@@ -265,8 +266,15 @@
     renderCam360();
     refreshConnectedTabsLabel();
 
-    chrome.storage.local.get([BETTER_STORAGE_KEY, ZFILTER_STORAGE_KEY, CAM360_STORAGE_KEY], (data) => {
+    chrome.storage.local.get([BETTER_STORAGE_KEY, ZFILTER_STORAGE_KEY, CAM360_STORAGE_KEY, UNIFY_UNDO_MIGRATION_KEY], (data) => {
       betterOpts = normalizeBetterOpts(data && data[BETTER_STORAGE_KEY]);
+      if (!data || !data[UNIFY_UNDO_MIGRATION_KEY]) {
+        betterOpts.sizeUnifyUndo = false;
+        chrome.storage.local.set({
+          [BETTER_STORAGE_KEY]: { ...betterOpts },
+          [UNIFY_UNDO_MIGRATION_KEY]: true,
+        });
+      }
       savedZ = normalizeSavedZ(data && data[ZFILTER_STORAGE_KEY]);
       renderBetter();
       renderSavedZ(true);
