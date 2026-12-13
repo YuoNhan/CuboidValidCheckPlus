@@ -870,6 +870,9 @@ function runChecksForFiles(filesToCheck, opts) {
       }
       renderMetaPanel();
       renderModernResults();
+      if (typeof syncFrameFiltersToAdoBridge === 'function') {
+        syncFrameFiltersToAdoBridge();
+      }
       if (activeTab === 'old') {
         oldViewDirty = false;
         renderOldResults();

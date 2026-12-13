@@ -536,6 +536,201 @@ def check_extension_and_web_contracts():
                 raise AssertionError(f"Case-sensitive SVG [viewBox] CSS selector in {jf.name}")
         for jf in js_files:
             subprocess.run([node_bin, "--check", str(jf)], check=True)
+        audit_js = r"""
+const fs = require('fs');
+const path = require('path');
+function stripLiterals(code) {
+  let out = '';
+  let i = 0;
+  const n = code.length;
+  let prevSig = ';';
+  let prevWord = '';
+  const regexPrev = new Set(['=', '(', '[', ',', ':', '!', '&', '|', '?', ';', '{', '}', '\n', '+', '-', '*', '%', '~', '^', '<', '>']);
+  const regexWords = new Set(['return', 'typeof', 'void', 'delete', 'throw', 'case', 'in', 'of', 'else', 'yield', 'await', 'do', 'new']);
+  const tmplBraceStack = [];
+  function readTemplateTail() {
+    while (i < n && code[i] !== '`') {
+      if (code[i] === '\\') { i += 2; continue; }
+      if (code[i] === '$' && code[i + 1] === '{') {
+        i += 2;
+        out += ' + (';
+        tmplBraceStack.push(1);
+        prevSig = '(';
+        prevWord = '';
+        return;
+      }
+      if (code[i] === '\n') out += '\n';
+      i++;
+    }
+    if (code[i] === '`') i++;
+    out += ')';
+    prevSig = '"';
+    prevWord = '';
+  }
+  while (i < n) {
+    const ch = code[i];
+    const next = code[i + 1];
+    if (ch === '/' && next === '/') {
+      while (i < n && code[i] !== '\n') i++;
+      out += '\n';
+      prevSig = '\n';
+      prevWord = '';
+    } else if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < n && !(code[i] === '*' && code[i + 1] === '/')) {
+        if (code[i] === '\n') out += '\n';
+        i++;
+      }
+      i += 2;
+    } else if (ch === '"' || ch === "'") {
+      const q = ch;
+      i++;
+      out += '""';
+      while (i < n && code[i] !== q) {
+        if (code[i] === '\\') i += 2;
+        else {
+          if (code[i] === '\n') out += '\n';
+          i++;
+        }
+      }
+      i++;
+      prevSig = '"';
+      prevWord = '';
+    } else if (ch === '`') {
+      i++;
+      out += '(""';
+      readTemplateTail();
+    } else if (ch === '/' && (regexPrev.has(prevSig) || regexWords.has(prevWord))) {
+      i++;
+      let inClass = false;
+      while (i < n && code[i] !== '\n' && (inClass || code[i] !== '/')) {
+        if (code[i] === '\\') { i += 2; continue; }
+        if (code[i] === '[') inClass = true;
+        else if (code[i] === ']') inClass = false;
+        i++;
+      }
+      if (code[i] === '/') i++;
+      while (i < n && /[a-z]/i.test(code[i])) i++;
+      out += '""';
+      prevSig = '/';
+      prevWord = '';
+    } else if (/[A-Za-z_$]/.test(ch)) {
+      let w = ch;
+      i++;
+      while (i < n && /[\w$]/.test(code[i])) w += code[i++];
+      out += w;
+      prevSig = 'w';
+      prevWord = w;
+    } else {
+      if (tmplBraceStack.length) {
+        if (ch === '{') tmplBraceStack[tmplBraceStack.length - 1]++;
+        else if (ch === '}') {
+          tmplBraceStack[tmplBraceStack.length - 1]--;
+          if (tmplBraceStack[tmplBraceStack.length - 1] === 0) {
+            tmplBraceStack.pop();
+            out += ')';
+            i++;
+            readTemplateTail();
+            continue;
+          }
+        }
+      }
+      out += ch;
+      if (!/[ \t\r]/.test(ch)) { prevSig = ch; prevWord = ''; }
+      i++;
+    }
+  }
+  return out;
+}
+function collectVarNames(clean) {
+  const decls = new Set();
+  for (const m of clean.matchAll(/\bfunction\s+([A-Za-z_$][\w$]*)/g)) decls.add(m[1]);
+  for (const m of clean.matchAll(/\b(?:var|let|const)\s+/g)) {
+    let idx = m.index + m[0].length;
+    while (idx < clean.length && /[ \t]/.test(clean[idx])) idx++;
+    if (clean[idx] === '{' || clean[idx] === '[') {
+      const open = clean[idx], close = open === '{' ? '}' : ']';
+      let depth = 0, buf = '';
+      while (idx < clean.length) {
+        const c = clean[idx++];
+        if (c === open) depth++;
+        else if (c === close) { depth--; if (depth === 0) break; }
+        else buf += c;
+      }
+      for (const part of buf.split(',')) {
+        const tok = (open === '{' ? part.split(':').pop() : part).split('=')[0].trim().replace(/^\.\.\./, '');
+        if (/^[A-Za-z_$][\w$]*$/.test(tok)) decls.add(tok);
+      }
+      continue;
+    }
+    let dParen = 0, dCurly = 0, dBrack = 0, buf = '';
+    while (idx < clean.length) {
+      const c = clean[idx++];
+      if (dParen === 0 && dCurly === 0 && dBrack === 0 && (c === ';' || c === '\n')) break;
+      if (dParen === 0 && dCurly === 0 && dBrack === 0 && c === ',') {
+        const id = buf.trim().match(/^([A-Za-z_$][\w$]*)/);
+        if (id) decls.add(id[1]);
+        buf = '';
+        continue;
+      }
+      if (c === '(') dParen++; else if (c === ')' && dParen > 0) dParen--;
+      else if (c === '{') dCurly++; else if (c === '}' && dCurly > 0) dCurly--;
+      else if (c === '[') dBrack++; else if (c === ']' && dBrack > 0) dBrack--;
+      buf += c;
+    }
+    const id = buf.trim().match(/^([A-Za-z_$][\w$]*)/);
+    if (id) decls.add(id[1]);
+  }
+  for (const m of clean.matchAll(/\bfunction(?:\s+[A-Za-z_$][\w$]*)?\s*\(([^)]*)\)/g)) {
+    for (const p of m[1].split(',')) {
+      const tok = p.replace(/[{}[\]]/g, ' ').split(':')[0].split('=')[0].trim();
+      for (const id of tok.matchAll(/[A-Za-z_$][\w$]*/g)) decls.add(id[0]);
+    }
+  }
+  for (const m of clean.matchAll(/\(([^()]*)\)\s*=>/g)) {
+    for (const p of m[1].split(',')) {
+      const tok = p.replace(/[{}[\]]/g, ' ').split(':')[0].split('=')[0].trim();
+      for (const id of tok.matchAll(/[A-Za-z_$][\w$]*/g)) decls.add(id[0]);
+    }
+  }
+  for (const m of clean.matchAll(/\b([A-Za-z_$][\w$]*)\s*=>/g)) decls.add(m[1]);
+  for (const m of clean.matchAll(/\bcatch\s*\(\s*([A-Za-z_$][\w$]*)\s*\)/g)) decls.add(m[1]);
+  return decls;
+}
+const builtins = new Set([
+  'if','else','for','while','do','switch','case','break','continue','return','throw','try','catch','finally',
+  'new','typeof','instanceof','in','void','delete','true','false','null','undefined','NaN','Infinity','this',
+  'var','let','const','function','default','of','async','await','arguments','class','extends','super','static',
+  'window','document','location','navigator','localStorage','sessionStorage','console','history','screen',
+  'setTimeout','clearTimeout','setInterval','clearInterval','requestAnimationFrame','cancelAnimationFrame',
+  'fetch','FormData','Blob','FileReader','URL','URLSearchParams','AbortController','Promise','Error','TypeError',
+  'Object','Array','String','Number','Boolean','Math','Date','JSON','RegExp','Map','Set','Symbol',
+  'isNaN','isFinite','parseInt','parseFloat','encodeURIComponent','decodeURIComponent',
+  'Event','CustomEvent','HTMLElement','Node','MutationObserver','ResizeObserver','alert','confirm','prompt',
+  'queueMicrotask','atob','btoa','performance','chrome','crypto','HTMLSelectElement','HTMLInputElement',
+  'MouseEvent','PointerEvent','KeyboardEvent','WheelEvent','TextDecoder','ArrayBuffer','RangeError','SyntaxError'
+]);
+const root = process.argv[1];
+const groups = [['web/js', fs.readdirSync(path.join(root, 'web/js')).filter(f => f.endsWith('.js')).sort().map(f => path.join(root, 'web/js', f))]];
+for (const f of fs.readdirSync(path.join(root, 'extension')).filter(f => f.endsWith('.js')).sort()) {
+  groups.push(['extension/' + f, [path.join(root, 'extension', f)]]);
+}
+for (const [label, paths] of groups) {
+  const clean = stripLiterals(paths.map(p => fs.readFileSync(p, 'utf8')).join('\n'));
+  const decls = collectVarNames(clean);
+  const bad = [];
+  for (const m of clean.matchAll(/(?<![.\w$])([A-Za-z_$][\w$]*)\b(?!\s*:)/g)) {
+    const id = m[1];
+    if ((id === 'get' || id === 'set') && /^\s*\([^)]*\)\s*\{/.test(clean.slice(m.index + id.length))) continue;
+    if (!decls.has(id) && !builtins.has(id)) bad.push(id);
+  }
+  if (bad.length) {
+    console.error(label + ': undeclared identifiers: ' + [...new Set(bad)].join(', '));
+    process.exit(1);
+  }
+}
+"""
+        subprocess.run([node_bin, "-e", audit_js, str(ROOT)], check=True)
         return len(js_files)
     return 0
 

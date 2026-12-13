@@ -1333,7 +1333,10 @@
   }
 
   function getActiveSeqFilterEntry() {
-    const seq = String(latestSnapshot.sequenceName || '').trim().toLowerCase();
+    let seq = String(latestSnapshot.sequenceName || '').trim().toLowerCase();
+    if (!seq && D && typeof D.readAdoState === 'function') {
+      seq = String((D.readAdoState() && D.readAdoState().sequenceName) || '').trim().toLowerCase();
+    }
     if (!seq || !appliedFiltersMap || typeof appliedFiltersMap !== 'object') return null;
     return appliedFiltersMap[seq] || null;
   }
@@ -1345,7 +1348,7 @@
       for (const n of filterEntry.excludedNums) excluded.add(Number(n));
       return excluded;
     }
-    if (filterEntry.totalFrames === 0 && filterEntry.appliedText && Array.isArray(filterEntry.checkNums) && totalFrames > 0) {
+    if (filterEntry.appliedText && Array.isArray(filterEntry.checkNums) && filterEntry.checkNums.length > 0 && totalFrames > 0) {
       const checkSet = new Set(filterEntry.checkNums.map(Number));
       for (let f = 1; f <= totalFrames; f++) {
         if (!checkSet.has(f)) excluded.add(f);
@@ -2388,6 +2391,7 @@
         appliedFiltersMap = data[FRAME_FILTERS_STORAGE_KEY];
       }
       ensureRootDom();
+      setupObservers();
       if (!enabled) {
         hideSimplifyUi();
       } else {

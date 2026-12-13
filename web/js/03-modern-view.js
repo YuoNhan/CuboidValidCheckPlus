@@ -112,6 +112,7 @@ function applyDoneForSequence(targetSeq, rawFileName) {
       var appliedChanged = false;
       if (draftTrim && (!draftParsed.active || draftParsed.valid) && draftTrim !== String(gf.appliedText || '').trim()) {
         gf.appliedText = draftTrim;
+        gf.updatedAt = Date.now();
         appliedChanged = true;
       }
       var bd = computeSequenceFrameBreakdown(targetSeq);
@@ -1655,6 +1656,7 @@ function renderFilterFrameProcess() {
       return;
     }
     gf.appliedText = draft;
+    gf.updatedAt = Date.now();
     saveModernStateBySeq();
     if (typeof syncFrameFiltersToAdoBridge === 'function') syncFrameFiltersToAdoBridge();
     refreshStatusAndPills();

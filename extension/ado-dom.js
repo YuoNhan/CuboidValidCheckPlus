@@ -352,13 +352,14 @@
 
   function setNativeSelectValue(sel, value) {
     if (!sel) return false;
+    const strVal = String(value);
     const proto = Object.getPrototypeOf(sel);
     const desc = (proto && Object.getOwnPropertyDescriptor(proto, 'value'))
       || Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
     if (desc && typeof desc.set === 'function') {
-      desc.set.call(sel, value);
+      desc.set.call(sel, strVal);
     } else {
-      sel.value = value;
+      sel.value = strVal;
     }
     sel.dispatchEvent(new Event('change', { bubbles: true }));
     return true;

@@ -12,8 +12,8 @@ const SESSION_CAM360_ENABLED_KEY = 'cvc_cam360_enabled';
 const FRAME_FILTERS_STORAGE_KEY = 'cvc_applied_frame_filters';
 const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.0.27';
 
-const CVC_SENDER_ORIGIN_RE = /^http:\/\/(127\.0\.0\.1|localhost):5050\//;
-const ADO_SENDER_ORIGIN_RE = /^https:\/\/ado\.treed\.ai\//;
+const CVC_SENDER_ORIGIN_RE = /^http:\/\/(127\.0\.0\.1|localhost):5050(?:\/|$)/;
+const ADO_SENDER_ORIGIN_RE = /^https:\/\/ado\.treed\.ai(?:\/|$)/;
 
 function getSenderUrl(sender) {
   return String((sender && ((sender.tab && sender.tab.url) || sender.url)) || '');
@@ -113,9 +113,22 @@ async function parseVivaldiGroup(tab, stackLabels) {
   return { groupId, groupTitle, groupColor };
 }
 
+function isAdoTabUrl(tab, { allowPending = true } = {}) {
+  if (!tab) return false;
+  const cur = String(tab.url || '');
+  if (cur.startsWith(ADO_HOME_URL)) return true;
+  if (allowPending) {
+    const pending = String(tab.pendingUrl || '');
+    if (pending.startsWith(ADO_HOME_URL) && (!cur || cur === 'about:blank')) {
+      return true;
+    }
+  }
+  return false;
+}
+
 async function focusVivaldiTab(tabId) {
   const tab = await chrome.tabs.get(tabId);
-  if (!tab || !String(tab.url || '').startsWith(ADO_HOME_URL)) {
+  if (!isAdoTabUrl(tab, { allowPending: true })) {
     throw new Error('Target tab is not an https://ado.treed.ai/ page.');
   }
   if (typeof tab.windowId === 'number') {
@@ -218,16 +231,26 @@ function sendTabMessageWithTimeout(tabId, message, timeoutMs = 1000) {
 
 async function ensureAdoContentScript(tabId) {
   const tab = await chrome.tabs.get(tabId);
-  if (!tab || !String(tab.url || '').startsWith(ADO_HOME_URL)) {
+  if (!isAdoTabUrl(tab, { allowPending: true })) {
     throw new Error('Target tab is not an https://ado.treed.ai/ page.');
   }
   if (tab.discarded) {
     await focusVivaldiTab(tabId);
     await waitForTabComplete(tabId, 25000);
     await sleep(500);
+    const liveTab = await chrome.tabs.get(tabId);
+    if (!isAdoTabUrl(liveTab, { allowPending: false })) {
+      throw new Error('Target tab is not an https://ado.treed.ai/ page.');
+    }
   } else if (tab.status !== 'complete') {
     await waitForTabComplete(tabId, 25000);
     await sleep(500);
+    const liveTab = await chrome.tabs.get(tabId);
+    if (!isAdoTabUrl(liveTab, { allowPending: false })) {
+      throw new Error('Target tab is not an https://ado.treed.ai/ page.');
+    }
+  } else if (!isAdoTabUrl(tab, { allowPending: false })) {
+    throw new Error('Target tab is not an https://ado.treed.ai/ page.');
   }
 
   let ping = await sendTabMessageWithTimeout(tabId, { action: 'ado_ping' }, 1200);
@@ -584,6 +607,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const payload = msg.payload && typeof msg.payload === 'object' ? msg.payload : {};
       const incoming = payload.filters && typeof payload.filters === 'object' ? payload.filters : {};
       const syncedSeqs = Array.isArray(payload.syncedSequences) ? payload.syncedSequences : [];
+      const activeSeqs = new Set(
+        (Array.isArray(payload.activeSequences) ? payload.activeSequences : [])
+          .map((s) => String(s || '').trim().toLowerCase())
+          .filter(Boolean)
+      );
       const curData = await chrome.storage.local.get(FRAME_FILTERS_STORAGE_KEY).catch(() => ({}));
       const nextFilters = (curData && curData[FRAME_FILTERS_STORAGE_KEY] && typeof curData[FRAME_FILTERS_STORAGE_KEY] === 'object')
         ? { ...curData[FRAME_FILTERS_STORAGE_KEY] }
@@ -598,20 +626,39 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       for (const [k, val] of Object.entries(incoming)) {
         const low = String(k || '').trim().toLowerCase();
         if (!low || !val || typeof val !== 'object') continue;
+        const prev = nextFilters[low];
+        const nextApplied = String(val.appliedText || '');
+        const nextTotal = Number(val.totalFrames) || 0;
+        const nextChecks = Array.isArray(val.checkNums) ? val.checkNums : [];
+        const nextExcl = Array.isArray(val.excludedNums) ? val.excludedNums : [];
+        const changed = !prev
+          || String(prev.appliedText || '') !== nextApplied
+          || Number(prev.totalFrames || 0) !== nextTotal
+          || JSON.stringify(prev.excludedNums || []) !== JSON.stringify(nextExcl);
+        const tsCandidate = Number(val.updatedAt) || 0;
+        const prevTs = prev ? (Number(prev.updatedAt) || 0) : 0;
+        const nextUpdatedAt = activeSeqs.has(low)
+          ? Math.max(prevTs, tsCandidate || Date.now())
+          : (changed ? (tsCandidate || Date.now()) : (prevTs || tsCandidate));
         nextFilters[low] = {
           sequenceName: String(val.sequenceName || k),
-          appliedText: String(val.appliedText || ''),
-          totalFrames: Number(val.totalFrames) || 0,
-          checkNums: Array.isArray(val.checkNums) ? val.checkNums : [],
-          excludedNums: Array.isArray(val.excludedNums) ? val.excludedNums : [],
-          updatedAt: Number(val.updatedAt) || Date.now(),
+          appliedText: nextApplied,
+          totalFrames: nextTotal,
+          checkNums: nextChecks,
+          excludedNums: nextExcl,
+          updatedAt: nextUpdatedAt,
         };
       }
 
       const filterEntries = Object.entries(nextFilters);
-      if (filterEntries.length > 100) {
-        filterEntries.sort((a, b) => (Number(b[1] && b[1].updatedAt) || 0) - (Number(a[1] && a[1].updatedAt) || 0));
-        const keep = new Set(filterEntries.slice(0, 100).map(([k]) => k));
+      if (filterEntries.length > 500) {
+        filterEntries.sort((a, b) => {
+          const aAct = activeSeqs.has(a[0]) ? 1 : 0;
+          const bAct = activeSeqs.has(b[0]) ? 1 : 0;
+          if (aAct !== bAct) return bAct - aAct;
+          return (Number(b[1] && b[1].updatedAt) || 0) - (Number(a[1] && a[1].updatedAt) || 0);
+        });
+        const keep = new Set(filterEntries.slice(0, 500).map(([k]) => k));
         for (const k of Object.keys(nextFilters)) {
           if (!keep.has(k)) delete nextFilters[k];
         }

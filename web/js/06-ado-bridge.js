@@ -52,30 +52,45 @@ function sendAdoBridgeRequest(action, payload, timeoutMs) {
 function buildAppliedFrameFiltersPayload() {
   var filters = {};
   var syncedSequences = [];
+  var activeSequences = [];
   var seen = Object.create(null);
+  var activeSeen = Object.create(null);
+  var stateByLow = Object.create(null);
 
-  function addSeqKey(seqName) {
+  if (typeof modernStateBySeq === 'object' && modernStateBySeq) {
+    Object.keys(modernStateBySeq).forEach(function (k) {
+      var lowK = String(k || '').trim().toLowerCase();
+      if (lowK) stateByLow[lowK] = modernStateBySeq[k];
+    });
+  }
+
+  function addSeqKey(seqName, isActive) {
     var k = String(seqName || '').trim();
     if (!k || k === '__default__') return;
     var low = k.toLowerCase();
+    if (isActive && !activeSeen[low]) {
+      activeSeen[low] = true;
+      activeSequences.push(low);
+    }
     if (seen[low]) return;
     seen[low] = k;
     syncedSequences.push(low);
   }
 
-  if (typeof selectedSequence === 'string' && selectedSequence) addSeqKey(selectedSequence);
+  if (typeof selectedSequence === 'string' && selectedSequence) addSeqKey(selectedSequence, true);
   if (Array.isArray(sequenceList)) {
     for (var i = 0; i < sequenceList.length; i++) {
-      if (sequenceList[i] && sequenceList[i].sequence_name) addSeqKey(sequenceList[i].sequence_name);
+      if (sequenceList[i] && sequenceList[i].sequence_name) addSeqKey(sequenceList[i].sequence_name, true);
     }
   }
   if (typeof modernStateBySeq === 'object' && modernStateBySeq) {
-    Object.keys(modernStateBySeq).forEach(addSeqKey);
+    Object.keys(modernStateBySeq).forEach(function (k) { addSeqKey(k, false); });
   }
 
+  var nowTs = Date.now();
   Object.keys(seen).forEach(function (low) {
     var origName = seen[low];
-    var entry = typeof modernStateBySeq === 'object' && modernStateBySeq ? modernStateBySeq[origName] : null;
+    var entry = (typeof modernStateBySeq === 'object' && modernStateBySeq && modernStateBySeq[origName]) || stateByLow[low] || null;
     var gf = entry && entry.globalFilter;
     var appliedText = gf && typeof gf.appliedText === 'string' ? gf.appliedText.trim() : '';
     if (!appliedText) return;
@@ -95,17 +110,18 @@ function buildAppliedFrameFiltersPayload() {
         if (!checkSet[f]) excludedNums.push(f);
       }
     }
+    var storedTs = (gf && typeof gf.updatedAt === 'number' && !isNaN(gf.updatedAt)) ? gf.updatedAt : 0;
     filters[low] = {
       sequenceName: origName,
       appliedText: appliedText,
       totalFrames: totalFrames,
       checkNums: checkNums,
       excludedNums: excludedNums,
-      updatedAt: Date.now(),
+      updatedAt: activeSeen[low] ? Math.max(nowTs, storedTs) : storedTs,
     };
   });
 
-  return { filters: filters, syncedSequences: syncedSequences };
+  return { filters: filters, syncedSequences: syncedSequences, activeSequences: activeSequences };
 }
 
 function syncFrameFiltersToAdoBridge() {
@@ -139,24 +155,24 @@ function resolvePackageIdForSequence(seqName, pkgIdHint, pkgNameHint) {
     return String(pkgIdHint).trim().toLowerCase();
   }
   var seqMeta = sequenceList.filter(function (s) { return s && s.sequence_name === seqName; })[0];
-  if (seqMeta && seqMeta.package_id && uuidRe.test(String(seqMeta.package_id).trim())) {
+  if (seqMeta && seqMeta.package_id && isUuid(seqMeta.package_id)) {
     return String(seqMeta.package_id).trim().toLowerCase();
   }
   var raw = findRawFileForSequence(seqName);
   if (raw && raw.data) {
     var pl = (raw.data.payload && typeof raw.data.payload === 'object') ? raw.data.payload : raw.data;
-    if (pl && pl.packageId && uuidRe.test(String(pl.packageId).trim())) {
+    if (pl && pl.packageId && isUuid(pl.packageId)) {
       return String(pl.packageId).trim().toLowerCase();
     }
   }
   var nameCandidate = pkgNameHint || (seqMeta && seqMeta.package_name) || '';
   if (nameCandidate) {
     var matched = findTaskMatch(nameCandidate);
-    if (matched && matched.package_id && uuidRe.test(matched.package_id)) {
+    if (matched && matched.package_id && isUuid(matched.package_id)) {
       return matched.package_id.toLowerCase();
     }
   }
-  if (selectedTaskObj && selectedTaskObj.package_id && uuidRe.test(selectedTaskObj.package_id)) {
+  if (selectedTaskObj && selectedTaskObj.package_id && isUuid(selectedTaskObj.package_id)) {
     return selectedTaskObj.package_id.toLowerCase();
   }
   return '';

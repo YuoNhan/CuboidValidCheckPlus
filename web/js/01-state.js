@@ -407,6 +407,9 @@ function preserveOnlyGlobalFilterForSeq(seqName) {
         excludeText: String(entry.globalFilter.excludeText || ''),
         filterInputText: String(entry.globalFilter.filterInputText || ''),
         appliedText: String(entry.globalFilter.appliedText || ''),
+        updatedAt: (typeof entry.globalFilter.updatedAt === 'number' && !isNaN(entry.globalFilter.updatedAt))
+          ? entry.globalFilter.updatedAt
+          : 0,
       },
     };
   } else {

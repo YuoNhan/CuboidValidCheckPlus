@@ -828,7 +828,6 @@ function renderReverseSeqDropdown() {
 function runReverseSequenceSearch(query, opts) {
   opts = opts || {};
   var q = String(query || '').trim();
-  reverseSearchQuery = q;
   reverseSearchError = '';
   if (!q) {
     reverseSearchMatches = [];
