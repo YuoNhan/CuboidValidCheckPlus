@@ -4,6 +4,17 @@
   if (window.__CVC_ADO_SIMPLIFY_LOADED__) return;
   window.__CVC_ADO_SIMPLIFY_LOADED__ = true;
 
+  const D = window.__CVC_ADO_DOM__;
+  if (!D) return;
+
+  const {
+    normalizeSavedZ,
+    isVisible,
+    setNativeSelectValue,
+    isAsideCollapsed,
+    isJumpLocked,
+  } = D;
+
   const BETTER_STORAGE_KEY = 'cvc_better_opts';
   const ZFILTER_STORAGE_KEY = 'cvc_saved_zfilter';
   const OPACITY_STORAGE_KEY = 'cvc_simplify_opacity';
@@ -46,42 +57,18 @@
   let ensureTabCooldownAt = 0;
   let nativeZCooldownAt = 0;
   let persistZTimer = 0;
-  let mainCamObservedEl = null;
-
-  function normalizeSavedZ(raw) {
-    const o = raw && typeof raw === 'object' ? raw : {};
-    const minZ = typeof o.minZ === 'number' && Number.isFinite(o.minZ) ? o.minZ : null;
-    const maxZ = typeof o.maxZ === 'number' && Number.isFinite(o.maxZ) ? o.maxZ : null;
-    return {
-      enabled: Boolean(o.enabled && minZ !== null && maxZ !== null && minZ < maxZ),
-      minZ,
-      maxZ,
-    };
-  }
+  let obsAsideEl = null;
+  let obsAside = null;
+  let obsMainEl = null;
+  let obsMain = null;
+  let obsResize = null;
+  let obsTbEl = null;
+  let obsTb = null;
 
   function clampOpacity(v) {
     const num = Number(v);
     if (!Number.isFinite(num)) return 0.94;
     return Math.min(1, Math.max(0.25, num));
-  }
-
-  function isVisible(el) {
-    if (!el || !el.isConnected) return false;
-    const st = window.getComputedStyle(el);
-    if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
-    const r = el.getBoundingClientRect();
-    return r.width > 0 && r.height > 0;
-  }
-
-  function setNativeSelectValue(selEl, val) {
-    if (!selEl) return;
-    const desc = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value');
-    if (desc && typeof desc.set === 'function') {
-      desc.set.call(selEl, String(val));
-    } else {
-      selEl.value = String(val);
-    }
-    selEl.dispatchEvent(new Event('change', { bubbles: true }));
   }
 
   function setNativeInputValue(inpEl, val, triggerChange = true) {
@@ -1017,18 +1004,7 @@
     return cachedPcdEl;
   }
 
-  function isAsideCollapsed() {
-    const aside = document.querySelector('aside');
-    if (!aside) return false;
-    if (aside.getAttribute('aria-hidden') === 'true') return true;
-    return aside.getBoundingClientRect().width <= 2;
-  }
-
   let mainObsDebounceTimer = 0;
-
-  function isJumpLocked() {
-    return document.documentElement.dataset.cvcJumpInProgress === '1';
-  }
 
   function ensureAsideObjectsTabActive() {
     if (isJumpLocked()) return;
@@ -1435,9 +1411,11 @@
     if (!settingsBtn) return;
     settingsBtn.click();
     window.setTimeout(() => {
+      if (isJumpLocked()) return;
       const liveAside = document.querySelector('aside');
       if (liveAside) clickTargetBtn(liveAside);
       window.setTimeout(() => {
+        if (isJumpLocked()) return;
         const a2 = document.querySelector('aside');
         if (!a2) return;
         if (collapsedNow) {
@@ -1803,7 +1781,12 @@
           'cvc-se-size-chip' +
           (d.violated ? ' is-violated' : d.exempt ? ' is-exempt' : d.linked ? ' is-linked' : '');
         if (d.title) chip.title = d.title;
-        chip.innerHTML = `<b>${d.axis}</b><span>${d.value}</span>`;
+        const axisEl = document.createElement('b');
+        axisEl.textContent = String(d.axis ?? '');
+        const valSpan = document.createElement('span');
+        valSpan.textContent = String(d.value ?? '');
+        chip.appendChild(axisEl);
+        chip.appendChild(valSpan);
         sizeRowEl.appendChild(chip);
       }
 
@@ -2179,22 +2162,44 @@
         applyMiniZRange(curMin, curMax, true, false);
       }, { passive: false });
     }
+  }
 
-    document.addEventListener('pointerdown', (e) => {
-      const searchWrap = root.querySelector('#cvc-se-search-wrap');
-      const frameBar = root.querySelector('#cvc-se-frame-bar');
-      if (searchDropdownOpen && searchWrap && !searchWrap.contains(e.target)) {
-        searchDropdownOpen = false;
-        renderSearchDropdown(root);
-      }
-      if (frameMenuOpen && frameBar && !frameBar.contains(e.target)) {
-        frameMenuOpen = false;
-        frameBar.classList.remove('is-open');
-      }
-    }, true);
+  document.addEventListener('pointerdown', (e) => {
+    const root = document.getElementById(ROOT_ID);
+    if (!root) return;
+    const searchWrap = root.querySelector('#cvc-se-search-wrap');
+    const frameBar = root.querySelector('#cvc-se-frame-bar');
+    if (searchDropdownOpen && searchWrap && !searchWrap.contains(e.target)) {
+      searchDropdownOpen = false;
+      renderSearchDropdown(root);
+    }
+    if (frameMenuOpen && frameBar && !frameBar.contains(e.target)) {
+      frameMenuOpen = false;
+      frameBar.classList.remove('is-open');
+    }
+  }, true);
+
+  function hideSimplifyUi() {
+    searchDropdownOpen = false;
+    frameMenuOpen = false;
+    const root = document.getElementById(ROOT_ID);
+    if (!root) return;
+    const hudEl = root.querySelector('#cvc-se-hud');
+    const stackEl = root.querySelector('#cvc-se-bottom-stack');
+    const barEl = root.querySelector('#cvc-se-frame-bar');
+    if (hudEl) hudEl.classList.remove('is-visible');
+    if (stackEl) stackEl.classList.remove('is-visible');
+    if (barEl) {
+      barEl.classList.remove('is-visible');
+      barEl.classList.remove('is-open');
+    }
   }
 
   function renderAll() {
+    if (!enabled) {
+      hideSimplifyUi();
+      return;
+    }
     if (isJumpLocked()) return;
     const root = ensureRootDom();
     const pcdEl = findPcdViewportEl();
@@ -2204,7 +2209,7 @@
   }
 
   function scheduleRender() {
-    if (isJumpLocked() || renderRafId) return;
+    if (!enabled || isJumpLocked() || renderRafId) return;
     renderRafId = window.requestAnimationFrame(() => {
       renderRafId = 0;
       renderAll();
@@ -2212,10 +2217,10 @@
   }
 
   function scheduleSnapshotRequest() {
-    if (isJumpLocked() || snapRafId) return;
+    if (!enabled || isJumpLocked() || snapRafId) return;
     snapRafId = window.requestAnimationFrame(() => {
       snapRafId = 0;
-      if (!isJumpLocked()) {
+      if (enabled && !isJumpLocked()) {
         window.dispatchEvent(new CustomEvent('cvc-simplify-request-state'));
       }
     });
@@ -2224,12 +2229,12 @@
   window.addEventListener('cvc-simplify-state', (ev) => {
     if (ev && ev.detail && typeof ev.detail === 'object') {
       latestSnapshot = ev.detail;
-      if (!isJumpLocked()) scheduleRender();
+      if (enabled && !isJumpLocked()) scheduleRender();
     }
   });
 
   window.addEventListener('cvc-simplify-force-sync', () => {
-    if (isJumpLocked()) return;
+    if (!enabled || isJumpLocked()) return;
     scheduleSnapshotRequest();
     scheduleRender();
   });
@@ -2238,55 +2243,76 @@
     const aside = document.querySelector('aside');
     const main = document.querySelector('main');
 
-    if (aside) {
-      const asideObs = new MutationObserver(() => {
-        if (!isJumpLocked()) scheduleRender();
-      });
-      asideObs.observe(aside, {
-        childList: true,
-        subtree: true,
-        characterData: true,
-        attributes: true,
-        attributeFilter: ['aria-hidden', 'style', 'class', 'disabled', 'aria-pressed'],
-      });
-      aside.addEventListener('transitionend', () => {
-        if (!isJumpLocked()) scheduleRender();
-      });
+    if (aside !== obsAsideEl) {
+      if (obsAside) {
+        obsAside.disconnect();
+        obsAside = null;
+      }
+      obsAsideEl = aside || null;
+      if (aside) {
+        obsAside = new MutationObserver(() => {
+          if (enabled && !isJumpLocked()) scheduleRender();
+        });
+        obsAside.observe(aside, {
+          childList: true,
+          subtree: true,
+          characterData: true,
+          attributes: true,
+          attributeFilter: ['aria-hidden', 'style', 'class', 'disabled', 'aria-pressed'],
+        });
+        aside.addEventListener('transitionend', () => {
+          if (enabled && !isJumpLocked()) scheduleRender();
+        });
+      }
     }
 
-    if (main && !mainCamObservedEl) {
-      mainCamObservedEl = main;
-      const mainObs = new MutationObserver(() => {
-        if (isJumpLocked() || mainObsDebounceTimer) return;
-        mainObsDebounceTimer = window.setTimeout(() => {
-          mainObsDebounceTimer = 0;
-          if (!isJumpLocked()) scheduleRender();
-        }, 120);
-      });
-      mainObs.observe(main, {
-        childList: true,
-        subtree: true,
-      });
-    }
+    if (main !== obsMainEl) {
+      if (obsMain) {
+        obsMain.disconnect();
+        obsMain = null;
+      }
+      if (obsResize) {
+        obsResize.disconnect();
+        obsResize = null;
+      }
+      obsMainEl = main || null;
+      if (main) {
+        obsMain = new MutationObserver(() => {
+          if (!enabled || isJumpLocked() || mainObsDebounceTimer) return;
+          mainObsDebounceTimer = window.setTimeout(() => {
+            mainObsDebounceTimer = 0;
+            if (enabled && !isJumpLocked()) scheduleRender();
+          }, 120);
+        });
+        obsMain.observe(main, { childList: true, subtree: true });
 
-    if (main && typeof ResizeObserver === 'function') {
-      const ro = new ResizeObserver(() => {
-        if (!isJumpLocked()) scheduleRender();
-      });
-      ro.observe(main);
-      if (aside) ro.observe(aside);
+        if (typeof ResizeObserver === 'function') {
+          obsResize = new ResizeObserver(() => {
+            if (enabled && !isJumpLocked()) scheduleRender();
+          });
+          obsResize.observe(main);
+          if (aside) obsResize.observe(aside);
+        }
+      }
     }
 
     const tbBar = Array.from(document.querySelectorAll('div.border-b')).find(
       (b) => b.querySelector('span.truncate') || b.querySelector('input')
-    );
-    if (tbBar) {
-      const tbObs = new MutationObserver(() => {
-        if (isJumpLocked()) return;
-        scheduleSnapshotRequest();
-        scheduleRender();
-      });
-      tbObs.observe(tbBar, { childList: true, subtree: true, characterData: true });
+    ) || null;
+    if (tbBar !== obsTbEl) {
+      if (obsTb) {
+        obsTb.disconnect();
+        obsTb = null;
+      }
+      obsTbEl = tbBar;
+      if (tbBar) {
+        obsTb = new MutationObserver(() => {
+          if (!enabled || isJumpLocked()) return;
+          scheduleSnapshotRequest();
+          scheduleRender();
+        });
+        obsTb.observe(tbBar, { childList: true, subtree: true, characterData: true });
+      }
     }
   }
 
@@ -2295,7 +2321,7 @@
   window.addEventListener('contextmenu', () => scheduleRender(), true);
   window.addEventListener('keyup', (e) => {
     const t = e.target;
-    if (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return;
+    if (t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable)) return;
     scheduleRender();
   }, true);
 
@@ -2304,8 +2330,12 @@
     if (msg.action === 'better_update_options' && msg.options) {
       enabled = msg.options.simplifyEdit !== false;
       savedZFilterOpt = msg.options.savedZFilter !== false;
-      scheduleSnapshotRequest();
-      scheduleRender();
+      if (!enabled) {
+        hideSimplifyUi();
+      } else {
+        scheduleSnapshotRequest();
+        scheduleRender();
+      }
     } else if (msg.action === 'zfilter_update' && msg.savedZ) {
       savedZ = normalizeSavedZ(msg.savedZ);
       scheduleRender();
@@ -2321,8 +2351,12 @@
       const next = changes[BETTER_STORAGE_KEY].newValue || {};
       enabled = next.simplifyEdit !== false;
       savedZFilterOpt = next.savedZFilter !== false;
-      scheduleSnapshotRequest();
-      scheduleRender();
+      if (!enabled) {
+        hideSimplifyUi();
+      } else {
+        scheduleSnapshotRequest();
+        scheduleRender();
+      }
     }
     if (changes[ZFILTER_STORAGE_KEY]) {
       savedZ = normalizeSavedZ(changes[ZFILTER_STORAGE_KEY].newValue);
@@ -2354,24 +2388,21 @@
         appliedFiltersMap = data[FRAME_FILTERS_STORAGE_KEY];
       }
       ensureRootDom();
-      scheduleSnapshotRequest();
-      scheduleRender();
+      if (!enabled) {
+        hideSimplifyUi();
+      } else {
+        scheduleSnapshotRequest();
+        scheduleRender();
+      }
     }
   );
 
-  const initTimer = setInterval(() => {
-    const aside = document.querySelector('aside');
-    const main = document.querySelector('main');
-    if (aside && main) {
-      clearInterval(initTimer);
-      setupObservers();
-      scheduleSnapshotRequest();
-      scheduleRender();
-    }
-  }, 500);
-
   setInterval(() => {
-    if (!document.hidden && enabled && !isJumpLocked()) {
+    if (document.hidden) return;
+    if (!obsAsideEl || !obsAsideEl.isConnected || !obsMainEl || !obsMainEl.isConnected || !obsTbEl || !obsTbEl.isConnected) {
+      setupObservers();
+    }
+    if (enabled && !isJumpLocked()) {
       scheduleSnapshotRequest();
       scheduleRender();
     }

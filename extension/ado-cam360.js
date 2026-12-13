@@ -4,6 +4,7 @@
   if (window.__CVC_ADO_CAM360__) return;
   window.__CVC_ADO_CAM360__ = true;
 
+  const D = window.__CVC_ADO_DOM__;
   const STORAGE_KEY = 'cvc_cam360_opts';
   const RING_ORDER = ['LEFT', 'FRONT', 'RIGHT', 'REAR'];
   const RING_ANGLES = {
@@ -30,6 +31,8 @@
   let stripEl = null;
   let cameraPaneEl = null;
   let layoutObserver = null;
+  let observedPaneEl = null;
+  let dragAc = null;
   let syncScheduled = false;
   let activeUpdateRaf = null;
   let hudRepositionRaf = null;
@@ -265,14 +268,13 @@
     const cameraPane = sep.nextElementSibling;
     if (!cameraPane) return null;
 
-    const candidates = Array.from(cameraPane.querySelectorAll('div')).filter((d) => {
-      const cls = String(d.className || '');
-      return cls.includes('overflow-y-auto') && cls.includes('flex-col');
-    });
-    const strip = candidates.find((c) => {
-      if (c.children.length === 0) return false;
-      return Array.from(c.children).some((ch) => readTileLabel(ch) !== '');
-    }) || candidates[0] || null;
+    const strip = (D && typeof D.findCameraStrip === 'function' ? D.findCameraStrip() : null)
+      || Array.from(cameraPane.querySelectorAll('div')).find((d) => {
+        const cls = String(d.className || '');
+        return cls.includes('overflow-y-auto') && cls.includes('flex-col') && d.children.length > 0
+          && Array.from(d.children).some((ch) => readTileLabel(ch) !== '');
+      })
+      || null;
 
     if (!strip) return null;
     return { main, cameraPane, strip };
@@ -287,7 +289,9 @@
 
   function detectFollowMultiView(strip) {
     if (!strip) return false;
-    const tiles = Array.from(strip.children).filter((el) => readTileLabel(el) !== '');
+    const tiles = Array.from(strip.children).filter(
+      (el) => el.getAttribute('data-cvc-sf-hidden') !== '1' && readTileLabel(el) !== ''
+    );
     if (tiles.length < 2) return false;
 
     const hasExpandedSingle = tiles.some((t) => {
@@ -384,6 +388,7 @@
     if (!stripEl || !stripEl.isConnected) return [];
     const items = [];
     for (const el of stripEl.children) {
+      if (el.getAttribute('data-cvc-sf-hidden') === '1') continue;
       const lbl = readTileLabel(el);
       if (!lbl) continue;
       const baseIdx = RING_ORDER.indexOf(lbl);
@@ -565,18 +570,61 @@
     if (!target || !target.closest) return false;
     if (target.closest('button, input, select, textarea, a')) return false;
 
+    if (D && typeof D.isIn2DBoxMode === 'function' && D.isIn2DBoxMode()) return false;
     const tile = Array.from(stripEl.children).find((ch) => ch.contains(target));
-    if (tile) {
-      // Preserve native interactions when 2D BOX mode is active or user manually zoomed in
-      const has2DBadge = Array.from(tile.querySelectorAll('span')).some(
-        (sp) => String(sp.textContent || '').trim() === '2D BOX'
-      );
-      if (has2DBadge || tileScaleOver(tile, 1.05)) return false;
-    }
+    if (tile && tileScaleOver(tile, 1.05)) return false;
     return true;
   }
 
+  function handleGlobalPointerMove(e) {
+    if (!dragState || e.pointerId !== dragState.pointerId || !stripEl || !stripEl.isConnected) return;
+    const dx = e.clientX - dragState.startX;
+    if (!dragState.active) {
+      if (Math.abs(dx) < 5) return;
+      dragState.active = true;
+      stripEl.setAttribute('data-cvc-dragging', '1');
+    }
+    e.preventDefault();
+    isAdjustingScroll = true;
+    stripEl.scrollLeft = dragState.startScroll - dx;
+    const shift = wrapLoopAtCurrentScroll();
+    if (shift !== 0) {
+      dragState.startScroll += shift;
+    }
+    isAdjustingScroll = false;
+    updateActiveViewIndicator();
+  }
+
+  function finishDrag(e) {
+    if (!dragState || (e && e.pointerId !== dragState.pointerId)) return;
+    const wasActive = dragState.active;
+    dragState = null;
+    if (stripEl) stripEl.removeAttribute('data-cvc-dragging');
+    if (wasActive) {
+      suppressNextClickUntil = Date.now() + 180;
+      if (stripEl && stripEl.clientWidth > 60) {
+        const vw = stripEl.clientWidth;
+        const frac = (stripEl.scrollLeft % vw) / vw;
+        if (frac > 0 && (frac < 0.12 || frac > 0.88)) {
+          const snapped = Math.round(stripEl.scrollLeft / vw) * vw;
+          stripEl.scrollTo({ left: snapped, behavior: 'smooth' });
+        }
+      }
+      updateActiveViewIndicator();
+    }
+  }
+
+  function ensureGlobalDragListeners() {
+    if (dragAc) return;
+    dragAc = typeof AbortController === 'function' ? new AbortController() : null;
+    const sigOpt = dragAc ? { signal: dragAc.signal } : {};
+    window.addEventListener('pointermove', handleGlobalPointerMove, { passive: false, capture: true, ...sigOpt });
+    window.addEventListener('pointerup', finishDrag, { capture: true, ...sigOpt });
+    window.addEventListener('pointercancel', finishDrag, { capture: true, ...sigOpt });
+  }
+
   function wireStripEvents(strip) {
+    ensureGlobalDragListeners();
     if (strip.dataset.cvcStripWired === '1') return;
     strip.dataset.cvcStripWired = '1';
 
@@ -591,48 +639,6 @@
         active: false,
       };
     }, true);
-
-    window.addEventListener('pointermove', (e) => {
-      if (!dragState || e.pointerId !== dragState.pointerId || !stripEl || !stripEl.isConnected) return;
-      const dx = e.clientX - dragState.startX;
-      if (!dragState.active) {
-        if (Math.abs(dx) < 5) return;
-        dragState.active = true;
-        stripEl.setAttribute('data-cvc-dragging', '1');
-      }
-      e.preventDefault();
-      isAdjustingScroll = true;
-      stripEl.scrollLeft = dragState.startScroll - dx;
-      const shift = wrapLoopAtCurrentScroll();
-      if (shift !== 0) {
-        dragState.startScroll += shift;
-      }
-      isAdjustingScroll = false;
-      updateActiveViewIndicator();
-    }, { passive: false, capture: true });
-
-    function finishDrag(e) {
-      if (!dragState || (e && e.pointerId !== dragState.pointerId)) return;
-      const wasActive = dragState.active;
-      dragState = null;
-      if (stripEl) stripEl.removeAttribute('data-cvc-dragging');
-      if (wasActive) {
-        suppressNextClickUntil = Date.now() + 180;
-        // Gently snap to nearest frame if within 12% of boundary for crisp framing
-        if (stripEl && stripEl.clientWidth > 60) {
-          const vw = stripEl.clientWidth;
-          const frac = (stripEl.scrollLeft % vw) / vw;
-          if (frac > 0 && (frac < 0.12 || frac > 0.88)) {
-            const snapped = Math.round(stripEl.scrollLeft / vw) * vw;
-            stripEl.scrollTo({ left: snapped, behavior: 'smooth' });
-          }
-        }
-        updateActiveViewIndicator();
-      }
-    }
-
-    window.addEventListener('pointerup', finishDrag, true);
-    window.addEventListener('pointercancel', finishDrag, true);
 
     strip.addEventListener('click', (e) => {
       if (Date.now() < suppressNextClickUntil) {
@@ -656,6 +662,7 @@
       teardown();
       return;
     }
+    if (D && typeof D.isJumpLocked === 'function' && D.isJumpLocked()) return;
 
     injectStyles();
     const nodes = findSplitAndCameraNodes();
@@ -700,11 +707,11 @@
       }, 100);
     }
 
-    ensureObserverAttached(nodes.main);
+    ensureObserverAttached(nodes.cameraPane);
   }
 
   function scheduleSync() {
-    if (!opts.enabled || syncScheduled) return;
+    if (!opts.enabled || syncScheduled || (D && typeof D.isJumpLocked === 'function' && D.isJumpLocked())) return;
     syncScheduled = true;
     requestAnimationFrame(() => {
       syncScheduled = false;
@@ -712,18 +719,29 @@
     });
   }
 
-  function ensureObserverAttached(mainEl) {
-    if (layoutObserver || !mainEl) return;
+  function ensureObserverAttached(paneEl) {
+    if (!paneEl) return;
+    if (layoutObserver && observedPaneEl === paneEl && observedPaneEl.isConnected) return;
+    if (layoutObserver) {
+      layoutObserver.disconnect();
+      layoutObserver = null;
+    }
+    observedPaneEl = paneEl;
     layoutObserver = new MutationObserver(() => {
       if (opts.enabled && !document.hidden) scheduleSync();
     });
-    layoutObserver.observe(mainEl, { childList: true, subtree: true });
+    layoutObserver.observe(paneEl, { childList: true, subtree: true });
   }
 
   function teardown() {
     if (layoutObserver) {
       layoutObserver.disconnect();
       layoutObserver = null;
+    }
+    observedPaneEl = null;
+    if (dragAc) {
+      dragAc.abort();
+      dragAc = null;
     }
     dragState = null;
     hasInitializedPlacement = false;
@@ -761,7 +779,7 @@
 
   window.addEventListener('keydown', (e) => {
     const t = e.target;
-    if (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return;
+    if (t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable)) return;
     if (e.code === 'KeyP' && !e.ctrlKey && !e.metaKey && !e.altKey) {
       if (trackedFollowKnown !== null) trackedFollowKnown = !trackedFollowKnown;
       if (opts.enabled) setTimeout(syncAll, 80);

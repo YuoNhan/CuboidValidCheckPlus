@@ -10,6 +10,7 @@ Definitions:
 
 import math
 import threading
+from collections import OrderedDict
 from pathlib import Path
 
 import numpy as np
@@ -23,7 +24,6 @@ THETA_EXT_MAX = math.radians(150.0)
 CAMERA_NUM = {"front": 1, "rear": 2, "left": 3, "right": 4}
 
 CLEARANCE_M = 0.15
-VEHICLE_SHRINK_M = 0.10
 VEHICLE_CLASSES = ("suv", "sedan", "compact", "van", "truck", "bus", "special", "unknown_vehicle")
 OCC_SCALE = 0.4
 ROI_MARGIN_PX = 3
@@ -92,6 +92,14 @@ def cameras_from_calib(calib):
         if not it or not ex:
             continue
         dist = it.get("distortion") or {}
+        src = c.get("src_size")
+        if isinstance(src, (list, tuple)) and len(src) >= 2:
+            try:
+                sz = [int(src[0]), int(src[1])]
+            except (TypeError, ValueError):
+                sz = list(IMAGE_SIZE)
+        else:
+            sz = list(IMAGE_SIZE)
         cams[name] = {
             "name": name,
             "R": np.asarray(ex["rotation"], dtype=np.float64).reshape(3, 3),
@@ -99,7 +107,7 @@ def cameras_from_calib(calib):
             "Mu": float(it["Mu"]), "Mv": float(it["Mv"]), "U0": float(it["U0"]), "V0": float(it["V0"]),
             "skew": float(it.get("skew", 0.0)),
             "K": [float(dist.get("K%d" % i, 0.0)) for i in range(1, 6)],
-            "size": list(IMAGE_SIZE),
+            "size": sz,
         }
     return cams
 
@@ -113,17 +121,6 @@ def theta_limit(cam):
     th = np.linspace(0.01, math.pi, 3000)
     bad = np.flatnonzero(np.diff(_rd_poly(th, cam["K"])) <= 0)
     return float(th[bad[0]]) if len(bad) else math.pi
-
-
-def project(points_lidar, cam):
-    p = np.asarray(points_lidar, dtype=np.float64).reshape(-1, 3) @ cam["R"].T + cam["t"]
-    x, y, z = p[:, 0], p[:, 1], p[:, 2]
-    r = np.hypot(x, y)
-    theta = np.arctan2(r, z)
-    r_d = _rd_poly(theta, cam["K"])
-    safe = np.where(r < 1e-9, 1e-9, r)
-    xd, yd = r_d * x / safe, r_d * y / safe
-    return np.stack([cam["Mu"] * xd + cam["skew"] * yd + cam["U0"], cam["Mv"] * yd + cam["V0"]], axis=1), theta
 
 
 def _rd_slope_beyond(cam, lim):
@@ -184,15 +181,39 @@ def load_masks(mask_dir):
 
 
 # ---------------------------------------------------------------------- Ray Casting
-_GRID_CACHE = {}
+_GRID_CACHE = OrderedDict()
+_GRID_CACHE_MAX = 24
+_MASK_RESIZE_CACHE = OrderedDict()
+_MASK_RESIZE_CACHE_MAX = 16
 _GRID_CACHE_LOCK = threading.Lock()
 
 
+def _build_unit_face_pts():
+    t = np.linspace(-1.0, 1.0, FACE_GRID + 1)
+    a, b = np.meshgrid(t, t)
+    a, b = a.ravel(), b.ravel()
+    local = []
+    for axis in range(3):
+        o1, o2 = [k for k in range(3) if k != axis]
+        for sgn in (-1.0, 1.0):
+            p = np.zeros((len(a), 3), dtype=np.float64)
+            p[:, axis] = sgn
+            p[:, o1] = a
+            p[:, o2] = b
+            local.append(p)
+    return np.vstack(local)
+
+
+_UNIT_FACE_PTS = _build_unit_face_pts()
+
+
 def clear_cache():
-    # Bound cache size instead of wiping mid-flight entries needed by concurrent jobs.
+    # Bound LRU cache sizes instead of letting float64 grids grow unconstrained.
     with _GRID_CACHE_LOCK:
-        if len(_GRID_CACHE) > 256:
-            _GRID_CACHE.clear()
+        while len(_GRID_CACHE) > _GRID_CACHE_MAX:
+            _GRID_CACHE.popitem(last=False)
+        while len(_MASK_RESIZE_CACHE) > _MASK_RESIZE_CACHE_MAX:
+            _MASK_RESIZE_CACHE.popitem(last=False)
 
 
 def ray_grid(cam, image_shape=IMAGE_SHAPE, scale=OCC_SCALE):
@@ -200,8 +221,9 @@ def ray_grid(cam, image_shape=IMAGE_SHAPE, scale=OCC_SCALE):
            tuple(np.round(cam["t"], 6)), tuple(np.round(cam["R"].ravel(), 6)), tuple(image_shape[:2]), scale)
     with _GRID_CACHE_LOCK:
         hit = _GRID_CACHE.get(key)
-    if hit is not None:
-        return hit
+        if hit is not None:
+            _GRID_CACHE.move_to_end(key)
+            return hit
     lens = Lens(cam, image_shape)
     W, H = max(1, int(round(lens.iw * scale))), max(1, int(round(lens.ih * scale)))
     u, v = np.meshgrid((np.arange(W) + 0.5) / scale + lens.offx, (np.arange(H) + 0.5) / scale + lens.offy)
@@ -214,10 +236,20 @@ def ray_grid(cam, image_shape=IMAGE_SHAPE, scale=OCC_SCALE):
     phi = np.arctan2(yd, xd)
     st = np.sin(theta)
     d_cam = np.stack([st * np.cos(phi), st * np.sin(phi), np.cos(theta)], axis=-1)
-    grid = {"dirs": d_cam @ cam["R"], "valid": rd <= rd_tab[-1], "origin": -cam["R"].T @ cam["t"],
-            "W": W, "H": H, "lens": lens, "scale": scale}
+    grid = {
+        "dirs": (d_cam @ cam["R"]).astype(np.float32),
+        "valid": rd <= rd_tab[-1],
+        "origin": -cam["R"].T @ cam["t"],
+        "W": W,
+        "H": H,
+        "lens": lens,
+        "scale": scale,
+    }
     with _GRID_CACHE_LOCK:
         _GRID_CACHE[key] = grid
+        _GRID_CACHE.move_to_end(key)
+        while len(_GRID_CACHE) > _GRID_CACHE_MAX:
+            _GRID_CACHE.popitem(last=False)
     return grid
 
 
@@ -268,19 +300,7 @@ def occluder_boxes(obj, clearance_m=0.0, shrink_m=0.0):
 
 
 def object_roi(center, Rb, half, cam, grid):
-    t = np.linspace(-1.0, 1.0, FACE_GRID + 1)
-    a, b = np.meshgrid(t, t)
-    a, b = a.ravel(), b.ravel()
-    local = []
-    for axis in range(3):
-        o1, o2 = [k for k in range(3) if k != axis]
-        for sgn in (-1.0, 1.0):
-            p = np.zeros((len(a), 3))
-            p[:, axis] = sgn
-            p[:, o1] = a
-            p[:, o2] = b
-            local.append(p)
-    pts = (np.vstack(local) * half) @ Rb.T + center
+    pts = (_UNIT_FACE_PTS * half) @ Rb.T + center
     th = _cam_theta(pts, cam)
     lens = grid["lens"]
     if th.min() > lens.theta_limit + THETA_SKIP_MARGIN:
@@ -302,12 +322,13 @@ def object_roi(center, Rb, half, cam, grid):
 
 def raycast_box(center, Rb, half, grid, roi):
     y0, y1, x0, x1 = roi
-    d = grid["dirs"][y0:y1, x0:x1] @ Rb
-    o = Rb.T @ (grid["origin"] - center)
+    d = grid["dirs"][y0:y1, x0:x1] @ np.asarray(Rb, dtype=np.float32)
+    o = np.asarray(Rb.T @ (grid["origin"] - center), dtype=np.float32)
+    h = np.asarray(half, dtype=np.float32)
     with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
         inv = 1.0 / np.where(np.abs(d) < 1e-12, 1e-12, d)
-        t1 = (-half - o) * inv
-        t2 = (half - o) * inv
+        t1 = (-h - o) * inv
+        t2 = (h - o) * inv
     tmin = np.minimum(t1, t2).max(axis=-1)
     tmax = np.maximum(t1, t2).min(axis=-1)
     hit = (tmax >= np.maximum(tmin, 0.0)) & grid["valid"][y0:y1, x0:x1]
@@ -331,62 +352,72 @@ def footprints_overlap(box_a, box_b, margin=FOOTPRINT_MARGIN):
     return True
 
 
-def mask_canvas(mask_cut, grid):
+def mask_canvas(mask_cut, grid, cam_name=""):
     if mask_cut is None:
         return np.zeros((grid["H"], grid["W"]), dtype=bool)
+    mkey = (cam_name, id(mask_cut), grid["W"], grid["H"])
+    with _GRID_CACHE_LOCK:
+        cached = _MASK_RESIZE_CACHE.get(mkey)
+        if cached is not None:
+            _MASK_RESIZE_CACHE.move_to_end(mkey)
+            return cached
     import cv2
-    return cv2.resize(mask_cut.astype(np.uint8), (grid["W"], grid["H"]), interpolation=cv2.INTER_NEAREST).astype(bool)
+    resized = cv2.resize(mask_cut.astype(np.uint8), (grid["W"], grid["H"]), interpolation=cv2.INTER_NEAREST).astype(bool)
+    with _GRID_CACHE_LOCK:
+        _MASK_RESIZE_CACHE[mkey] = resized
+        _MASK_RESIZE_CACHE.move_to_end(mkey)
+        while len(_MASK_RESIZE_CACHE) > _MASK_RESIZE_CACHE_MAX:
+            _MASK_RESIZE_CACHE.popitem(last=False)
+    return resized
+
+
+def _trace_boxes(boxes, cam, grid):
+    rois = [r for r in (object_roi(c, R, h, cam, grid) for c, R, h in boxes) if r is not None]
+    if not rois:
+        return None
+    roi = (min(r[0] for r in rois), max(r[1] for r in rois), min(r[2] for r in rois), max(r[3] for r in rois))
+    hit = depth = None
+    for c, R, h in boxes:
+        bh, bd = raycast_box(c, R, h, grid, roi)
+        hit, depth = (bh, bd) if hit is None else (hit | bh, np.minimum(depth, bd))
+    return (roi, hit, depth) if hit.any() else None
 
 
 def precompute_frame(objs, cam_name, cams, masks=None, image_shape=IMAGE_SHAPE, scale=OCC_SCALE):
     """Precompute ray-cast depth maps for all objects in a frame for one camera."""
     cam = cams[cam_name]
     grid = ray_grid(cam, image_shape, scale)
-    cut = mask_canvas((masks or {}).get(cam_name), grid)
+    cut = mask_canvas((masks or {}).get(cam_name), grid, cam_name)
     items = {}
-    for obj in objs:
+    for obj_idx, obj in enumerate(objs):
         try:
-            box_params(obj)
+            box = box_params(obj)
         except (KeyError, TypeError, ValueError):
             continue
         is_vehicle = obj.get("sub_class") in VEHICLE_CLASSES
-
-        def trace(boxes):
-            rois = [r for r in (object_roi(c, R, h, cam, grid) for c, R, h in boxes) if r is not None]
-            if not rois:
-                return None
-            roi = (min(r[0] for r in rois), max(r[1] for r in rois), min(r[2] for r in rois), max(r[3] for r in rois))
-            hit = depth = None
-            for c, R, h in boxes:
-                bh, bd = raycast_box(c, R, h, grid, roi)
-                hit, depth = (bh, bd) if hit is None else (hit | bh, np.minimum(depth, bd))
-            return (roi, hit, depth) if hit.any() else None
-
-        self_t = trace([box_params(obj)])
+        self_t = _trace_boxes([box], cam, grid)
         if obj.get("sub_class") in NON_OCCLUDER_CLASSES:
-            occ_t = occ_s = occ_l = None
+            occ_t = occ_l = None
         elif is_vehicle:
-            occ_t = trace(occluder_boxes(obj, CLEARANCE_M))
-            occ_s = trace(occluder_boxes(obj, CLEARANCE_M, VEHICLE_SHRINK_M))
-            occ_l = trace(occluder_boxes(obj, CLEARANCE_M, LOW_SHRINK_M))
+            occ_t = _trace_boxes(occluder_boxes(obj, CLEARANCE_M), cam, grid)
+            occ_l = _trace_boxes(occluder_boxes(obj, CLEARANCE_M, LOW_SHRINK_M), cam, grid)
         elif obj.get("sub_class") in TWO_WHEEL_WIDTH:
-            occ_t = occ_s = occ_l = trace(occluder_boxes(obj))
+            occ_t = occ_l = _trace_boxes(occluder_boxes(obj), cam, grid)
         else:
-            occ_t = occ_s = occ_l = self_t
-        items[obj.get("tracking_id")] = {"obj": obj, "self": self_t, "occ": occ_t, "occ_small": occ_s,
-                                         "occ_low": occ_l, "box": box_params(obj)}
+            occ_t = occ_l = self_t
+        items[obj_idx] = {"obj": obj, "self": self_t, "occ": occ_t, "occ_low": occ_l, "box": box}
     return {"grid": grid, "cut": cut, "items": items}
 
 
-def _accumulate(me, target_tid, pre, own, depth, roi, key, margin, skip_footprint):
+def _accumulate(me, target_key, pre, own, depth, roi, key, margin, skip_footprint):
     y0, y1, x0, x1 = roi
     occluded = np.zeros_like(own)
     contrib, skipped = [], []
-    for tid, other in pre["items"].items():
-        if tid == target_tid or other[key] is None:
+    for item_key, other in pre["items"].items():
+        if item_key == target_key or other[key] is None:
             continue
         if skip_footprint and footprints_overlap(me["box"], other["box"]):
-            skipped.append(tid)
+            skipped.append(other["obj"].get("tracking_id"))
             continue
         (oy0, oy1, ox0, ox1), ohit, odepth = other[key]
         iy0, iy1, ix0, ix1 = max(y0, oy0), min(y1, oy1), max(x0, ox0), min(x1, ox1)
@@ -403,9 +434,9 @@ def _accumulate(me, target_tid, pre, own, depth, roi, key, margin, skip_footprin
     return occluded, contrib, skipped
 
 
-def occlusion_from_precomputed(target_tid, pre):
-    """Compute occluded silhouette ratio for target_tid; return None if invisible."""
-    me = pre["items"].get(target_tid)
+def occlusion_from_precomputed(target_key, pre):
+    """Compute occluded silhouette ratio for target key (obj_idx); return None if invisible."""
+    me = pre["items"].get(target_key)
     if me is None or me["self"] is None:
         return None
     roi, hit, depth = me["self"]
@@ -417,12 +448,12 @@ def occlusion_from_precomputed(target_tid, pre):
     low = float(me["obj"]["height"]) <= LOW_OBJ_H
     is_veh = me["obj"].get("sub_class") in VEHICLE_CLASSES
     key = "occ" if is_veh else "occ_low"
-    occluded, contrib, skipped = _accumulate(me, target_tid, pre, own, depth, roi, key,
+    occluded, contrib, skipped = _accumulate(me, target_key, pre, own, depth, roi, key,
                                              LOW_DEPTH_MARGIN if low else (0.0 if is_veh else NONVEH_DEPTH_MARGIN), low)
     ratio = float(occluded.sum()) / own_total
     ratio_loose, occ_l = ratio, occluded
     if not is_veh:
-        occ_l, _, _ = _accumulate(me, target_tid, pre, own, depth, roi, "occ", 0.0, low)
+        occ_l, _, _ = _accumulate(me, target_key, pre, own, depth, roi, "occ", 0.0, low)
         ratio_loose = float(occ_l.sum()) / own_total
     return {
         "ratio": ratio, "ratio_loose": ratio_loose, "oc": tc_from_ratio(ratio), "own_px": own_total, "low": low,
@@ -434,46 +465,37 @@ def occlusion_from_precomputed(target_tid, pre):
 
 
 def precompute_sure(objs, cam_name, cams, targets, masks=None, image_shape=IMAGE_SHAPE, scale=SURE_SCALE):
-    """Lightweight precomputation for fast sure mode (only targets + solid occluders)."""
+    """Lightweight precomputation for fast sure mode (targets = set of obj_idx or tracking_id)."""
     cam = cams[cam_name]
     grid = ray_grid(cam, image_shape, scale)
-    cut = mask_canvas((masks or {}).get(cam_name), grid)
+    cut = mask_canvas((masks or {}).get(cam_name), grid, cam_name)
     items = {}
-    need_low = any(str(o.get("sub_class") or "").lower() not in VEHICLE_CLASSES
-                   for o in objs if o.get("tracking_id") in targets)
+    need_low = any(
+        str(o.get("sub_class") or "").lower() not in VEHICLE_CLASSES
+        for i, o in enumerate(objs)
+        if i in targets or o.get("tracking_id") in targets
+    )
 
-    def trace(boxes):
-        rois = [r for r in (object_roi(c, R, h, cam, grid) for c, R, h in boxes) if r is not None]
-        if not rois:
-            return None
-        roi = (min(r[0] for r in rois), max(r[1] for r in rois), min(r[2] for r in rois), max(r[3] for r in rois))
-        hit = depth = None
-        for c, R, h in boxes:
-            bh, bd = raycast_box(c, R, h, grid, roi)
-            hit, depth = (bh, bd) if hit is None else (hit | bh, np.minimum(depth, bd))
-        return (roi, hit, depth) if hit.any() else None
-
-    for obj in objs:
+    for obj_idx, obj in enumerate(objs):
         try:
             box = box_params(obj)
         except (KeyError, TypeError, ValueError):
             continue
         tid = obj.get("tracking_id")
         sub = str(obj.get("sub_class") or "").lower()
-        is_target = tid in targets
+        is_target = (obj_idx in targets) or (tid in targets)
         solid = sub in SURE_OCCLUDER_CLASSES
         if not (is_target or solid):
             continue
-        self_t = trace([box]) if (is_target or (solid and sub not in VEHICLE_CLASSES)) else None
+        self_t = _trace_boxes([box], cam, grid) if (is_target or (solid and sub not in VEHICLE_CLASSES)) else None
         occ_t = occ_l = None
         if solid:
             if sub in VEHICLE_CLASSES:
-                occ_t = trace(occluder_boxes(obj, CLEARANCE_M))
-                occ_l = trace(occluder_boxes(obj, CLEARANCE_M, LOW_SHRINK_M)) if need_low else None
+                occ_t = _trace_boxes(occluder_boxes(obj, CLEARANCE_M), cam, grid)
+                occ_l = _trace_boxes(occluder_boxes(obj, CLEARANCE_M, LOW_SHRINK_M), cam, grid) if need_low else None
             else:
                 occ_t = occ_l = self_t
-        items[tid] = {"obj": obj, "self": self_t if is_target else None, "occ": occ_t, "occ_small": occ_t,
-                      "occ_low": occ_l, "box": box}
+        items[obj_idx] = {"obj": obj, "self": self_t if is_target else None, "occ": occ_t, "occ_low": occ_l, "box": box}
     return {"grid": grid, "cut": cut, "items": items}
 
 

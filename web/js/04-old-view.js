@@ -10,7 +10,7 @@ function buildOldNotesHtml(data) {
     var mf = (data.missing_files || []).slice(0, 50).map(function (f) { return '<li>' + esc(f) + '</li>'; }).join('');
     var extra = (data.missing_files || []).length > 50 ? '<li>... 외 ' + (data.missing_files.length - 50) + '건</li>' : '';
     parts.push(
-      '<details class="old-notes"><summary>누락된 JSON 파일 ' + data.missing_count + '개 (전체 검수는 정상 진행됨)</summary>' +
+      '<details class="old-notes"><summary>누락된 JSON 파일 ' + Number(data.missing_count || 0) + '개 (전체 검수는 정상 진행됨)</summary>' +
         '<ul>' + mf + extra + '</ul></details>'
     );
   }
@@ -71,7 +71,7 @@ function getOldSectionRows(secKey, allPayloadRows) {
           frame: frNum,
           tracking_id: '',
           error_type: 'po_dim',
-          message: '[' + gt + '] sizes are not the same in this sequence',
+          message: gt ? ('[' + gt + '] sizes are not the same in this sequence') : rawMsg,
           camera: '',
         };
         poGroups[gKey] = existing;

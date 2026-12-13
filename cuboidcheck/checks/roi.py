@@ -10,7 +10,6 @@ from .common import (
     safe_float,
     visible_cameras_str,
 )
-from .heading import _extract_yaw_rad
 from .ratio import normalize_sub_class
 
 

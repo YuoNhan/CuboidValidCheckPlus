@@ -132,7 +132,7 @@ function renderStorageTab() {
       var editLow = dsEditingTask ? String(dsEditingTask).toLowerCase() : '';
       var html = shown.map(function (t, idx) {
         var tName = String(t.task || '');
-        if (editLow && tName.toLowerCase() === editLow) {
+        if (editLow && tName.toLowerCase() === editLow && !$('dsTaskTableBody').querySelector('tr.is-ds-editing')) {
           return (
             '<tr class="is-ds-editing" data-orig-task="' + esc(tName) + '">' +
               '<td>' + (idx + 1) + '</td>' +
@@ -274,12 +274,11 @@ function updateIndexStatusUi(status) {
   }
 }
 
-function ensureIndexStatusPolling() {
+function ensureIndexStatusPolling(backoffMs) {
   if (dsIndexPollTimer) return;
   dsIndexPollTimer = setTimeout(function () {
     dsIndexPollTimer = null;
-    fetch('/api/datastorage/index_status')
-      .then(function (resp) { return resp.json(); })
+    fetchJson('/api/datastorage/index_status')
       .then(function (body) {
         var st = body && body.index_status;
         if (st) {
@@ -294,17 +293,19 @@ function ensureIndexStatusPolling() {
           }
         }
       })
-      .catch(function () {});
-  }, 1500);
+      .catch(function () {
+        var nextDelay = Math.min(8000, Math.round((backoffMs || 1500) * 1.5));
+        ensureIndexStatusPolling(nextDelay);
+      });
+  }, backoffMs || 1500);
 }
 
 function triggerSequenceIndexSync(force) {
-  fetch('/api/datastorage/sync_index', {
+  fetchJson('/api/datastorage/sync_index', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ force: Boolean(force) }),
   })
-    .then(function (resp) { return resp.json(); })
     .then(function (body) {
       if (body && body.index_status) {
         updateIndexStatusUi(body.index_status);
@@ -316,12 +317,34 @@ function triggerSequenceIndexSync(force) {
     .catch(function () {});
 }
 
+function syncSelectedTaskFromActiveState() {
+  if (!selectedTaskObj || !dsState || !Array.isArray(dsState.tasks)) return;
+  var curName = String(selectedTaskObj.task || '').toLowerCase();
+  var found = dsState.tasks.filter(function (t) {
+    return t && String(t.task || '').toLowerCase() === curName;
+  })[0];
+  if (found) {
+    if (String(found.package_id || '').toLowerCase() !== String(selectedTaskObj.package_id || '').toLowerCase()) {
+      delete seqCacheByPkg[String(selectedTaskObj.package_id || '').toLowerCase()];
+    }
+    selectedTaskObj = found;
+  } else {
+    var byPkg = dsState.tasks.filter(function (t) {
+      return t && String(t.package_id || '').toLowerCase() === String(selectedTaskObj.package_id || '').toLowerCase();
+    })[0];
+    if (byPkg) {
+      selectedTaskObj = byPkg;
+    }
+  }
+}
+
 function applyDataStorageState(state, opts) {
   opts = opts || {};
   dsState = state && typeof state === 'object' ? state : { active_id: null, active_entry: null, entries: [], tasks: [] };
   if (Array.isArray(state && state.logs)) {
     dsLogs = state.logs;
   }
+  syncSelectedTaskFromActiveState();
   if (opts.previewActive || !dsPreviewId || !dsState.entries.some(function (e) { return e.id === dsPreviewId; })) {
     dsPreviewId = dsState.active_id;
     dsPreviewEntry = dsState.active_entry;
@@ -355,6 +378,7 @@ function applyDataStorageMutation(data) {
   if (Array.isArray(data.logs)) {
     dsLogs = data.logs;
   }
+  syncSelectedTaskFromActiveState();
   if (data.index_status) {
     updateIndexStatusUi(data.index_status);
   }
@@ -366,8 +390,7 @@ function applyDataStorageMutation(data) {
 }
 
 function fetchDataStorage() {
-  return fetch('/api/datastorage')
-    .then(function (resp) { return resp.json(); })
+  return fetchJson('/api/datastorage')
     .then(function (data) {
       applyDataStorageState(data, { previewActive: true });
       return data;
@@ -377,17 +400,17 @@ function fetchDataStorage() {
 
 function uploadDataStorageFile(file) {
   if (!file) return;
+  if (!/\.(csv|xlsx|tsv|txt)$/i.test(String(file.name || ''))) {
+    var badMsg = 'Unsupported file type "' + (file.name || '') + '". Please drop a .csv or .xlsx mapping sheet.';
+    setDsFeedback(badMsg, 'error');
+    setPkgLoaderHint(badMsg, 'error');
+    return;
+  }
   var fd = new FormData();
   fd.append('file', file, file.name);
   setDsFeedback('Uploading and parsing "' + file.name + '"…', 'loading');
   setPkgLoaderHint('Uploading "' + file.name + '" to Data Storage…', 'loading');
-  fetch('/api/datastorage/upload', { method: 'POST', body: fd })
-    .then(function (resp) {
-      return resp.json().then(function (body) {
-        if (!resp.ok) throw new Error((body && body.error) || ('HTTP ' + resp.status));
-        return body;
-      });
-    })
+  fetchJson('/api/datastorage/upload', { method: 'POST', body: fd })
     .then(function (data) {
       dsEditingTask = null;
       applyDataStorageState(data, { previewActive: true });
@@ -1165,6 +1188,7 @@ function wireServerLoaderAndStorage() {
   var dsSearch = $('dsSearchInput');
   if (dsSearch) {
     dsSearch.addEventListener('input', function () {
+      if (dsEditingTask) dsEditingTask = null;
       dsSearchQuery = dsSearch.value || '';
       renderStorageTab();
     });
@@ -1235,15 +1259,7 @@ function wireServerLoaderAndStorage() {
       var copyBtn = e.target.closest && e.target.closest('.inline-copy-btn');
       if (copyBtn) {
         var val = copyBtn.getAttribute('data-copy-val') || '';
-        copyTextToClipboard(val).then(function (ok) {
-          if (!ok) return;
-          copyBtn.innerHTML = UI_SVG_CHECK;
-          copyBtn.classList.add('is-copied');
-          setTimeout(function () {
-            copyBtn.innerHTML = UI_SVG_COPY;
-            copyBtn.classList.remove('is-copied');
-          }, 1000);
-        });
+        if (val) attachCopyButtonFeedback(copyBtn, val, 1000);
         return;
       }
       var saveEditBtn = e.target.closest && e.target.closest('[data-ds-save-edit]');
@@ -1317,6 +1333,8 @@ function wireServerLoaderAndStorage() {
       var val = String(taskInput.value || '');
       if (taskClearBtn) taskClearBtn.hidden = !val.trim();
       if (selectedTaskObj && val.trim().toLowerCase() !== selectedTaskObj.task.toLowerCase()) {
+        pkgSeqFetchToken += 1;
+        pkgSeqLoading = false;
         selectedTaskObj = null;
         selectedSeqMap = Object.create(null);
         currentPkgSequences = [];

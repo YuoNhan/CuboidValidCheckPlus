@@ -13,7 +13,6 @@ import py_compile
 import re
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -541,13 +540,92 @@ def check_extension_and_web_contracts():
     return 0
 
 
+def check_audit_regressions():
+    from . import bridge, progress, server as srv
+    from .checks import autofix, common
+
+    # 1. Jobless request_cancel(None) must not poison default job scope
+    progress.request_cancel(None)
+    assert progress.is_cancelled() is False
+
+    # 2. RateLimiter.take(n) where n > burst completes without hanging
+    limiter = bridge.RateLimiter(10.0)
+    limiter.burst = 2.0
+    limiter.tokens = 2.0
+    limiter.take(5)
+
+    # 3. common.safe_float(NaN) & filter_frame_images
+    assert common.safe_float(float("nan")) is None
+    assert common.safe_float("3.5") == 3.5
+    kept_imgs = common.filter_frame_images({
+        "IMAGE": [
+            {"fileId": "i0", "fileName": "0000_IMG_Camera1.jpg", "directoryPath": "02_img"},
+            {"fileId": "igm", "fileName": "1000_gm_Camera1.jpg", "directoryPath": "05_gm"},
+        ],
+        "POINT_CLOUD": [],
+    })
+    assert [i["fileId"] for i in kept_imgs] == ["i0"], kept_imgs
+
+    # 4. autofix.align_object_heading with Camera1, flat 3x3 matrix, and Euler pose_in_vehicle
+    eye3_flat = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+    cam_rot_flat = [0.0, -1.0, 0.0, 0.0, 0.0, -1.0, 1.0, 0.0, 0.0]
+    calib = {
+        "lidar_to_target": {"rotation": eye3_flat, "translation": [0.0, 0.0, 0.0]},
+        "lidar_to_vehicle": {"rotation": eye3_flat, "translation": [0.0, 0.0, 0.0]},
+        "cameras": [{
+            "name": "Camera1",
+            "intrinsic": {"Mu": 500.0, "Mv": 500.0, "U0": 320.0, "V0": 240.0, "skew": 0.0, "distortion": {}},
+            "lidar_to_camera": {"rotation": cam_rot_flat, "translation": [0.0, 0.0, 0.0]},
+            "src_size": [640, 480],
+        }],
+    }
+    obj = {
+        "tracking_id": 7,
+        "category": "Obstacle",
+        "sub_class": "cone",
+        "length": 0.4,
+        "width": 0.6,
+        "height": 0.7,
+        "pose_in_lidar": {"location": [8.0, 0.0, 0.0], "orientation": [0.0, 0.0, 0.70710678, 0.70710678]},
+        "pose_in_vehicle": {"location": [8.0, 0.0, 0.0], "orientation": [0.0, 0.0, 1.5707963], "order": "EXYZ"},
+        "pose_in_lidar_target": {"location": [8.0, 0.0, 0.0], "orientation": [0.0, 0.0, 1.5707963], "order": "EXYZ"},
+        "cameras": [{"name": "front", "pose_in_camera": {"location": [0.0, 0.0, 8.0], "orientation": [0.0, 0.0, 0.0, 1.0]}}],
+    }
+    updated, changed = autofix.align_object_heading(obj, calib, {})
+    assert changed is True
+    assert updated["length"] == updated["width"] == 0.6
+    assert isinstance(updated["pose_in_vehicle"]["orientation"], list)
+    assert len(updated["cameras"][0]["pose_in_camera"]["orientation"]) == 4
+
+    # 5. autofix._resolve_sequence_annotations rejects missing sequenceId
+    try:
+        autofix._resolve_sequence_annotations(None, {"name": "no_id", "data": {"sequenceName": "seq_only"}})
+    except ValueError as exc:
+        assert "sequenceId" in str(exc)
+    else:
+        raise AssertionError("Expected ValueError for missing sequenceId")
+
+    # 6. server._is_allowed_origin_or_referer rejects cross-port Origin
+    assert srv._is_allowed_origin_or_referer("http://127.0.0.1:9999") is False
+    assert srv._is_allowed_origin_or_referer(f"http://127.0.0.1:{srv.settings.SERVER_PORT}") is True
+    app_cli = srv.app.test_client()
+    r_xport = app_cli.post("/api/cancel_check", json={}, headers={"Origin": "http://127.0.0.1:9999"})
+    assert r_xport.status_code == 403
+
+    # 7. web/index.html keeps #oldFileInput outside #oldDropZone
+    html_src = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    drop_seg = html_src.split('id="oldDropZone"')[1].split("</div>")[0]
+    assert 'id="oldFileInput"' not in drop_seg and 'id="oldFileInput"' in html_src
+
+
 def main():
     n_py = check_py_compile()
     check_python_ast_and_isolation()
     check_e2e_pipeline()
     check_server_security_and_cache()
     n_js = check_extension_and_web_contracts()
-    print(f"SELF_CHECK_PASSED: {n_py} py files, {n_js} js files, E2E pipeline + security + contracts OK.")
+    check_audit_regressions()
+    print(f"SELF_CHECK_PASSED: {n_py} py files, {n_js} js files, E2E pipeline + security + contracts + regressions OK.")
 
 
 if __name__ == "__main__":

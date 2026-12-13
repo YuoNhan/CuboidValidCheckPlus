@@ -18,12 +18,13 @@ from .checks import occlusion, ratio, same_object, tracking_attr, validation
 from .checks.common import (
     error_row_sort_key,
     extract_object_list,
+    filter_frame_images,
     find_calibration_entries,
     natural_sort_key,
     resolve_live_files_map,
     split_frame_files,
 )
-from .progress import begin_overall, is_cancelled, overall_step, set_progress, set_sub
+from .progress import JobScope, begin_overall, current_job, is_cancelled, overall_step, set_progress, set_sub
 
 # Some packages contain thousands of missing files; truncate the response list.
 MISSING_FILES_LIMIT = 200
@@ -42,8 +43,16 @@ def _frame_prefix(file_name: str):
 
 def _image_cam_token(file_name: str):
     """Identify camera channel token from an IMAGE filename."""
-    m = re.search(r"Camera(\d+)", str(file_name or ""), re.I)
-    return m.group(1) if m else str(file_name or "")
+    fn = str(file_name or "")
+    m = re.search(r"Camera(\d+)", fn, re.I)
+    if m:
+        return m.group(1)
+    m2 = re.search(r"(?:^|[_\-\s])(front|rear|left|right)(?:[_\-\s.]|$)", fn, re.I)
+    if m2:
+        return m2.group(1).lower()
+    # Strip leading frame prefix (e.g. `0000_cam.jpg` -> `cam.jpg`) so frames share channel tokens.
+    stripped = re.sub(r"^\d+_", "", fn)
+    return stripped or fn
 
 
 def _build_sequence_frames(client, files, missing_files_out, read_errors_out, on_item=None):
@@ -60,7 +69,7 @@ def _build_sequence_frames(client, files, missing_files_out, read_errors_out, on
         key=lambda f: natural_sort_key(f.get("fileName", "")),
     )
     pcds = raw_pcds
-    images = files.get("IMAGE") or []
+    images = filter_frame_images(files)
 
     pcd_by_key = {}
     for entry in pcds:
@@ -218,7 +227,7 @@ class SequenceReader:
             try:
                 self._package_name = self.client.get_package(self.package_id).get("packageName") or ""
             except BridgeError:
-                return ""
+                self._package_name = ""
         return self._package_name
 
     def __iter__(self):
@@ -730,13 +739,13 @@ def _get_reader(client, source, with_calibration=False):
 # ----------------------------------------------------------------------
 # Cuboid Validation Check
 # ----------------------------------------------------------------------
-def _collect_frame_obj_classes(seq_name, numbered, out_map):
-    """Index (sequence, set_num, tracking_id) -> (category, sub_class) from loaded frames."""
+def _collect_frame_obj_classes(package_id, seq_name, numbered, out_map):
+    """Index (package_id, sequence, set_num, tracking_id) -> (category, sub_class) from loaded frames."""
     for set_num, data in numbered:
         for obj in extract_object_list(data) or []:
             tid = obj.get("tracking_id")
             if tid is not None and str(tid) != "":
-                out_map[(seq_name, set_num, str(tid))] = (
+                out_map[(package_id, seq_name, set_num, str(tid))] = (
                     obj.get("category") or "",
                     obj.get("sub_class") or "",
                 )
@@ -753,13 +762,15 @@ def run_valid_check(client, source):
         numbered = [
             (set_num, data) for set_num, (_, data) in enumerate(frames, start=1)
         ]
-        _collect_frame_obj_classes(seq_name, numbered, obj_meta)
+        _collect_frame_obj_classes(package_id, seq_name, numbered, obj_meta)
         try:
             all_rows.extend(
                 validation.run_sequence_checks(
                     numbered, seq_name, package_id, calib, ego_pts, category_map
                 )
             )
+        except CheckCancelled:
+            raise
         except Exception as e:
             # Keep results from valid sequences even if one sequence fails schema parsing.
             seq_reader.seq_errors.append({"sequence": seq_name, "error": str(e)})
@@ -771,7 +782,7 @@ def run_valid_check(client, source):
     rows = []
     for row in all_rows:
         d = dict(zip(columns, row))
-        cat, sub = obj_meta.get((d["sequence"], d["set_num"], str(d["tracking_id"])), ("", ""))
+        cat, sub = obj_meta.get((d["delivery"], d["sequence"], d["set_num"], str(d["tracking_id"])), ("", ""))
         d["category"] = cat
         d["sub_class"] = sub
         rows.append(d)
@@ -828,13 +839,15 @@ def run_cuboid_ratio_check(client, source):
         numbered = [
             (set_num, data) for set_num, (_, data) in enumerate(frames, start=1)
         ]
-        _collect_frame_obj_classes(seq_name, numbered, obj_meta)
+        _collect_frame_obj_classes(package_id, seq_name, numbered, obj_meta)
         try:
             cuboid_raw.extend(
                 validation.run_sequence_checks(
                     numbered, seq_name, package_id, calib, ego_pts, category_map
                 )
             )
+        except CheckCancelled:
+            raise
         except Exception as e:
             seq_reader.seq_errors.append({"sequence": seq_name, "error": str(e)})
             traceback.print_exc()
@@ -852,7 +865,7 @@ def run_cuboid_ratio_check(client, source):
     cuboid_rows = []
     for row in cuboid_raw:
         d = dict(zip(columns, row))
-        cat, sub = obj_meta.get((d["sequence"], d["set_num"], str(d["tracking_id"])), ("", ""))
+        cat, sub = obj_meta.get((d["delivery"], d["sequence"], d["set_num"], str(d["tracking_id"])), ("", ""))
         d["category"] = cat
         d["sub_class"] = sub
         cuboid_rows.append(d)
@@ -905,7 +918,7 @@ def run_all_checks(client, source):
         numbered = [
             (set_num, data) for set_num, (_, data) in enumerate(frames, start=1)
         ]
-        _collect_frame_obj_classes(seq_name, numbered, obj_meta)
+        _collect_frame_obj_classes(package_id, seq_name, numbered, obj_meta)
         try:
             cuboid_raw.extend(
                 validation.run_sequence_checks(
@@ -993,7 +1006,7 @@ def run_all_checks(client, source):
     cuboid_rows = []
     for row in cuboid_raw:
         d = dict(zip(columns, row))
-        cat, sub = obj_meta.get((d["sequence"], d["set_num"], str(d["tracking_id"])), ("", ""))
+        cat, sub = obj_meta.get((d["delivery"], d["sequence"], d["set_num"], str(d["tracking_id"])), ("", ""))
         d["category"] = cat
         d["sub_class"] = sub
         cuboid_rows.append(d)
@@ -1159,6 +1172,8 @@ def run_occlusion_check(client, source, options=None):
             )
             checked += c
             found.extend(rows)
+        except CheckCancelled:
+            raise
         except Exception as e:
             seq_reader.seq_errors.append({"sequence": seq_name, "error": str(e)})
             traceback.print_exc()
@@ -1257,26 +1272,47 @@ def _read_ahead(iterable, depth=2):
     if hasattr(iterable, "count_units"):
         iterable.count_units = False
     q = queue.Queue(maxsize=depth)
+    stop_event = threading.Event()
+    job_ctx = current_job()
     END = object()
 
-    def run():
-        try:
-            for x in iterable:
-                q.put(("item", x))
-        except BaseException as e:  # noqa: BLE001
-            q.put(("error", e))
-        q.put(("end", END))
+    def _put_cancellable(msg):
+        while not stop_event.is_set():
+            if is_cancelled():
+                return False
+            try:
+                q.put(msg, timeout=0.1)
+                return True
+            except queue.Full:
+                continue
+        return False
 
-    threading.Thread(target=run, name="read-ahead", daemon=True).start()
-    while True:
-        kind, x = q.get()
-        if kind == "item":
-            yield x
-            overall_step()
-        elif kind == "error":
-            raise x
-        else:
-            return
+    def run():
+        with JobScope(job_ctx):
+            try:
+                for x in iterable:
+                    if stop_event.is_set() or is_cancelled() or not _put_cancellable(("item", x)):
+                        return
+            except BaseException as e:  # noqa: BLE001
+                _put_cancellable(("error", e))
+            finally:
+                _put_cancellable(("end", END))
+
+    t = threading.Thread(target=run, name="read-ahead", daemon=True)
+    t.start()
+    try:
+        while True:
+            kind, x = q.get()
+            if kind == "item":
+                yield x
+                overall_step()
+            elif kind == "error":
+                raise x
+            else:
+                return
+    finally:
+        stop_event.set()
+        t.join(timeout=1.0)
 
 
 def _cam_visible(c):
@@ -1304,7 +1340,7 @@ def _occlusion_sequence(package, seq_name, frames, cams, masks, classify=None):
         sure = classify is occlusion.classify_sure
         if sure:
             targets = {}
-            for o in objs:
+            for idx, o in enumerate(objs):
                 try:
                     if float(o.get("height") or 0) <= occlusion.LOW_OBJ_H:
                         continue
@@ -1312,8 +1348,8 @@ def _occlusion_sequence(package, seq_name, frames, cams, masks, classify=None):
                     continue
                 for c in o.get("cameras") or []:
                     if _cam_visible(c) and c.get("name") in cams and _label_le(c.get("occlusion"), occlusion.SURE_LABEL_MAX):
-                        targets.setdefault(c.get("name"), set()).add(o.get("tracking_id"))
-            pres = {cn: occlusion.precompute_sure(objs, cn, cams, tids, masks) for cn, tids in targets.items()}
+                        targets.setdefault(c.get("name"), set()).add(idx)
+            pres = {cn: occlusion.precompute_sure(objs, cn, cams, idxs, masks) for cn, idxs in targets.items()}
         else:
             need = {
                 c.get("name")
@@ -1322,14 +1358,14 @@ def _occlusion_sequence(package, seq_name, frames, cams, masks, classify=None):
                 if _cam_visible(c) and c.get("name") in cams
             }
             pres = {cn: occlusion.precompute_frame(objs, cn, cams, masks) for cn in need}
-        for obj in objs:
+        for obj_idx, obj in enumerate(objs):
             for c in obj.get("cameras") or []:
                 cn = c.get("name")
                 if not _cam_visible(c) or cn not in pres:
                     continue
-                if sure and obj.get("tracking_id") not in targets.get(cn, ()):
+                if sure and obj_idx not in targets.get(cn, ()):
                     continue
-                r = occlusion.occlusion_from_precomputed(obj.get("tracking_id"), pres[cn])
+                r = occlusion.occlusion_from_precomputed(obj_idx, pres[cn])
                 if r is None:
                     continue
                 checked += 1

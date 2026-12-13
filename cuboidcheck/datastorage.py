@@ -23,41 +23,33 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
 from . import progress, settings
+from .checks.common import UUID_RE, natural_sort_key as _natural_task_key
 
-UUID_RE = re.compile(
-    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-    re.I,
-)
 _PACK_HEADER_TOKENS = frozenset({"packageid", "package_id", "delivery_uuid", "packid", "pack_id"})
 _GENERIC_TASK_HEADERS = frozenset({"task", "package", "package_name", "name", "delivery", "sequence"})
 _XLSX_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 _XLSX_REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+_XLSX_MAX_MEMBER_BYTES = 25 * 1024 * 1024
+_XLSX_MAX_TOTAL_BYTES = 50 * 1024 * 1024
 _ENTRY_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _MAX_EDIT_LOGS = 500
 
 _LOCK = threading.Lock()
+_INDEX_MEM = {"sig": None, "data": {"active_id": None, "entries": []}}
 _ACTIVE_UUID_CACHE = {"key": None, "map": {}}
 _PARSED_TASKS_CACHE = {"key": None, "tasks": []}
 _SEQ_INDEX_LOCK = threading.Lock()
-_SEQ_INDEX_MEM = {"path": None, "mtime": None, "packages": {}}
+_SEQ_INDEX_MEM = {"path": None, "sig": None, "packages": {}}
 _INDEXER_LOCK = threading.Lock()
 _INDEXER_STATE = {
     "running": False,
+    "pending_resync": False,
     "run_id": 0,
     "done": 0,
     "total": 0,
     "errors": 0,
     "stop_event": None,
 }
-
-
-def _natural_task_key(name: str):
-    """Order embedded numbers numerically so Cuboid_D004 precedes Cuboid_D1206."""
-    return [
-        (0, int(part)) if part.isdigit() else (1, part.lower())
-        for part in re.split(r"(\d+)", str(name or ""))
-        if part
-    ]
 
 
 def _col_index_from_ref(ref: str) -> int:
@@ -159,8 +151,11 @@ def _parse_xlsx_sheet_rows(zf: zipfile.ZipFile, target_path: str, shared: list[s
             if elem.tag != row_tag:
                 continue
             row_map = {}
+            next_col = 0
             for cell in elem:
                 ref = cell.attrib.get("r", "")
+                col_idx = _col_index_from_ref(ref) if (ref and ref[0].isalpha()) else next_col
+                next_col = col_idx + 1
                 ctype = cell.attrib.get("t", "")
                 if ctype == "inlineStr":
                     val = "".join(x.text or "" for x in cell.iter(t_tag))
@@ -172,7 +167,7 @@ def _parse_xlsx_sheet_rows(zf: zipfile.ZipFile, target_path: str, shared: list[s
                         val = shared[idx] if idx < len(shared) else ""
                 val = val.strip()
                 if val:
-                    row_map[_col_index_from_ref(ref)] = val
+                    row_map[col_idx] = val
             if row_map:
                 rows.append(row_map)
             elem.clear()
@@ -187,6 +182,13 @@ def parse_xlsx_bytes(raw_bytes: bytes) -> list[dict]:
         raise ValueError("Invalid .xlsx archive.") from exc
 
     with zf:
+        total_uncompressed = 0
+        for info in zf.infolist():
+            if info.file_size > _XLSX_MAX_MEMBER_BYTES:
+                raise ValueError("Unsupported .xlsx file (worksheet exceeds decompressed size limit).")
+            total_uncompressed += max(0, int(info.file_size))
+            if total_uncompressed > _XLSX_MAX_TOTAL_BYTES:
+                raise ValueError("Unsupported .xlsx file (archive exceeds decompressed size limit).")
         if "xl/workbook.xml" not in zf.namelist() or "xl/_rels/workbook.xml.rels" not in zf.namelist():
             raise ValueError("Unsupported .xlsx structure (missing workbook metadata).")
         wb = ET.fromstring(zf.read("xl/workbook.xml"))
@@ -241,12 +243,19 @@ def _storage_paths():
     return root, root / "files", root / "parsed", root / "index.json"
 
 
-def _assert_within_storage(path: Path) -> Path:
-    """Verify `path` resolves inside `settings.DATA_STORAGE_DIR` so edits never escape DataStorage."""
+def _assert_within_storage(path: Path, subdir: Path | None = None) -> Path:
+    """Verify `path` (and optional `subdir`) resolve inside `settings.DATA_STORAGE_DIR` without symlinks."""
     root_resolved = Path(settings.DATA_STORAGE_DIR).resolve()
-    target_resolved = Path(path).resolve()
+    raw_path = Path(path)
+    if raw_path.is_symlink():
+        raise ValueError("Symlinks are not permitted inside DataStorage.")
+    target_resolved = raw_path.resolve()
     if not target_resolved.is_relative_to(root_resolved):
         raise ValueError("Path escapes DataStorage directory.")
+    if subdir is not None:
+        sub_resolved = Path(subdir).resolve()
+        if not target_resolved.is_relative_to(sub_resolved):
+            raise ValueError("Path escapes target DataStorage subdirectory.")
     return target_resolved
 
 
@@ -266,15 +275,21 @@ def _ensure_dirs():
 
 def _read_index_unlocked() -> dict:
     _, _, _, index_path = _storage_paths()
-    if not index_path.exists():
+    ip = _assert_within_storage(index_path)
+    if not ip.exists():
         return {"active_id": None, "entries": []}
     try:
-        data = json.loads(index_path.read_text(encoding="utf-8"))
+        st = ip.stat()
+        sig = (str(ip), st.st_mtime_ns, st.st_size)
+        if _INDEX_MEM["sig"] == sig:
+            cached = _INDEX_MEM["data"]
+            return {"active_id": cached.get("active_id"), "entries": [dict(e) for e in cached.get("entries") or []]}
+        data = json.loads(ip.read_text(encoding="utf-8"))
         if isinstance(data, dict) and isinstance(data.get("entries"), list):
-            return {
-                "active_id": data.get("active_id"),
-                "entries": data.get("entries"),
-            }
+            clean = {"active_id": data.get("active_id"), "entries": data.get("entries")}
+            _INDEX_MEM["sig"] = sig
+            _INDEX_MEM["data"] = clean
+            return {"active_id": clean["active_id"], "entries": [dict(e) for e in clean["entries"]]}
     except (OSError, ValueError):
         pass
     return {"active_id": None, "entries": []}
@@ -283,10 +298,13 @@ def _read_index_unlocked() -> dict:
 def _write_index_unlocked(index_data: dict):
     _ensure_dirs()
     _, _, _, index_path = _storage_paths()
-    tmp = index_path.with_suffix(".json.tmp")
+    ip = _assert_within_storage(index_path)
+    tmp = _assert_within_storage(index_path.with_suffix(".json.tmp"))
     tmp.write_text(json.dumps(index_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    tmp.replace(index_path)
+    tmp.replace(ip)
+    _INDEX_MEM["sig"] = None
     _ACTIVE_UUID_CACHE["key"] = None
+    _PARSED_TASKS_CACHE["key"] = None
 
 
 def _load_parsed_tasks_unlocked(entry_id: str) -> list[dict]:
@@ -295,7 +313,7 @@ def _load_parsed_tasks_unlocked(entry_id: str) -> list[dict]:
     try:
         eid = _validate_entry_id(entry_id)
         _, _, parsed_dir, _ = _storage_paths()
-        pfile = _assert_within_storage(parsed_dir / f"{eid}.json")
+        pfile = _assert_within_storage(parsed_dir / f"{eid}.json", subdir=parsed_dir)
     except ValueError:
         return []
     if not pfile.exists():
@@ -329,7 +347,7 @@ def _read_edit_logs_unlocked() -> list[dict]:
         return []
 
 
-def _append_edit_log_unlocked(entry_id: str, filename: str, action: str, before, after) -> dict:
+def _append_edit_log_unlocked(entry_id: str, filename: str, action: str, before, after) -> tuple[dict, list[dict]]:
     _ensure_dirs()
     lpath = _edit_log_path()
     rec = {
@@ -341,25 +359,25 @@ def _append_edit_log_unlocked(entry_id: str, filename: str, action: str, before,
         "before": before,
         "after": after,
     }
-    logs = [rec] + _read_edit_logs_unlocked()
-    logs = logs[:_MAX_EDIT_LOGS]
+    logs = ([rec] + _read_edit_logs_unlocked())[:_MAX_EDIT_LOGS]
     tmp = _assert_within_storage(lpath.with_suffix(".json.tmp"))
     tmp.write_text(json.dumps(logs, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     tmp.replace(lpath)
-    return rec
+    return rec, logs[:100]
 
 
 def _refresh_entry_meta_unlocked(idx: dict, entry_id: str, tasks: list[dict]) -> dict:
     _ensure_dirs()
     eid = _validate_entry_id(entry_id)
     _, _, parsed_dir, _ = _storage_paths()
-    pfile = _assert_within_storage(parsed_dir / f"{eid}.json")
-    tmp_pfile = _assert_within_storage(pfile.with_suffix(".json.tmp"))
+    pfile = _assert_within_storage(parsed_dir / f"{eid}.json", subdir=parsed_dir)
+    tmp_pfile = _assert_within_storage(pfile.with_suffix(".json.tmp"), subdir=parsed_dir)
     tmp_pfile.write_text(
         json.dumps(tasks, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
     tmp_pfile.replace(pfile)
+    _PARSED_TASKS_CACHE["key"] = None
 
     vendors = []
     seen_v = set()
@@ -456,11 +474,18 @@ def save_upload(filename: str, raw_bytes: bytes) -> dict:
     with _LOCK:
         _ensure_dirs()
         _, files_dir, parsed_dir, _ = _storage_paths()
-        _assert_within_storage(files_dir / stored_rel).write_bytes(raw_bytes)
-        _assert_within_storage(parsed_dir / f"{entry_id}.json").write_text(
+        raw_dest = _assert_within_storage(files_dir / stored_rel, subdir=files_dir)
+        raw_tmp = _assert_within_storage(raw_dest.with_suffix(raw_dest.suffix + ".tmp"), subdir=files_dir)
+        raw_tmp.write_bytes(raw_bytes)
+        raw_tmp.replace(raw_dest)
+
+        parsed_dest = _assert_within_storage(parsed_dir / f"{entry_id}.json", subdir=parsed_dir)
+        parsed_tmp = _assert_within_storage(parsed_dest.with_suffix(".json.tmp"), subdir=parsed_dir)
+        parsed_tmp.write_text(
             json.dumps(tasks, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
+        parsed_tmp.replace(parsed_dest)
         idx = _read_index_unlocked()
         idx["entries"] = [entry] + [e for e in (idx.get("entries") or []) if e.get("id") != entry_id]
         idx["active_id"] = entry_id
@@ -500,8 +525,10 @@ def delete_entry(entry_id: str) -> dict:
         _, files_dir, parsed_dir, _ = _storage_paths()
         stored_file = target.get("stored_file")
         if stored_file:
-            _assert_within_storage(files_dir / stored_file).unlink(missing_ok=True)
-        _assert_within_storage(parsed_dir / f"{eid}.json").unlink(missing_ok=True)
+            target_raw = _assert_within_storage(files_dir / stored_file, subdir=files_dir)
+            if target_raw.parent == files_dir.resolve():
+                target_raw.unlink(missing_ok=True)
+        _assert_within_storage(parsed_dir / f"{eid}.json", subdir=parsed_dir).unlink(missing_ok=True)
 
         _write_index_unlocked(idx)
         return _build_state_unlocked(idx)
@@ -548,13 +575,13 @@ def add_entry_task(entry_id: str, task: str, package_id: str, vendor: str = "") 
         tasks.sort(key=lambda item: _natural_task_key(item.get("task") or ""))
 
         target_ent = _refresh_entry_meta_unlocked(idx, eid, tasks)
-        log_rec = _append_edit_log_unlocked(eid, target_ent.get("filename") or eid, "add", None, new_row)
+        log_rec, recent_logs = _append_edit_log_unlocked(eid, target_ent.get("filename") or eid, "add", None, new_row)
         return {
             "state": _build_state_unlocked(idx),
             "entry": target_ent,
             "tasks": tasks,
             "log_entry": log_rec,
-            "logs": _read_edit_logs_unlocked()[:100],
+            "logs": recent_logs,
         }
 
 
@@ -596,13 +623,13 @@ def update_entry_task(
         tasks.sort(key=lambda item: _natural_task_key(item.get("task") or ""))
 
         target_ent = _refresh_entry_meta_unlocked(idx, eid, tasks)
-        log_rec = _append_edit_log_unlocked(eid, target_ent.get("filename") or eid, "edit", old_row, new_row)
+        log_rec, recent_logs = _append_edit_log_unlocked(eid, target_ent.get("filename") or eid, "edit", old_row, new_row)
         return {
             "state": _build_state_unlocked(idx),
             "entry": target_ent,
             "tasks": tasks,
             "log_entry": log_rec,
-            "logs": _read_edit_logs_unlocked()[:100],
+            "logs": recent_logs,
         }
 
 
@@ -629,13 +656,13 @@ def delete_entry_task(entry_id: str, task_name: str) -> dict:
 
         old_row = dict(tasks.pop(match_idx))
         target_ent = _refresh_entry_meta_unlocked(idx, eid, tasks)
-        log_rec = _append_edit_log_unlocked(eid, target_ent.get("filename") or eid, "delete", old_row, None)
+        log_rec, recent_logs = _append_edit_log_unlocked(eid, target_ent.get("filename") or eid, "delete", old_row, None)
         return {
             "state": _build_state_unlocked(idx),
             "entry": target_ent,
             "tasks": tasks,
             "log_entry": log_rec,
-            "logs": _read_edit_logs_unlocked()[:100],
+            "logs": recent_logs,
         }
 
 
@@ -647,8 +674,12 @@ def active_name_by_uuid() -> dict[str, str]:
         if not active_id and idx.get("entries"):
             active_id = idx["entries"][0].get("id")
         _, _, _, index_path = _storage_paths()
-        mtime = index_path.stat().st_mtime if index_path.exists() else None
-        cache_key = (str(index_path), active_id, mtime)
+        if index_path.exists():
+            st = index_path.stat()
+            sig = (st.st_mtime_ns, st.st_size)
+        else:
+            sig = None
+        cache_key = (str(index_path), active_id, sig)
         if _ACTIVE_UUID_CACHE["key"] == cache_key:
             return dict(_ACTIVE_UUID_CACHE["map"])
         tasks = _load_parsed_tasks_unlocked(active_id) if active_id else []
@@ -711,7 +742,7 @@ def resolve_task_or_uuid(token: str) -> tuple[str, str]:
 # Persistent Bridge Sequence Index & Reverse Search (Sequence -> Task)
 # ----------------------------------------------------------------------
 def _seq_index_path() -> Path:
-    return Path(settings.DATA_STORAGE_DIR) / "seq_index.json"
+    return _assert_within_storage(Path(settings.DATA_STORAGE_DIR) / "seq_index.json")
 
 
 def _normalize_seq_entries(sequences) -> list[dict]:
@@ -736,10 +767,14 @@ def _normalize_seq_entries(sequences) -> list[dict]:
 
 
 def _load_seq_index_unlocked(index_path: Path | None = None) -> dict:
-    p = index_path or _seq_index_path()
+    p = _assert_within_storage(index_path) if index_path is not None else _seq_index_path()
     p_str = str(p)
-    mtime = p.stat().st_mtime if p.exists() else None
-    if _SEQ_INDEX_MEM["path"] == p_str and _SEQ_INDEX_MEM["mtime"] == mtime:
+    if p.exists():
+        st = p.stat()
+        sig = (st.st_mtime_ns, st.st_size)
+    else:
+        sig = None
+    if _SEQ_INDEX_MEM["path"] == p_str and _SEQ_INDEX_MEM["sig"] == sig:
         return _SEQ_INDEX_MEM["packages"]
 
     packages = {}
@@ -752,22 +787,23 @@ def _load_seq_index_unlocked(index_path: Path | None = None) -> dict:
             packages = {}
 
     _SEQ_INDEX_MEM["path"] = p_str
-    _SEQ_INDEX_MEM["mtime"] = mtime
+    _SEQ_INDEX_MEM["sig"] = sig
     _SEQ_INDEX_MEM["packages"] = packages
     return packages
 
 
 def _save_seq_index_unlocked(packages: dict, index_path: Path | None = None):
-    p = index_path or _seq_index_path()
+    p = _assert_within_storage(index_path) if index_path is not None else _seq_index_path()
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".json.tmp")
+    tmp = _assert_within_storage(p.with_suffix(".json.tmp"))
     tmp.write_text(
         json.dumps({"packages": packages}, ensure_ascii=False) + "\n",
         encoding="utf-8",
     )
     tmp.replace(p)
+    st = p.stat() if p.exists() else None
     _SEQ_INDEX_MEM["path"] = str(p)
-    _SEQ_INDEX_MEM["mtime"] = p.stat().st_mtime if p.exists() else None
+    _SEQ_INDEX_MEM["sig"] = (st.st_mtime_ns, st.st_size) if st else None
     _SEQ_INDEX_MEM["packages"] = packages
 
 
@@ -870,7 +906,8 @@ def start_sequence_index_sync(client, force: bool = False) -> dict:
     with _INDEXER_LOCK:
         if _INDEXER_STATE["running"]:
             if not force:
-                return get_sequence_index_status()
+                _INDEXER_STATE["pending_resync"] = True
+                return _sequence_index_status_for_tasks(tasks)
             if _INDEXER_STATE["stop_event"] is not None:
                 _INDEXER_STATE["stop_event"].set()
 
@@ -878,6 +915,7 @@ def start_sequence_index_sync(client, force: bool = False) -> dict:
         stop_event = threading.Event()
         _INDEXER_STATE.update({
             "running": True,
+            "pending_resync": False,
             "run_id": run_id,
             "done": 0,
             "total": len(missing_pids),
@@ -895,12 +933,16 @@ def start_sequence_index_sync(client, force: bool = False) -> dict:
 
     def _run():
         dirty = 0
+        need_resync = False
         try:
             workers = min(12, max(4, len(missing_pids)))
-            with ThreadPoolExecutor(max_workers=workers) as pool:
+            pool = ThreadPoolExecutor(max_workers=workers)
+            aborted_early = False
+            try:
                 pending = {pool.submit(_fetch_one, pid): pid for pid in missing_pids}
                 while pending:
                     if stop_event.is_set():
+                        aborted_early = True
                         break
                     done_set, _ = wait(pending.keys(), timeout=0.5, return_when=FIRST_COMPLETED)
                     for fut in done_set:
@@ -927,6 +969,8 @@ def start_sequence_index_sync(client, force: bool = False) -> dict:
                             with _INDEXER_LOCK:
                                 if _INDEXER_STATE["run_id"] == run_id:
                                     _INDEXER_STATE["done"] += 1
+            finally:
+                pool.shutdown(wait=not aborted_early, cancel_futures=aborted_early)
         finally:
             if dirty > 0:
                 with _SEQ_INDEX_LOCK:
@@ -934,8 +978,12 @@ def start_sequence_index_sync(client, force: bool = False) -> dict:
                     _save_seq_index_unlocked(pkgs, index_path)
             with _INDEXER_LOCK:
                 if _INDEXER_STATE["run_id"] == run_id:
+                    need_resync = bool(_INDEXER_STATE.get("pending_resync")) and not stop_event.is_set()
                     _INDEXER_STATE["running"] = False
+                    _INDEXER_STATE["pending_resync"] = False
                     _INDEXER_STATE["stop_event"] = None
+        if need_resync:
+            start_sequence_index_sync(client, force=False)
 
     threading.Thread(target=_run, name="datastorage-seq-indexer", daemon=True).start()
     return get_sequence_index_status()

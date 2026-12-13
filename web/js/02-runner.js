@@ -5,7 +5,7 @@
 // -------------------------------------------------------------------
 function setMetaLoadStatus(text, tone) {
   loadStatusText = text ? String(text) : '';
-  loadStatusTone = tone || (loadStatusText ? 'idle' : 'idle');
+  loadStatusTone = tone || 'idle';
   var el = $('metaLoadStatus');
   if (!el) return;
   if (!loadStatusText) {
@@ -59,8 +59,6 @@ function stopVisualProgressLoop() {
     try { cancelAnimationFrame(visualRafId); } catch (e) {}
   }
   visualRafId = 0;
-  clearInterval(visualTimer);
-  visualTimer = null;
   visualLastTs = 0;
 }
 
@@ -114,44 +112,55 @@ function startProgressUi(targetCount) {
   if (oldLine) oldLine.textContent = '데이터 읽는 중...';
   setOldStatus('검수 중...', 'loading');
 
-  clearInterval(pollTimer);
+  clearTimeout(pollTimer);
+  pollTimer = null;
   var polledJobId = activeJobId;
-  pollTimer = setInterval(function () {
-    var pollUrl = polledJobId ? ('/api/progress?job_id=' + encodeURIComponent(polledJobId)) : '/api/progress';
-    fetch(pollUrl)
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (p) {
-        if (!p || !running) return;
-        var pct = p.total > 0 ? Math.min(96, Math.round((p.done / p.total) * 100)) : Math.round(visualPct);
-        if (pct > targetVisualPct) {
-          targetVisualPct = pct;
-        }
+  function schedulePoll(delayMs) {
+    clearTimeout(pollTimer);
+    if (!running || polledJobId !== activeJobId) return;
+    pollTimer = setTimeout(function () {
+      pollTimer = null;
+      if (!running || polledJobId !== activeJobId) return;
+      var pollUrl = polledJobId ? ('/api/progress?job_id=' + encodeURIComponent(polledJobId)) : '/api/progress';
+      fetch(pollUrl)
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (p) {
+          if (!p || !running || polledJobId !== activeJobId) return;
+          var pct = p.total > 0 ? Math.min(96, Math.round((p.done / p.total) * 100)) : Math.round(visualPct);
+          if (pct > targetVisualPct) {
+            targetVisualPct = pct;
+          }
 
-        var lbl = PHASE_LABEL_EN[p.phase] || 'Processing';
-        var prefix = reloadingSequenceName ? ('Reloading ' + reloadingSequenceName + ' · ') : '';
-        var modernProg = p.total > 0
-          ? (prefix + lbl + ' (' + p.done + '/' + p.total + ' · ' + fmtDurEn(p.elapsed) + ')')
-          : (prefix + lbl);
-        setMetaLoadStatus(modernProg, 'loading');
+          var lbl = PHASE_LABEL_EN[p.phase] || 'Processing';
+          var prefix = reloadingSequenceName ? ('Reloading ' + reloadingSequenceName + ' · ') : '';
+          var modernProg = p.total > 0
+            ? (prefix + lbl + ' (' + p.done + '/' + p.total + ' · ' + fmtDurEn(p.elapsed) + ')')
+            : (prefix + lbl);
+          setMetaLoadStatus(modernProg, 'loading');
 
-        if (oldLine) {
-          var koLbl = PHASE_LABEL_KO[p.phase] || '진행 중';
-          var progText = koLbl;
-          if (p.total > 0) progText += ' [' + p.done + '/' + p.total + ']';
-          if (p.current) progText += ' — ' + p.current;
-          progText += ' (' + fmtDurKo(p.elapsed) + ')';
-          oldLine.textContent = progText;
-        }
-        if (oldFill) {
-          oldFill.style.width = Math.max(visualPct, pct) + '%';
-        }
-      })
-      .catch(function () {});
-  }, 120);
+          if (oldLine) {
+            var koLbl = PHASE_LABEL_KO[p.phase] || '진행 중';
+            var progText = koLbl;
+            if (p.total > 0) progText += ' [' + p.done + '/' + p.total + ']';
+            if (p.current) progText += ' — ' + p.current;
+            progText += ' (' + fmtDurKo(p.elapsed) + ')';
+            oldLine.textContent = progText;
+          }
+          if (oldFill) {
+            oldFill.style.width = Math.max(visualPct, pct) + '%';
+          }
+        })
+        .catch(function () {})
+        .finally(function () {
+          schedulePoll(250);
+        });
+    }, delayMs);
+  }
+  schedulePoll(160);
 }
 
 function animateProgressToFull(payload, runToken) {
-  clearInterval(pollTimer);
+  clearTimeout(pollTimer);
   pollTimer = null;
   stopVisualProgressLoop();
 
@@ -163,7 +172,7 @@ function animateProgressToFull(payload, runToken) {
   var remaining = 100 - startPct;
   var durationMs = Math.max(180, Math.min(420, Math.round(remaining * 5.5)));
 
-  if (typeof requestAnimationFrame !== 'function') {
+  if (typeof requestAnimationFrame !== 'function' || document.hidden) {
     visualPct = 100;
     targetVisualPct = 100;
     updateSeqRowsProgressVisual(100);
@@ -172,7 +181,12 @@ function animateProgressToFull(payload, runToken) {
 
   return new Promise(function (resolve) {
     var startTs = 0;
+    var resolved = false;
+    var safetyTimer = null;
     function finishFull() {
+      if (resolved) return;
+      resolved = true;
+      clearTimeout(safetyTimer);
       if (runToken !== activeRunToken || !running) {
         resolve(null);
         return;
@@ -186,8 +200,15 @@ function animateProgressToFull(payload, runToken) {
     }
 
     function step(ts) {
+      if (resolved) return;
       if (runToken !== activeRunToken || !running) {
+        resolved = true;
+        clearTimeout(safetyTimer);
         resolve(null);
+        return;
+      }
+      if (document.hidden) {
+        finishFull();
         return;
       }
       var now = typeof ts === 'number' && ts > 0 ? ts : Date.now();
@@ -221,12 +242,13 @@ function animateProgressToFull(payload, runToken) {
       }
     }
 
+    safetyTimer = setTimeout(finishFull, durationMs + 150);
     scheduleStep();
   });
 }
 
 function finishProgressUi(ok, statusMsgKo, modernMsg) {
-  clearInterval(pollTimer);
+  clearTimeout(pollTimer);
   pollTimer = null;
   stopVisualProgressLoop();
   emptyDropLoading = false;
@@ -573,6 +595,49 @@ function mergeCheckResult(prevData, nextData, targetRawFiles) {
   });
   merged.seq_errors = prevSeqErrs.concat(Array.isArray(nextData.seq_errors) ? nextData.seq_errors : []);
 
+  // Merge and deduplicate missing_files, read_errors, and package_errors instead of overwriting prior warnings.
+  var mfSeen = Object.create(null);
+  var mergedMf = [];
+  (Array.isArray(prevData.missing_files) ? prevData.missing_files : [])
+    .concat(Array.isArray(nextData.missing_files) ? nextData.missing_files : [])
+    .forEach(function (f) {
+      var s = String(f || '');
+      if (s && !mfSeen[s]) {
+        mfSeen[s] = true;
+        mergedMf.push(f);
+      }
+    });
+  merged.missing_files = mergedMf.slice(0, 200);
+  merged.missing_count = Math.max(mergedMf.length, Number(nextData.missing_count || 0));
+
+  var reSeen = Object.create(null);
+  var mergedRe = [];
+  (Array.isArray(prevData.read_errors) ? prevData.read_errors : [])
+    .concat(Array.isArray(nextData.read_errors) ? nextData.read_errors : [])
+    .forEach(function (e) {
+      if (!e) return;
+      var rk = String(e.file || '') + '\u0000' + String(e.error || '');
+      if (!reSeen[rk]) {
+        reSeen[rk] = true;
+        mergedRe.push(e);
+      }
+    });
+  merged.read_errors = mergedRe;
+
+  var peSeen = Object.create(null);
+  var mergedPe = [];
+  (Array.isArray(prevData.package_errors) ? prevData.package_errors : [])
+    .concat(Array.isArray(nextData.package_errors) ? nextData.package_errors : [])
+    .forEach(function (e) {
+      if (!e) return;
+      var pk = String(e.package_id || e.package || '') + '\u0000' + String(e.error || '');
+      if (!peSeen[pk]) {
+        peSeen[pk] = true;
+        mergedPe.push(e);
+      }
+    });
+  merged.package_errors = mergedPe;
+
   return rebuildDerivedResultFields(merged);
 }
 
@@ -601,21 +666,14 @@ function updateSeqReloadButtonsUi() {
 }
 
 function setRunUiIdle() {
-  var runBtn = $('runBtn');
   var stopBtn = $('stopBtn');
   var resetBtnEl = $('resetBtn');
-  var clearBtn = $('clearBtn');
   var oldRunBtn = $('oldRunBtn');
   var oldClearBtn = $('oldClearBtn');
   reloadingSequenceName = '';
   activeCheckSeqSet = Object.create(null);
   if ($('metaPanel')) $('metaPanel').classList.remove('is-reloading');
   if ($('summary')) $('summary').classList.remove('is-reloading');
-  if (runBtn) {
-    runBtn.disabled = false;
-    runBtn.classList.remove('is-stopping');
-    runBtn.textContent = 'Reload';
-  }
   if (stopBtn) {
     stopBtn.hidden = true;
     stopBtn.disabled = true;
@@ -623,7 +681,6 @@ function setRunUiIdle() {
   updateSeqReloadButtonsUi();
   updateSeqRowsProgressVisual(0);
   if (resetBtnEl) resetBtnEl.disabled = false;
-  if (clearBtn) clearBtn.disabled = false;
   if (oldRunBtn) oldRunBtn.disabled = false;
   if (oldClearBtn) oldClearBtn.disabled = false;
   if (typeof renderSelectedSeqChips === 'function') renderSelectedSeqChips();
@@ -721,17 +778,10 @@ function runChecksForFiles(filesToCheck, opts) {
   activeRollbackRawFiles = Array.isArray(opts.rollbackRawFiles) ? opts.rollbackRawFiles.slice() : null;
   activeAbortController = typeof AbortController === 'function' ? new AbortController() : null;
 
-  var runBtn = $('runBtn');
   var stopBtn = $('stopBtn');
   var resetBtnEl = $('resetBtn');
-  var clearBtn = $('clearBtn');
   var oldRunBtn = $('oldRunBtn');
   var oldClearBtn = $('oldClearBtn');
-  if (runBtn) {
-    runBtn.disabled = false;
-    runBtn.classList.add('is-stopping');
-    runBtn.textContent = 'Stop';
-  }
   renderSelectedSeqChips();
   if (stopBtn) {
     stopBtn.hidden = false;
@@ -739,14 +789,12 @@ function runChecksForFiles(filesToCheck, opts) {
   }
   updateSeqReloadButtonsUi();
   if (resetBtnEl) resetBtnEl.disabled = true;
-  if (clearBtn) clearBtn.disabled = true;
   if (oldRunBtn) oldRunBtn.disabled = true;
   if (oldClearBtn) oldClearBtn.disabled = true;
   if ($('metaPanel')) $('metaPanel').classList.add('is-reloading');
   if ($('summary')) $('summary').classList.add('is-reloading');
 
   showModernError('');
-  var startMs = Date.now();
   if (lastData && sequenceList.some(function (s) { return s && s.isPlaceholder; })) {
     renderMetaPanel();
   }
@@ -759,15 +807,7 @@ function runChecksForFiles(filesToCheck, opts) {
   };
   if (activeAbortController) fetchOpts.signal = activeAbortController.signal;
 
-  fetch('/api/all_checks', fetchOpts)
-    .then(function (resp) {
-      return resp.json().then(function (body) {
-        if (!resp.ok) {
-          throw new Error((body && body.error) || ('HTTP ' + resp.status));
-        }
-        return body;
-      });
-    })
+  fetchJson('/api/all_checks', fetchOpts)
     .then(function (data) {
       if (runToken !== activeRunToken) return null;
       return animateProgressToFull(data, runToken);
@@ -830,7 +870,12 @@ function runChecksForFiles(filesToCheck, opts) {
       }
       renderMetaPanel();
       renderModernResults();
-      renderOldResults();
+      if (activeTab === 'old') {
+        oldViewDirty = false;
+        renderOldResults();
+      } else {
+        oldViewDirty = true;
+      }
       triggerReloadVisualFeedback();
       if (typeof opts.onComplete === 'function') {
         opts.onComplete(lastData);
@@ -892,6 +937,19 @@ function reloadSingleSequence(seqName, rawFileName, opts) {
     onComplete: typeof opts.onComplete === 'function' ? opts.onComplete : undefined,
   });
   return true;
+}
+
+function runAllLoadedChecks() {
+  if (running) {
+    stopActiveCheck();
+    return;
+  }
+  if (!loadedRawFiles.length) {
+    showModernError('Please drop or select at least one raw .json file first.');
+    setOldStatus('먼저 raw .json 파일을 드롭하거나 선택하세요.', 'error');
+    return;
+  }
+  runChecksForFiles(loadedRawFiles, { mergeMode: false });
 }
 
 function runAllChecks() {

@@ -14,7 +14,7 @@ Sequence-level deduplication (check_sequence):
 
 import re
 
-from .common import extract_object_list, format_compact_float, is_visible, safe_float
+from .common import extract_object_list, format_compact_float, is_visible, merge_cameras, safe_float
 from .ratio import normalize_sub_class
 
 TARGETS = {"cone", "bollard", "bollardcircle", "bollardsquare", "bollardu", "stopper", "parkinglocker"}
@@ -58,7 +58,7 @@ def _row(seq_name, set_num, sub_class, obj, dims, count):
         "sub_class": sub_class,
         "count": count,
         "dims": f"{format_compact_float(L)} x {format_compact_float(W)} x {format_compact_float(H)}",
-        "camera": ",".join(cams),
+        "camera": merge_cameras(cams),
     }
 
 
@@ -68,16 +68,6 @@ def _spread(items):
 
 def _pair(obj, dims):
     return str(obj.get("tracking_id", "")), tuple(round(x, 4) for x in dims)
-
-
-def check_frame(gt_data, seq_name, set_num, aliases):
-    """Check one frame without sequence-level size-group filtering."""
-    rows = []
-    for sub_class, items in _frame_items(gt_data, aliases).items():
-        if len(items) < 2 or _spread(items) <= SIZE_TOL:
-            continue
-        rows.extend(_row(seq_name, set_num, sub_class, o, d, len(items)) for o, d in items)
-    return rows
 
 
 def check_sequence(frames, seq_name, aliases):

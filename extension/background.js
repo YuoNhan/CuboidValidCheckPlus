@@ -10,7 +10,27 @@ const openedMetaByTab = new Map(); // tabId -> { packageId, packageName, sequenc
 const SESSION_META_KEY = 'cvc_opened_meta_by_tab';
 const SESSION_CAM360_ENABLED_KEY = 'cvc_cam360_enabled';
 const FRAME_FILTERS_STORAGE_KEY = 'cvc_applied_frame_filters';
-const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.0.26';
+const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.0.27';
+
+const CVC_SENDER_ORIGIN_RE = /^http:\/\/(127\.0\.0\.1|localhost):5050\//;
+const ADO_SENDER_ORIGIN_RE = /^https:\/\/ado\.treed\.ai\//;
+
+function getSenderUrl(sender) {
+  return String((sender && ((sender.tab && sender.tab.url) || sender.url)) || '');
+}
+
+function isTrustedExtensionSender(sender) {
+  if (!sender || sender.id !== chrome.runtime.id) return false;
+  return !sender.tab && getSenderUrl(sender).startsWith(chrome.runtime.getURL(''));
+}
+
+function isCvcSender(sender) {
+  return Boolean(sender && sender.id === chrome.runtime.id && CVC_SENDER_ORIGIN_RE.test(getSenderUrl(sender)));
+}
+
+function isAdoSender(sender) {
+  return Boolean(sender && sender.id === chrome.runtime.id && ADO_SENDER_ORIGIN_RE.test(getSenderUrl(sender)));
+}
 
 let _metaLoadPromise = null;
 async function ensureOpenedMetaLoaded() {
@@ -95,7 +115,10 @@ async function parseVivaldiGroup(tab, stackLabels) {
 
 async function focusVivaldiTab(tabId) {
   const tab = await chrome.tabs.get(tabId);
-  if (tab && typeof tab.windowId === 'number') {
+  if (!tab || !String(tab.url || '').startsWith(ADO_HOME_URL)) {
+    throw new Error('Target tab is not an https://ado.treed.ai/ page.');
+  }
+  if (typeof tab.windowId === 'number') {
     await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
   }
   await chrome.tabs.update(tabId, { active: true });
@@ -195,6 +218,9 @@ function sendTabMessageWithTimeout(tabId, message, timeoutMs = 1000) {
 
 async function ensureAdoContentScript(tabId) {
   const tab = await chrome.tabs.get(tabId);
+  if (!tab || !String(tab.url || '').startsWith(ADO_HOME_URL)) {
+    throw new Error('Target tab is not an https://ado.treed.ai/ page.');
+  }
   if (tab.discarded) {
     await focusVivaldiTab(tabId);
     await waitForTabComplete(tabId, 25000);
@@ -465,33 +491,39 @@ async function handleJumpToObject(payload, senderWindowId) {
 
 chrome.tabs.onRemoved.addListener(async (tabId) => {
   await ensureOpenedMetaLoaded();
-  const had = adoStateByTab.delete(tabId) || openingByTab.delete(tabId);
-  if (openedMetaByTab.delete(tabId)) persistOpenedMeta();
-  if (had) scheduleBroadcastTabsState();
-  else scheduleBroadcastTabsState();
+  const hadState = adoStateByTab.delete(tabId);
+  const hadOpening = openingByTab.delete(tabId);
+  const hadMeta = openedMetaByTab.delete(tabId);
+  if (hadMeta) persistOpenedMeta();
+  if (hadState || hadOpening || hadMeta) {
+    scheduleBroadcastTabsState();
+  }
 });
 
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
-  if (changeInfo.url && !String(changeInfo.url).startsWith('https://ado.treed.ai/')) {
+  if (changeInfo.url && !String(changeInfo.url).startsWith(ADO_HOME_URL)) {
     await ensureOpenedMetaLoaded();
+    const hadState = adoStateByTab.delete(tabId);
+    const hadOpening = openingByTab.delete(tabId);
     const hadMeta = openedMetaByTab.delete(tabId);
     if (hadMeta) persistOpenedMeta();
-    if (adoStateByTab.delete(tabId) || openingByTab.delete(tabId) || hadMeta) {
+    if (hadState || hadOpening || hadMeta) {
       scheduleBroadcastTabsState();
     }
     return;
   }
-  if (tab && String(tab.url || '').startsWith('https://ado.treed.ai/') && (changeInfo.status === 'complete' || changeInfo.discarded === false)) {
+  if (tab && String(tab.url || '').startsWith(ADO_HOME_URL) && (changeInfo.status === 'complete' || changeInfo.discarded === false)) {
     scheduleBroadcastTabsState();
   }
 });
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  if (!msg || !msg.action) return false;
-  const senderTabId = sender && sender.tab ? sender.tab.id : null;
-  const senderWinId = sender && sender.tab ? sender.tab.windowId : undefined;
+  if (!msg || !msg.action || !sender || sender.id !== chrome.runtime.id) return false;
+  const senderTabId = sender.tab ? sender.tab.id : null;
+  const senderWinId = sender.tab ? sender.tab.windowId : undefined;
 
   if (msg.action === 'ado_state_update' && senderTabId != null) {
+    if (!isAdoSender(sender)) return false;
     const st = msg.state || {};
     adoStateByTab.set(senderTabId, { ...st, updatedAt: Date.now() });
     ensureOpenedMetaLoaded().then(() => {
@@ -510,6 +542,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.action === 'list_ado_tabs') {
+    if (!isCvcSender(sender) && !isTrustedExtensionSender(sender)) return false;
     collectAdoTabs(senderWinId)
       .then((tabs) => sendResponse({ ok: true, version: EXT_VERSION, tabs }))
       .catch((err) => sendResponse({ ok: false, error: (err && err.message) || 'Failed to list Vivaldi tabs.' }));
@@ -517,6 +550,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.action === 'focus_ado_tab') {
+    if (!isCvcSender(sender) && !isTrustedExtensionSender(sender)) return false;
     const tabId = Number(msg.payload && msg.payload.tabId);
     if (!tabId) {
       sendResponse({ ok: false, error: 'Missing tabId.' });
@@ -529,6 +563,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.action === 'open_sequence') {
+    if (!isCvcSender(sender)) return false;
     handleOpenSequence(msg.payload || {}, senderWinId)
       .then((res) => sendResponse(res))
       .catch((err) => sendResponse({ ok: false, error: (err && err.message) || 'Failed to open sequence on ado.treed.ai.' }));
@@ -536,6 +571,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.action === 'jump_to_object') {
+    if (!isCvcSender(sender)) return false;
     handleJumpToObject(msg.payload || {}, senderWinId)
       .then((res) => sendResponse(res))
       .catch((err) => sendResponse({ ok: false, error: (err && err.message) || 'Failed to jump to object on ado.treed.ai.' }));
@@ -543,6 +579,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.action === 'sync_frame_filters') {
+    if (!isCvcSender(sender)) return false;
     (async () => {
       const payload = msg.payload && typeof msg.payload === 'object' ? msg.payload : {};
       const incoming = payload.filters && typeof payload.filters === 'object' ? payload.filters : {};
@@ -571,6 +608,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         };
       }
 
+      const filterEntries = Object.entries(nextFilters);
+      if (filterEntries.length > 100) {
+        filterEntries.sort((a, b) => (Number(b[1] && b[1].updatedAt) || 0) - (Number(a[1] && a[1].updatedAt) || 0));
+        const keep = new Set(filterEntries.slice(0, 100).map(([k]) => k));
+        for (const k of Object.keys(nextFilters)) {
+          if (!keep.has(k)) delete nextFilters[k];
+        }
+      }
+
       await chrome.storage.local.set({ [FRAME_FILTERS_STORAGE_KEY]: nextFilters });
       const adoTabs = await chrome.tabs.query({ url: ADO_URL_MATCHES });
       for (const tab of adoTabs) {
@@ -584,6 +630,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.action === 'get_cam360_enabled') {
+    if (!isAdoSender(sender) && !isTrustedExtensionSender(sender)) return false;
     if (!chrome.storage || !chrome.storage.session) {
       sendResponse({ ok: true, enabled: false });
       return false;
@@ -595,6 +642,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.action === 'set_cam360_enabled') {
+    if (!isAdoSender(sender) && !isTrustedExtensionSender(sender)) return false;
     const enabled = Boolean(msg.enabled);
     if (!chrome.storage || !chrome.storage.session) {
       sendResponse({ ok: true, enabled: false });
@@ -607,6 +655,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.action === 'ensure_main_hook' && senderTabId != null) {
+    if (!isAdoSender(sender)) return false;
     chrome.scripting.executeScript({
       target: { tabId: senderTabId },
       files: ['ado-main-hook.js'],

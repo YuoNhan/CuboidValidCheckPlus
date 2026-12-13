@@ -12,18 +12,10 @@ import json
 from pathlib import Path
 
 import numpy as np
-from scipy.spatial.transform import Rotation as R
 
-dir_to_cam = {
-    "Camera1": "front",
-    "Camera2": "rear",
-    "Camera3": "left",
-    "Camera4": "right",
-    "front": "Camera1",
-    "rear": "Camera2",
-    "left": "Camera3",
-    "right": "Camera4",
-}
+from .common import DIR_TO_CAM, CAM_TO_DIR, _file_num_prefix
+
+dir_to_cam = {**CAM_TO_DIR, **DIR_TO_CAM}
 
 # Dynamic object categories whose tracking_id set changes (enter/exit) always
 # mark a frame as CHANGED even if mixed among many static vehicles/obstacles.
@@ -34,7 +26,7 @@ DYNAMIC_CATEGORIES = {"PERSON", "CYCLE", "MOBILITY"}
 # External Resource Loaders
 # --------------------------------------------------
 def load_ego_mask(mask_root: Path) -> dict:
-    """Collect white pixel coordinates from per-camera ego mask PNGs."""
+    """Collect white pixel boolean masks from per-camera ego mask PNGs."""
     ego_pts = {}
 
     if not mask_root.exists():
@@ -47,22 +39,21 @@ def load_ego_mask(mask_root: Path) -> dict:
         if img is None:
             continue
 
-        pts = np.where((img == [255, 255, 255]).all(axis=2))
-        pixel_set = set(zip(pts[1], pts[0]))
+        mask_arr = (img == [255, 255, 255]).all(axis=2)
 
         name_lower = p.name.lower()
         if "camera1" in name_lower or "front" in name_lower:
-            ego_pts["Camera1"] = pixel_set
-            ego_pts["front"] = pixel_set
+            ego_pts["Camera1"] = mask_arr
+            ego_pts["front"] = mask_arr
         elif "camera2" in name_lower or "rear" in name_lower:
-            ego_pts["Camera2"] = pixel_set
-            ego_pts["rear"] = pixel_set
+            ego_pts["Camera2"] = mask_arr
+            ego_pts["rear"] = mask_arr
         elif "camera3" in name_lower or "left" in name_lower:
-            ego_pts["Camera3"] = pixel_set
-            ego_pts["left"] = pixel_set
+            ego_pts["Camera3"] = mask_arr
+            ego_pts["left"] = mask_arr
         elif "camera4" in name_lower or "right" in name_lower:
-            ego_pts["Camera4"] = pixel_set
-            ego_pts["right"] = pixel_set
+            ego_pts["Camera4"] = mask_arr
+            ego_pts["right"] = mask_arr
 
     return ego_pts
 
@@ -97,87 +88,8 @@ def build_calib(calib_data: dict) -> dict:
 
 def set_num_from_name(file_name: str) -> int:
     """Derive 1-based set/frame number from filename prefix (e.g., 0000_... -> 1)."""
-    try:
-        return int(Path(file_name).stem.split("_")[0]) + 1
-    except ValueError:
-        return 1
-
-
-# --------------------------------------------------
-# Cuboid / Projection
-# --------------------------------------------------
-def get_cuboid_points(orientation, location, width, height, length):
-    loc = np.array(location, dtype=np.float64)
-    rot = R.from_euler("XYZ", orientation, degrees=False)
-
-    half_w = width / 2
-    half_h = height
-    half_l = length / 2
-
-    cuboid = np.array([
-        [-half_l, -half_w,  half_h],
-        [ half_l, -half_w,  half_h],
-        [ half_l,  half_w,  half_h],
-        [-half_l,  half_w,  half_h],
-        [-half_l, -half_w,      0.0],
-        [ half_l, -half_w,      0.0],
-        [ half_l,  half_w,      0.0],
-        [-half_l,  half_w,      0.0],
-    ])
-
-    return rot.apply(cuboid) + loc
-
-
-def get_img_cuboid_points(cuboid_points, calib_data):
-    rotation = np.array(
-        calib_data["lidar_to_camera"]["rotation"], dtype=np.float64
-    ).reshape(3, 3)
-    translation = np.array(
-        calib_data["lidar_to_camera"]["translation"], dtype=np.float64
-    )
-
-    pts = rotation @ cuboid_points.T
-    pts += translation.reshape(3, 1)
-
-    return np.sum(pts[2, :] < -2)
-
-
-# Pixel margin from image edges required for all 8 cuboid corners to be considered untruncted.
-TRUNC_EDGE_MARGIN = 200
-
-
-def project_cuboid_uv(cuboid_points, calib_data):
-    """Project 8 cuboid corners using equidistant fisheye model.
-
-    Returns (u, v, zc, img_w, img_h).
-    """
-    rotation = np.array(
-        calib_data["lidar_to_camera"]["rotation"], dtype=np.float64
-    ).reshape(3, 3)
-    translation = np.array(
-        calib_data["lidar_to_camera"]["translation"], dtype=np.float64
-    )
-    pts = rotation @ cuboid_points.T + translation.reshape(3, 1)
-    xc, yc, zc = pts[0], pts[1], pts[2]
-
-    intr = calib_data["intrinsic"]
-    d = intr["distortion"]
-    r = np.sqrt(xc ** 2 + yc ** 2)
-    theta = np.arctan2(r, zc)
-    t2 = theta ** 2
-    r_d = theta * (
-        d["K1"] + t2 * (d["K2"] + t2 * (d["K3"] + t2 * (d["K4"] + t2 * d["K5"])))
-    )
-    safe_r = np.where(r < 1e-9, 1e-9, r)
-    u = intr["U0"] + intr["Mu"] * r_d * (xc / safe_r)
-    v = intr["V0"] + intr["Mv"] * r_d * (yc / safe_r)
-
-    src_size = calib_data.get("src_size")
-    if src_size:
-        img_w, img_h = int(src_size[0]), int(src_size[1])
-    else:
-        img_w, img_h = int(round(intr["U0"] * 2)), int(round(intr["V0"] * 2))
-    return u, v, zc, img_w, img_h
+    pref = _file_num_prefix(file_name)
+    return (pref + 1) if pref is not None else 1
 
 
 # --------------------------------------------------
@@ -247,23 +159,32 @@ def check_ego_mask_error(gt_data, set_num, seq_name, delivery, ego_pts):
 
         for cam_data in obj.get("cameras", []):
             bbox = cam_data.get("bbox")
-            if bbox is None:
+            if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
                 continue
 
             cam_name = cam_data.get("name", "")
             if cam_name not in ego_pts:
                 continue
 
-            x1, y1, x2, y2 = map(int, bbox)
+            try:
+                x1, y1, x2, y2 = (int(bbox[0]), int(bbox[1]), int(bbox[2]), int(bbox[3]))
+            except (TypeError, ValueError):
+                continue
             if x1 == 0 and y1 == 0 and x2 == 0 and y2 == 0:
                 continue
             width = abs(x2 - x1)
             if width > 900:
                 continue
-            corners = [(x1, y1), (x2, y1), (x1, y2), (x2, y2)]
+            corners = ((x1, y1), (x2, y1), (x1, y2), (x2, y2))
             ego_pixels = ego_pts[cam_name]
 
-            if all(c in ego_pixels for c in corners):
+            if isinstance(ego_pixels, np.ndarray):
+                h, w = ego_pixels.shape[:2]
+                in_mask = all(0 <= x < w and 0 <= y < h and bool(ego_pixels[y, x]) for x, y in corners)
+            else:
+                in_mask = all(c in ego_pixels for c in corners)
+
+            if in_mask:
                 rows.append([
                     delivery, seq_name, set_num,
                     cam_name, str(tracking_id),
@@ -280,17 +201,25 @@ def check_json_change(data, pre_objects, set_num, delivery, sequence, move_thres
 
     pre_dynamic_ids = {
         obj.get("tracking_id") for obj in pre_objects
-        if obj.get("category") in DYNAMIC_CATEGORIES
+        if isinstance(obj, dict) and obj.get("category") in DYNAMIC_CATEGORIES
     }
     curr_dynamic_ids = {
         obj.get("tracking_id") for obj in curr_objects
-        if obj.get("category") in DYNAMIC_CATEGORIES
+        if isinstance(obj, dict) and obj.get("category") in DYNAMIC_CATEGORIES
     }
     if pre_dynamic_ids != curr_dynamic_ids:
         return "CHANGE", curr_objects, None
 
-    pre_loc = [obj["pose_in_vehicle"]["location"] for obj in pre_objects]
-    curr_loc = [obj["pose_in_vehicle"]["location"] for obj in curr_objects]
+    pre_loc = [
+        (obj.get("pose_in_vehicle") or {}).get("location")
+        for obj in pre_objects
+        if isinstance(obj, dict)
+    ]
+    curr_loc = [
+        (obj.get("pose_in_vehicle") or {}).get("location")
+        for obj in curr_objects
+        if isinstance(obj, dict)
+    ]
 
     compare_len = min(len(pre_loc), len(curr_loc))
     if compare_len == 0:
@@ -298,7 +227,7 @@ def check_json_change(data, pre_objects, set_num, delivery, sequence, move_thres
 
     moved = sum(
         1 for i in range(compare_len)
-        if pre_loc[i] != curr_loc[i]
+        if pre_loc[i] is not None and curr_loc[i] is not None and pre_loc[i] != curr_loc[i]
     )
 
     ratio = moved / compare_len

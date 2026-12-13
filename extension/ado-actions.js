@@ -35,13 +35,9 @@
     });
   }
 
-  function resetFollowCache() {
-    knownFollowState = null;
-  }
-
   window.addEventListener('keydown', (e) => {
     const t = e.target;
-    if (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return;
+    if (t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable)) return;
     if (e.code === 'KeyP' && !e.ctrlKey && !e.metaKey && !e.altKey) {
       knownFollowState = null;
     }
@@ -441,7 +437,7 @@
     }
 
     const wasCollapsed = D.isAsideCollapsed();
-    document.documentElement.dataset.cvcJumpInProgress = '1';
+    D.acquireJumpLock();
 
     try {
       if (window.__CVC_ADO_BETTER__ && typeof window.__CVC_ADO_BETTER__.releaseHold === 'function') {
@@ -457,21 +453,39 @@
       }
 
       await D.exitSingleCameraFocusView();
+      if (myJumpId !== activeJumpSeq) {
+        return { ok: false, code: 'SUPERSEDED', error: 'Superseded by a newer jump.' };
+      }
 
       const wantFocusObj = Boolean(focusObject) && String(trackingId || '').trim() !== '';
       await ensureFollowSelectedObject(wantFocusObj, { preserveCollapsed: wasCollapsed });
+      if (myJumpId !== activeJumpSeq) {
+        return { ok: false, code: 'SUPERSEDED', error: 'Superseded by a newer jump.' };
+      }
 
       if (!wantFocusObj) {
         await finalizeAsideAndSimplify(wasCollapsed);
+        if (myJumpId !== activeJumpSeq) {
+          return { ok: false, code: 'SUPERSEDED', error: 'Superseded by a newer jump.' };
+        }
         const reported = D.readAdoState();
         notifyState(reported);
         return { ok: true, found: null, frameOnly: true, frame: frRes.frame, state: reported };
       }
 
       const selRes = await selectObjectByTrackingId(trackingId, { preserveCollapsed: wasCollapsed });
+      if (myJumpId !== activeJumpSeq) {
+        return { ok: false, code: 'SUPERSEDED', error: 'Superseded by a newer jump.' };
+      }
       if (!selRes.found) {
         await ensureFollowSelectedObject(false, { preserveCollapsed: wasCollapsed });
+        if (myJumpId !== activeJumpSeq) {
+          return { ok: false, code: 'SUPERSEDED', error: 'Superseded by a newer jump.' };
+        }
         await finalizeAsideAndSimplify(wasCollapsed);
+        if (myJumpId !== activeJumpSeq) {
+          return { ok: false, code: 'SUPERSEDED', error: 'Superseded by a newer jump.' };
+        }
         const reported = D.readAdoState();
         notifyState(reported);
         return {
@@ -484,7 +498,13 @@
       }
 
       await D.exitSingleCameraFocusView();
+      if (myJumpId !== activeJumpSeq) {
+        return { ok: false, code: 'SUPERSEDED', error: 'Superseded by a newer jump.' };
+      }
       await finalizeAsideAndSimplify(wasCollapsed);
+      if (myJumpId !== activeJumpSeq) {
+        return { ok: false, code: 'SUPERSEDED', error: 'Superseded by a newer jump.' };
+      }
       const reported = D.readAdoState();
       notifyState(reported);
       return {
@@ -495,8 +515,8 @@
         state: reported,
       };
     } finally {
+      D.releaseJumpLock();
       if (myJumpId === activeJumpSeq) {
-        delete document.documentElement.dataset.cvcJumpInProgress;
         window.dispatchEvent(new CustomEvent('cvc-simplify-force-sync'));
       }
     }
@@ -760,19 +780,18 @@
     }
 
     let setup;
-    document.documentElement.dataset.cvcJumpInProgress = '1';
+    D.acquireJumpLock();
     try {
       setup = await applyPostLoadWorkspaceSetup();
       await finalizeAsideAndSimplify(wasCollapsed);
     } finally {
-      delete document.documentElement.dataset.cvcJumpInProgress;
+      D.releaseJumpLock();
       window.dispatchEvent(new CustomEvent('cvc-simplify-force-sync'));
     }
     return { ok: true, sequenceName: reported.sequenceName, state: reported, setup };
   }
 
   window.__CVC_ADO_ACTIONS__ = {
-    resetFollowCache,
     getFollowState: () => {
       const live = D.readAdoFollowSetting();
       return live !== null ? live : knownFollowState;

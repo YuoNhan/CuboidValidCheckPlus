@@ -1,4 +1,4 @@
-# Cuboid Check+ ADO Bridge (Vivaldi Extension `v1.0.6`)
+# Cuboid Check+ ADO Bridge (Vivaldi Extension `v1.0.27`)
 
 Browser bridge connecting **Cuboid & Ratio Validation Check+** (`http://127.0.0.1:5050`) with **`https://ado.treed.ai/`** tabs inside **Vivaldi** (supports Tab Stacks, Workspaces, multiple windows, and MV3 service-worker sleep persistence via `chrome.storage.session`).
 
@@ -31,11 +31,31 @@ Browser bridge connecting **Cuboid & Ratio Validation Check+** (`http://127.0.0.
 
 ---
 
+## Popup Controls (`Make Features Better` & `360° Strip`)
+
+- **Make Features Better** *(enabled by default unless noted)*:
+  - **Smart Focus Selected Object**: One-shot zoom/focus without resetting camera & PCD views on toggle off.
+  - **B + Left Click Create**: Create a 3D cuboid by holding/tapping `B` + Left Click (unlocks edit immediately).
+  - **Double-Click Move / Resize + Reverse Delete**: Requires double-click at the same spot before moving/resizing a cuboid or 2D bbox; supports Left Click + `Shift`/`B` reverse delete when unlocked.
+  - **Saved Height Filter**: Remembers and restores Height (`Z`) Range settings across frames.
+  - **Smart Frame Selection**: Preserves selection across frames only when the same `tracking_id` exists.
+  - **Keep Focus on Save**: Keeps the active cuboid focused after saving a frame.
+  - **Simplify Edit HUD**: Compact floating overlay above the PCD viewport when the right sidebar is collapsed (ID apply, missing-TO badges, Class/SubClass, Size, Camera TC/OC, bottom frame selector with filtered badges, mini Z-range slider, and opacity control).
+  - **Smart Min Tracking ID**: Allocates the smallest unused `tracking_id` across the sequence on creation.
+  - **Double Right-Click Preview (`M`)**: Double right-clicking opens Size Unify preview (`M`).
+  - **Size Unify (`M`) Undo** *(OFF by default)*: Opt-in batch rollback for multi-frame Size Unify (`M`) applies; captures snapshots strictly while active.
+- **360° Camera Strip (Experimental)** *(OFF by default)*: Optional horizontal loop/strip camera layout toggleable from the popup.
+
+---
+
 ## Directory Layout (`extension/`)
 
 - **`manifest.json`**: MV3 manifest & permissions (`tabs`, `scripting`, `tabGroups`, `storage`).
-- **`background.js`**: Tab discovery (Vivaldi stacks/windows), `chrome.storage.session` metadata persistence, and orchestration for `open_sequence` / `jump_to_object`.
+- **`background.js`**: Sender-validated background orchestrator (Vivaldi stacks/windows, `chrome.storage.session` metadata, `open_sequence` / `jump_to_object`).
+- **`popup.html` / `popup.js`**: Extension popup controls for **Make Features Better** and **360° Strip**.
 - **`content-cvc.js`**: Allowlisted bridge (`ALLOWED_ACTIONS`) injected on `127.0.0.1:5050` / `localhost:5050`.
-- **`ado-dom.js`**: Centralized `ado.treed.ai` DOM selectors, EN/KO text matchers, pacing, and state readers.
-- **`ado-actions.js`**: Sequence opening, workspace setup, frame navigation, and object focus automation (caches `Follow selected object` state to avoid redundant tab switches).
-- **`content-ado.js`**: Message handler and scoped `MutationObserver` attached only to the sub-toolbar for minimal CPU overhead.
+- **`ado-dom.js`**: Shared `ado.treed.ai` DOM selectors, EN/KO text matchers, refcounted jump locks, and UI helpers.
+- **`ado-main-hook.js`**: MAIN-world React/Three/Bridge hook (with hot-reload cleanup via `AbortController`).
+- **`ado-actions.js`**: Sequence opening, workspace setup, frame navigation, and object focus automation.
+- **`ado-better.js` / `ado-simplify.js` / `ado-cam360.js`**: Interaction helpers, floating HUD, and optional 360° camera strip.
+- **`content-ado.js`**: Message handler and scoped `MutationObserver` attached only to the sub-toolbar.

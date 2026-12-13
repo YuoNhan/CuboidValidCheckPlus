@@ -6,10 +6,11 @@ Range definitions live in config/dimension_ranges.yaml.
 import yaml
 
 from .common import (
-    CAM_ORDER,
     extract_object_list,
     format_compact_float,
+    format_compact_frames as _format_compact_frames,
     is_visible,
+    merge_cameras as _merge_cameras,
     resolve_class,
     safe_float,
     visible_cameras_str,
@@ -101,30 +102,6 @@ def _fmt_dims_triplet(dims) -> str:
     return f"{_fmt_dim_num(dims[0])}×{_fmt_dim_num(dims[1])}×{_fmt_dim_num(dims[2])}m"
 
 
-def _format_compact_frames(frames) -> str:
-    nums = sorted({int(f) for f in (frames or ())})
-    if not nums:
-        return ""
-    parts = []
-    start = prev = nums[0]
-    for cur in nums[1:]:
-        if cur == prev + 1:
-            prev = cur
-            continue
-        if prev - start >= 2:
-            parts.append(f"{start}~{prev}")
-        else:
-            for k in range(start, prev + 1):
-                parts.append(str(k))
-        start = prev = cur
-    if prev - start >= 2:
-        parts.append(f"{start}~{prev}")
-    else:
-        for k in range(start, prev + 1):
-            parts.append(str(k))
-    return ",".join(parts)
-
-
 def check_sequence_size_sync(numbered_frames, seq_name, delivery, aliases):
     """Flag tracking_ids whose (length, width, height) vary by > 0.01m across frames.
 
@@ -192,26 +169,33 @@ def check_sequence_size_sync(numbered_frames, seq_name, delivery, aliases):
         if not diff_axes:
             continue
 
-        # Cluster frames into distinct size buckets within SIZE_SYNC_TOL on every axis
+        # Cluster frames into distinct size buckets within SIZE_SYNC_TOL on every axis (O(1) per bucket)
         buckets = []
         for rec in recs:
             d = rec["dims"]
             placed = False
             for b in buckets:
-                if all(
-                    abs(d[0] - md[0]) <= tol
-                    and abs(d[1] - md[1]) <= tol
-                    and abs(d[2] - md[2]) <= tol
-                    for md in b["dims_list"]
+                mins = b["mins"]
+                maxs = b["maxs"]
+                if (
+                    max(maxs[0], d[0]) - min(mins[0], d[0]) <= tol
+                    and max(maxs[1], d[1]) - min(mins[1], d[1]) <= tol
+                    and max(maxs[2], d[2]) - min(mins[2], d[2]) <= tol
                 ):
-                    b["dims_list"].append(d)
+                    mins[0] = min(mins[0], d[0])
+                    mins[1] = min(mins[1], d[1])
+                    mins[2] = min(mins[2], d[2])
+                    maxs[0] = max(maxs[0], d[0])
+                    maxs[1] = max(maxs[1], d[1])
+                    maxs[2] = max(maxs[2], d[2])
                     b["frames"].append(rec["frame"])
                     placed = True
                     break
             if not placed:
                 buckets.append({
                     "rep": d,
-                    "dims_list": [d],
+                    "mins": [d[0], d[1], d[2]],
+                    "maxs": [d[0], d[1], d[2]],
                     "frames": [rec["frame"]],
                 })
 
@@ -246,12 +230,7 @@ def check_sequence_size_sync(numbered_frames, seq_name, delivery, aliases):
         axes_str = ", ".join(diff_axes)
         msg = f"[{sub_label}] {size_diff_body}"
 
-        cam_set = set()
-        for r in recs:
-            for c in str(r["camera"] or "").split(","):
-                if c:
-                    cam_set.add(c)
-        ordered_cams = [c for c in CAM_ORDER if c in cam_set] + sorted(c for c in cam_set if c not in CAM_ORDER)
+        cams_str = _merge_cameras(r["camera"] for r in recs)
 
         out.append({
             "delivery": delivery,
@@ -265,7 +244,7 @@ def check_sequence_size_sync(numbered_frames, seq_name, delivery, aliases):
             "out_of_range_dim": f"size_sync:{axes_str}",
             "message": msg,
             "size_diff_msg": size_diff_body,
-            "camera": ",".join(ordered_cams),
+            "camera": cams_str,
             "size_groups": size_groups,
             "all_frames": [r["frame"] for r in recs],
             "outlier_frames": outlier_frames_str,

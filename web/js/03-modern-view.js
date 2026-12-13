@@ -87,12 +87,12 @@ function selectSequence(seqName) {
   if (!nextWork.done) {
     nextWork.stopped = false;
   }
+  saveModernStateBySeq();
   try { localStorage.setItem(SELECTED_SEQ_STORAGE_KEY, selectedSequence); } catch (e) {}
 
   // Strict in-memory switch only — NEVER re-runs checks
   renderMetaPanel();
   renderModernResults();
-  renderOldResults();
 }
 
 function applyDoneForSequence(targetSeq, rawFileName) {
@@ -107,8 +107,12 @@ function applyDoneForSequence(targetSeq, rawFileName) {
 
     function performApplyDone() {
       var draftTrim = String(gf.filterInputText || '').trim();
-      if (draftTrim && draftTrim !== String(gf.appliedText || '').trim()) {
+      var seqErrFrames = getAllErrorFramesForSequence(targetSeq);
+      var draftParsed = parseFrameRangeExpr(draftTrim, seqErrFrames);
+      var appliedChanged = false;
+      if (draftTrim && (!draftParsed.active || draftParsed.valid) && draftTrim !== String(gf.appliedText || '').trim()) {
         gf.appliedText = draftTrim;
+        appliedChanged = true;
       }
       var bd = computeSequenceFrameBreakdown(targetSeq);
       latestWork.done = true;
@@ -116,6 +120,10 @@ function applyDoneForSequence(targetSeq, rawFileName) {
       latestWork.endTime = Date.now();
       latestWork.completedFrames = bd.checkCount;
       latestWork.filterExpr = bd.checkLabel;
+      saveModernStateBySeq();
+      if (appliedChanged && typeof syncFrameFiltersToAdoBridge === 'function') {
+        syncFrameFiltersToAdoBridge();
+      }
       renderMetaPanel();
       if (selectedSequence === targetSeq) {
         renderModernResults();
@@ -419,19 +427,7 @@ function renderMetaPanel() {
       e.stopPropagation();
       var btn = this;
       var val = btn.getAttribute('data-copy-val') || '';
-      if (!val) return;
-      copyTextToClipboard(val).then(function (ok) {
-        if (ok && btn) {
-          btn.innerHTML = UI_SVG_CHECK;
-          btn.classList.add('copied');
-          setTimeout(function () {
-            if (btn) {
-              btn.innerHTML = UI_SVG_COPY;
-              btn.classList.remove('copied');
-            }
-          }, 1000);
-        }
-      });
+      if (val) attachCopyButtonFeedback(btn, val, 1000);
     });
   }
 
@@ -461,6 +457,7 @@ function renderMetaPanel() {
           w.completedFrames = 0;
           w.filterExpr = '';
           w.startTime = Date.now();
+          saveModernStateBySeq();
           renderMetaPanel();
         },
       });
@@ -887,26 +884,6 @@ function computeSequenceFrameBreakdown(seqName) {
   };
 }
 
-function copyTextToClipboard(text) {
-  if (!text) return Promise.resolve(false);
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    return navigator.clipboard.writeText(text).then(function () { return true; }).catch(function () { return false; });
-  }
-  try {
-    var ta = document.createElement('textarea');
-    ta.value = text;
-    ta.style.position = 'fixed';
-    ta.style.opacity = '0';
-    document.body.appendChild(ta);
-    ta.select();
-    var ok = document.execCommand('copy');
-    document.body.removeChild(ta);
-    return Promise.resolve(Boolean(ok));
-  } catch (e) {
-    return Promise.resolve(false);
-  }
-}
-
 function getRowClass(r) {
   var c = r && r.class != null ? String(r.class).trim() : '';
   return c || 'Unspecified';
@@ -1098,6 +1075,9 @@ function groupRowsByFrameErrorMessage(rows) {
     var entry = map[key];
     if (!entry) {
       entry = {
+        package_id: r.package_id != null ? String(r.package_id) : '',
+        package: r.package != null ? String(r.package) : '',
+        sequence: r.sequence != null ? String(r.sequence) : '',
         frame: frameStr,
         class: classStr,
         sub_class: subStr,
@@ -1111,6 +1091,10 @@ function groupRowsByFrameErrorMessage(rows) {
       };
       map[key] = entry;
       order.push(entry);
+    } else {
+      if (!entry.sequence && r.sequence) entry.sequence = String(r.sequence);
+      if (!entry.package_id && r.package_id) entry.package_id = String(r.package_id);
+      if (!entry.package && r.package) entry.package = String(r.package);
     }
     var tid = r.tracking_id == null ? '' : String(r.tracking_id).trim();
     if (tid && !entry.trackingSet[tid]) {
@@ -1131,6 +1115,9 @@ function groupRowsByFrameErrorMessage(rows) {
       return a.localeCompare(b);
     });
     return {
+      package_id: e.package_id,
+      package: e.package,
+      sequence: e.sequence,
       frame: e.frame,
       tracking_id: e.trackingIds.join(','),
       class: e.class,
@@ -1218,6 +1205,9 @@ function groupRowsByIdMinFrame(rows) {
       ? mergeRatioMessages(it.messages)
       : (r.message || '');
     return {
+      package_id: r.package_id != null ? r.package_id : '',
+      package: r.package != null ? r.package : '',
+      sequence: r.sequence != null ? r.sequence : '',
       frame: r.frame,
       tracking_id: r.tracking_id,
       class: r.class,
@@ -1492,9 +1482,10 @@ function getRoiAdjustedFrameRows(secKey) {
   return { rows: kept, roiHiddenCount: hiddenCount };
 }
 
-function getRowsBeforeSubclassForSection(secKey) {
+function getRowsBeforeSubclassForSection(secKey, precomputedAdj) {
   var st = getModernTableState(selectedSequence, secKey);
-  var rows = getRoiAdjustedFrameRows(secKey).rows;
+  var adj = precomputedAdj || getRoiAdjustedFrameRows(secKey);
+  var rows = adj.rows;
 
   if (st.errorType) {
     rows = rows.filter(function (r) { return String((r && r.error_type) || '') === st.errorType; });
@@ -1521,9 +1512,9 @@ function getAvailableSubclasses(rows) {
   return list;
 }
 
-function getBaseFilteredRawRowsForSection(secKey) {
+function getBaseFilteredRawRowsForSection(secKey, precomputedAdj) {
   var st = getModernTableState(selectedSequence, secKey);
-  var rows = getRowsBeforeSubclassForSection(secKey);
+  var rows = getRowsBeforeSubclassForSection(secKey, precomputedAdj);
 
   if (secKey === 'ratio' && Array.isArray(st.subClasses) && st.subClasses.length > 0) {
     var subSet = Object.create(null);
@@ -1535,9 +1526,9 @@ function getBaseFilteredRawRowsForSection(secKey) {
   return rows;
 }
 
-function getFilteredRawRowsForSection(secKey) {
+function getFilteredRawRowsForSection(secKey, precomputedAdj) {
   var st = getModernTableState(selectedSequence, secKey);
-  var rows = getBaseFilteredRawRowsForSection(secKey);
+  var rows = getBaseFilteredRawRowsForSection(secKey, precomputedAdj);
   var selKeys = Object.keys(st.selectedFrames || {}).filter(function (k) {
     return Boolean(st.selectedFrames[k]);
   });
@@ -1556,7 +1547,7 @@ function getFilteredRawRowsForSection(secKey) {
   return rows;
 }
 
-function renderFilterFrameProcess(seqMeta) {
+function renderFilterFrameProcess() {
   var host = $('filterFrameProcess');
   if (!host) return;
 
@@ -1592,8 +1583,6 @@ function renderFilterFrameProcess(seqMeta) {
     }
   }
 
-  var seqState = ensureSeqState(selectedSequence);
-  var work = seqState.work;
   var seqTotalFrames = getSequenceTotalFrames(selectedSequence);
 
   host.innerHTML =
@@ -1651,21 +1640,21 @@ function renderFilterFrameProcess(seqMeta) {
   if (copyBtn) {
     copyBtn.addEventListener('click', function () {
       var val = filterInputEl ? filterInputEl.value : '';
-      if (!val) return;
-      copyTextToClipboard(val).then(function (ok) {
-        if (ok && copyBtn) {
-          var oldText = copyBtn.textContent;
-          copyBtn.textContent = '✓ Copied';
-          setTimeout(function () {
-            if (copyBtn) copyBtn.textContent = oldText;
-          }, 1200);
-        }
-      });
+      if (val) attachCopyButtonFeedback(copyBtn, val, 1200);
     });
   }
 
   function applyFilterToSubscribedTables() {
-    gf.appliedText = String(gf.filterInputText || '').trim();
+    var draft = String(gf.filterInputText || '').trim();
+    var parsed = parseFrameRangeExpr(draft, seqErrorFrames);
+    if (parsed.active && !parsed.valid) {
+      if (filterInputEl) {
+        filterInputEl.classList.add('is-invalid');
+        filterInputEl.focus();
+      }
+      return;
+    }
+    gf.appliedText = draft;
     saveModernStateBySeq();
     if (typeof syncFrameFiltersToAdoBridge === 'function') syncFrameFiltersToAdoBridge();
     refreshStatusAndPills();
@@ -1779,19 +1768,21 @@ function updateTopCombinedCsvButton() {
 
 function findRawFileForSequence(seqName) {
   if (!seqName || !loadedRawFiles.length) return null;
+  var target = String(seqName);
   for (var i = 0; i < loadedRawFiles.length; i++) {
     var item = loadedRawFiles[i];
     if (!item || !item.data) continue;
     var payload = (item.data.payload && typeof item.data.payload === 'object') ? item.data.payload : item.data;
-    if (String(payload.sequenceName || '') === String(seqName)) return item;
-    if (String(payload.sequenceId || '') === String(seqName)) return item;
+    if (String(payload.sequenceName || '') === target || String(payload.sequenceId || '') === target) return item;
+    var hint = extractFileHint(item);
+    if (hint && hint.seq && String(hint.seq) === target) return item;
   }
   for (var j = 0; j < loadedRawFiles.length; j++) {
     var item2 = loadedRawFiles[j];
     var baseName = String((item2 && item2.name) || '').replace(/\.json$/i, '');
-    if (baseName === String(seqName)) return item2;
+    if (baseName === target) return item2;
   }
-  return loadedRawFiles.length === 1 ? loadedRawFiles[0] : null;
+  return null;
 }
 
 function getHeadingRuleCandidates(rows) {
@@ -1867,52 +1858,33 @@ function getHeadingRuleCandidates(rows) {
 }
 
 function openConfirmModal(opts) {
-  var oldModal = document.querySelector('.modal-backdrop');
-  if (oldModal && oldModal.parentNode) oldModal.parentNode.removeChild(oldModal);
-
-  var backdrop = document.createElement('div');
-  backdrop.className = 'modal-backdrop';
-  backdrop.setAttribute('role', 'dialog');
-  backdrop.setAttribute('aria-modal', 'true');
-
   var rawTitle = String(opts.title || '');
   var isWarnModal = rawTitle.indexOf('⚠️') === 0;
   var cleanTitle = isWarnModal ? rawTitle.replace(/^⚠️\s*/, '') : rawTitle;
   var confirmCls = opts.confirmClass || 'primary';
-  backdrop.innerHTML =
-    '<div class="modal-card">' +
-      '<h3 class="modal-title">' +
-        (isWarnModal ? ('<span class="modal-warn-icon" aria-hidden="true">' + UI_SVG_WARN + '</span>') : '') +
-        '<span>' + esc(cleanTitle) + '</span>' +
-      '</h3>' +
-      '<p class="modal-desc">' + opts.descHtml + '</p>' +
-      (opts.listHtml ? '<div class="modal-id-list">' + opts.listHtml + '</div>' : '') +
-      (opts.warnHtml ? '<div class="modal-warn-box">' + opts.warnHtml + '</div>' : '') +
-      '<div class="modal-actions">' +
-        '<button type="button" class="secondary modal-cancel-btn">Cancel</button>' +
-        '<button type="button" class="' + esc(confirmCls) + ' modal-confirm-btn">' + esc(opts.confirmText || 'Confirm') + '</button>' +
-      '</div>' +
-    '</div>';
 
-  function close() {
-    document.removeEventListener('keydown', onKeyDown);
-    if (backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
-  }
-  function onKeyDown(e) {
-    if (e.key === 'Escape') close();
-  }
+  openCustomModal(function (backdrop, close) {
+    backdrop.innerHTML =
+      '<div class="modal-card">' +
+        '<h3 class="modal-title">' +
+          (isWarnModal ? ('<span class="modal-warn-icon" aria-hidden="true">' + UI_SVG_WARN + '</span>') : '') +
+          '<span>' + esc(cleanTitle) + '</span>' +
+        '</h3>' +
+        '<p class="modal-desc">' + opts.descHtml + '</p>' +
+        (opts.listHtml ? '<div class="modal-id-list">' + opts.listHtml + '</div>' : '') +
+        (opts.warnHtml ? '<div class="modal-warn-box">' + opts.warnHtml + '</div>' : '') +
+        '<div class="modal-actions">' +
+          '<button type="button" class="secondary modal-cancel-btn">Cancel</button>' +
+          '<button type="button" class="' + esc(confirmCls) + ' modal-confirm-btn">' + esc(opts.confirmText || 'Confirm') + '</button>' +
+        '</div>' +
+      '</div>';
 
-  document.addEventListener('keydown', onKeyDown);
-  backdrop.querySelector('.modal-cancel-btn').addEventListener('click', close);
-  backdrop.addEventListener('click', function (e) {
-    if (e.target === backdrop) close();
+    backdrop.querySelector('.modal-cancel-btn').addEventListener('click', close);
+    backdrop.querySelector('.modal-confirm-btn').addEventListener('click', function () {
+      close();
+      if (opts.onConfirm) opts.onConfirm();
+    });
   });
-  backdrop.querySelector('.modal-confirm-btn').addEventListener('click', function () {
-    close();
-    if (opts.onConfirm) opts.onConfirm();
-  });
-
-  document.body.appendChild(backdrop);
 }
 
 function showActionWarningModal(opts) {
@@ -1965,11 +1937,13 @@ function showHeadingFixConfirmModal(seqName, selectedItems, onConfirm) {
   });
 }
 
-function renderHeadingFixPanel(card, allSeqRows) {
+function renderBatchFixPanel(card, allSeqRows, cfg) {
   var host = card.querySelector('.heading-fix-host');
   if (!host) return;
-  var candidates = getHeadingRuleCandidates(allSeqRows);
-  var seqFeedback = (headingFixFeedback && headingFixFeedback.seq === selectedSequence) ? headingFixFeedback : null;
+  var targetSeq = selectedSequence;
+  var candidates = cfg.getCandidates(allSeqRows);
+  var feedback = cfg.getFeedback();
+  var seqFeedback = (feedback && feedback.seq === targetSeq) ? feedback : null;
 
   if (!candidates.length && !seqFeedback) {
     host.innerHTML = '';
@@ -1989,14 +1963,14 @@ function renderHeadingFixPanel(card, allSeqRows) {
     selectedMap[candidates[i].tid] = true;
   }
 
-  var hasPriority = candidates.some(function (c) { return c.isPriority; });
+  var hasPriority = Boolean(cfg.showPriority) && candidates.some(function (c) { return c.isPriority; });
 
   host.innerHTML =
     '<div class="heading-fix-panel">' +
       '<div class="heading-fix-head">' +
         '<div class="heading-fix-title">' +
-          '<span>Auto-Fix Heading Alignment (Alt+1 / Alt+2 / Alt+3 / Smart Pillar)</span>' +
-          '<span class="pill">' + candidates.length + ' ID(s) with fixable heading errors</span>' +
+          '<span>' + esc(cfg.title) + '</span>' +
+          '<span class="pill">' + candidates.length + ' ' + esc(cfg.countSuffix) + '</span>' +
         '</div>' +
         '<div class="heading-fix-actions">' +
           (hasPriority ? '<button type="button" class="hf-prio-btn">Select Bollard &amp; Cone</button>' : '') +
@@ -2023,36 +1997,30 @@ function renderHeadingFixPanel(card, allSeqRows) {
     chipsHost.innerHTML = candidates.map(function (c) {
       var checked = Boolean(selectedMap[c.tid]);
       if (checked) selectedCount++;
-      return (
-        '<label class="heading-id-chip' + (checked ? ' is-selected' : '') + '">' +
-          '<input type="checkbox" class="hf-chk" data-tid="' + esc(c.tid) + '"' + (checked ? ' checked' : '') + ' />' +
-          '<span><strong>#' + esc(c.tid) + '</strong> · ' + esc(c.subLabel) + ' · ' + esc(c.shortcut) + ' (' + c.frames.length + 'f)</span>' +
-          (c.isPriority ? '<span class="prio-badge">Priority</span>' : '') +
-        '</label>'
-      );
+      return cfg.renderChipHtml(c, checked);
     }).join('');
 
-    var chks = chipsHost.querySelectorAll('.hf-chk');
-    for (var k = 0; k < chks.length; k++) {
-      chks[k].addEventListener('change', function () {
-        selectedMap[this.getAttribute('data-tid')] = this.checked;
-        syncChipsAndBtn();
-      });
-    }
-
+    var isBusy = cfg.getBusy();
     if (applyBtn) {
-      applyBtn.disabled = headingFixBusy || selectedCount === 0;
-      applyBtn.textContent = headingFixBusy
+      applyBtn.disabled = isBusy || selectedCount === 0;
+      applyBtn.textContent = isBusy
         ? 'Applying Fix...'
-        : 'Apply Heading Fix (' + selectedCount + ' ID' + (selectedCount === 1 ? '' : 's') + ')';
+        : cfg.applyLabel + ' (' + selectedCount + ' ID' + (selectedCount === 1 ? '' : 's') + ')';
     }
   }
+
+  chipsHost.addEventListener('change', function (e) {
+    var inp = e.target && e.target.closest ? e.target.closest('.bf-id-chk') : null;
+    if (!inp) return;
+    selectedMap[inp.getAttribute('data-tid')] = inp.checked;
+    syncChipsAndBtn();
+  });
 
   var prioBtn = host.querySelector('.hf-prio-btn');
   if (prioBtn) {
     prioBtn.addEventListener('click', function () {
       for (var i = 0; i < candidates.length; i++) {
-        selectedMap[candidates[i].tid] = candidates[i].isPriority;
+        selectedMap[candidates[i].tid] = Boolean(candidates[i].isPriority);
       }
       syncChipsAndBtn();
     });
@@ -2071,63 +2039,97 @@ function renderHeadingFixPanel(card, allSeqRows) {
   });
 
   applyBtn.addEventListener('click', function () {
-    if (headingFixBusy) return;
+    if (cfg.getBusy()) return;
     var chosen = candidates.filter(function (c) { return Boolean(selectedMap[c.tid]); });
     if (!chosen.length) return;
-    var rawFile = findRawFileForSequence(selectedSequence);
+    var seqForFix = targetSeq;
+    var rawFile = findRawFileForSequence(seqForFix);
     if (!rawFile) {
-      headingFixFeedback = {
-        seq: selectedSequence,
+      cfg.setFeedback({
+        seq: seqForFix,
         ok: false,
-        message: 'Could not find the raw sequence JSON file for "' + selectedSequence + '". Please drop the .json file again.',
-      };
-      renderHeadingFixPanel(card, allSeqRows);
+        message: 'Could not find the raw sequence JSON file for "' + seqForFix + '". Please drop the .json file again.',
+      });
+      if (selectedSequence === seqForFix && card.isConnected) {
+        renderBatchFixPanel(card, allSeqRows, cfg);
+      }
       return;
     }
 
-    showHeadingFixConfirmModal(selectedSequence, chosen, function () {
-      headingFixBusy = true;
-      headingFixFeedback = null;
+    cfg.confirmModal(seqForFix, chosen, function () {
+      cfg.setBusy(true);
+      cfg.setFeedback(null);
       syncChipsAndBtn();
-      fetch('/api/fix_heading', {
+      var reqBody = {
+        raw_file: rawFile,
+        tracking_ids: chosen.map(function (c) { return c.tid; }),
+      };
+      if (cfg.extraBody) {
+        Object.keys(cfg.extraBody).forEach(function (k) { reqBody[k] = cfg.extraBody[k]; });
+      }
+      fetchJson(cfg.endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          raw_file: rawFile,
-          tracking_ids: chosen.map(function (c) { return c.tid; }),
-          scope: 'all',
-        }),
+        body: JSON.stringify(reqBody),
       })
-        .then(function (resp) {
-          return resp.json().then(function (body) {
-            if (!resp.ok) throw new Error((body && body.error) || ('HTTP ' + resp.status));
-            return body;
-          });
-        })
         .then(function (res) {
-          headingFixBusy = false;
-          headingFixFeedback = {
-            seq: selectedSequence,
+          cfg.setBusy(false);
+          cfg.setFeedback({
+            seq: seqForFix,
             ok: true,
-            message: 'Updated heading alignment for ' + Number(res.updated_objects || 0) +
-              ' object(s) across ' + Number(res.updated_frames || 0) +
-              ' frame(s). Checks reloaded. Please refresh (F5) or reopen this sequence on https://ado.treed.ai.',
-          };
-          runAllChecks();
+            message: cfg.formatSuccess(res),
+          });
+          if (!reloadSingleSequence(seqForFix)) {
+            runAllChecks();
+          }
         })
         .catch(function (err) {
-          headingFixBusy = false;
-          headingFixFeedback = {
-            seq: selectedSequence,
+          cfg.setBusy(false);
+          cfg.setFeedback({
+            seq: seqForFix,
             ok: false,
-            message: 'Failed to apply heading fix: ' + (err && err.message ? err.message : 'Unknown error'),
-          };
-          renderHeadingFixPanel(card, allSeqRows);
+            message: cfg.failPrefix + (err && err.message ? err.message : 'Unknown error'),
+          });
+          if (selectedSequence === seqForFix && card.isConnected) {
+            renderBatchFixPanel(card, allSeqRows, cfg);
+          }
         });
     });
   });
 
   syncChipsAndBtn();
+}
+
+function renderHeadingFixPanel(card, allSeqRows) {
+  renderBatchFixPanel(card, allSeqRows, {
+    title: 'Auto-Fix Heading Alignment (Alt+1 / Alt+2 / Alt+3 / Smart Pillar)',
+    countSuffix: 'ID(s) with fixable heading errors',
+    applyLabel: 'Apply Heading Fix',
+    showPriority: true,
+    endpoint: '/api/fix_heading',
+    extraBody: { scope: 'all' },
+    failPrefix: 'Failed to apply heading fix: ',
+    getCandidates: getHeadingRuleCandidates,
+    getBusy: function () { return headingFixBusy; },
+    setBusy: function (v) { headingFixBusy = v; },
+    getFeedback: function () { return headingFixFeedback; },
+    setFeedback: function (v) { headingFixFeedback = v; },
+    confirmModal: showHeadingFixConfirmModal,
+    formatSuccess: function (res) {
+      return 'Updated heading alignment for ' + Number(res.updated_objects || 0) +
+        ' object(s) across ' + Number(res.updated_frames || 0) +
+        ' frame(s). Checks reloaded. Please refresh (F5) or reopen this sequence on https://ado.treed.ai.';
+    },
+    renderChipHtml: function (c, checked) {
+      return (
+        '<label class="heading-id-chip' + (checked ? ' is-selected' : '') + '">' +
+          '<input type="checkbox" class="bf-id-chk hf-chk" data-tid="' + esc(c.tid) + '"' + (checked ? ' checked' : '') + ' />' +
+          '<span><strong>#' + esc(c.tid) + '</strong> · ' + esc(c.subLabel) + ' · ' + esc(c.shortcut) + ' (' + c.frames.length + 'f)</span>' +
+          (c.isPriority ? '<span class="prio-badge">Priority</span>' : '') +
+        '</label>'
+      );
+    },
+  });
 }
 
 function getTcNullCandidates(rows) {
@@ -2194,157 +2196,35 @@ function showTcNullFixConfirmModal(seqName, selectedItems, onConfirm) {
 }
 
 function renderTcNullFixPanel(card, allSeqRows) {
-  var host = card.querySelector('.heading-fix-host');
-  if (!host) return;
-
-  var candidates = getTcNullCandidates(allSeqRows);
-  var seqFeedback = (tcNullFixFeedback && tcNullFixFeedback.seq === selectedSequence) ? tcNullFixFeedback : null;
-
-  if (!candidates.length && !seqFeedback) {
-    host.innerHTML = '';
-    return;
-  }
-
-  if (!candidates.length && seqFeedback) {
-    host.innerHTML =
-      '<div class="heading-fix-feedback' + (seqFeedback.ok ? '' : ' error') + '">' +
-        esc(seqFeedback.message) +
-      '</div>';
-    return;
-  }
-
-  var selectedMap = Object.create(null);
-  for (var i = 0; i < candidates.length; i++) {
-    selectedMap[candidates[i].tid] = true;
-  }
-
-  host.innerHTML =
-    '<div class="heading-fix-panel">' +
-      '<div class="heading-fix-head">' +
-        '<div class="heading-fix-title">' +
-          '<span>Auto-Fix Camera Truncation (Set tc_null = 0)</span>' +
-          '<span class="pill">' + candidates.length + ' ID(s) with tc_null errors</span>' +
-        '</div>' +
-        '<div class="heading-fix-actions">' +
-          '<button type="button" class="tc-all-btn">Select All</button>' +
-          '<button type="button" class="tc-clear-btn">Clear</button>' +
-          '<button type="button" class="primary tc-apply-btn"></button>' +
-        '</div>' +
-      '</div>' +
-      '<div class="heading-fix-notice">' +
-        '<strong>Note:</strong> This tool does not sync live browser memory with <strong>https://ado.treed.ai</strong>. ' +
-        'Please click <strong>Save</strong> on the web tool first before applying. Once applied, refresh (F5) or reload the sequence on <strong>https://ado.treed.ai</strong> (and reload the .json file if working offline).' +
-      '</div>' +
-      (seqFeedback
-        ? '<div class="heading-fix-feedback' + (seqFeedback.ok ? '' : ' error') + '">' + esc(seqFeedback.message) + '</div>'
-        : '') +
-      '<div class="heading-fix-chips"></div>' +
-    '</div>';
-
-  var chipsHost = host.querySelector('.heading-fix-chips');
-  var applyBtn = host.querySelector('.tc-apply-btn');
-
-  function syncChipsAndBtn() {
-    var selectedCount = 0;
-    chipsHost.innerHTML = candidates.map(function (c) {
-      var checked = Boolean(selectedMap[c.tid]);
-      if (checked) selectedCount++;
+  renderBatchFixPanel(card, allSeqRows, {
+    title: 'Auto-Fix Camera Truncation (Set tc_null = 0)',
+    countSuffix: 'ID(s) with tc_null errors',
+    applyLabel: 'Apply tc_null Fix',
+    showPriority: false,
+    endpoint: '/api/fix_tc_null',
+    failPrefix: 'Failed to apply tc_null fix: ',
+    getCandidates: getTcNullCandidates,
+    getBusy: function () { return tcNullFixBusy; },
+    setBusy: function (v) { tcNullFixBusy = v; },
+    getFeedback: function () { return tcNullFixFeedback; },
+    setFeedback: function (v) { tcNullFixFeedback = v; },
+    confirmModal: showTcNullFixConfirmModal,
+    formatSuccess: function (res) {
+      return 'Set truncation = 0 for ' + Number(res.updated_objects || 0) +
+        ' object(s) across ' + Number(res.updated_frames || 0) +
+        ' frame(s). Checks reloaded. Please refresh (F5) or reopen this sequence on https://ado.treed.ai.';
+    },
+    renderChipHtml: function (c, checked) {
       var label = c.sub || c.cls;
       var camText = c.cameras.length ? ' · ' + c.cameras.join(', ') : '';
       return (
         '<label class="heading-id-chip' + (checked ? ' is-selected' : '') + '">' +
-          '<input type="checkbox" class="tc-id-chk" data-tid="' + esc(c.tid) + '"' + (checked ? ' checked' : '') + ' />' +
+          '<input type="checkbox" class="bf-id-chk tc-id-chk" data-tid="' + esc(c.tid) + '"' + (checked ? ' checked' : '') + ' />' +
           '<span><strong>#' + esc(c.tid) + '</strong> · ' + esc(label) + esc(camText) + ' (' + c.frames.length + 'f)</span>' +
         '</label>'
       );
-    }).join('');
-
-    var chks = chipsHost.querySelectorAll('.tc-id-chk');
-    for (var k = 0; k < chks.length; k++) {
-      chks[k].addEventListener('change', function () {
-        selectedMap[this.getAttribute('data-tid')] = this.checked;
-        syncChipsAndBtn();
-      });
-    }
-
-    if (applyBtn) {
-      applyBtn.disabled = tcNullFixBusy || selectedCount === 0;
-      applyBtn.textContent = tcNullFixBusy
-        ? 'Applying Fix...'
-        : 'Apply tc_null Fix (' + selectedCount + ' ID' + (selectedCount === 1 ? '' : 's') + ')';
-    }
-  }
-
-  host.querySelector('.tc-all-btn').addEventListener('click', function () {
-    for (var i = 0; i < candidates.length; i++) {
-      selectedMap[candidates[i].tid] = true;
-    }
-    syncChipsAndBtn();
+    },
   });
-  host.querySelector('.tc-clear-btn').addEventListener('click', function () {
-    for (var i = 0; i < candidates.length; i++) {
-      selectedMap[candidates[i].tid] = false;
-    }
-    syncChipsAndBtn();
-  });
-
-  applyBtn.addEventListener('click', function () {
-    if (tcNullFixBusy) return;
-    var chosen = candidates.filter(function (c) { return Boolean(selectedMap[c.tid]); });
-    if (!chosen.length) return;
-    var rawFile = findRawFileForSequence(selectedSequence);
-    if (!rawFile) {
-      tcNullFixFeedback = {
-        seq: selectedSequence,
-        ok: false,
-        message: 'Could not find the raw sequence JSON file for "' + selectedSequence + '". Please drop the .json file again.',
-      };
-      renderTcNullFixPanel(card, allSeqRows);
-      return;
-    }
-
-    showTcNullFixConfirmModal(selectedSequence, chosen, function () {
-      tcNullFixBusy = true;
-      tcNullFixFeedback = null;
-      syncChipsAndBtn();
-      fetch('/api/fix_tc_null', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          raw_file: rawFile,
-          tracking_ids: chosen.map(function (c) { return c.tid; }),
-        }),
-      })
-        .then(function (resp) {
-          return resp.json().then(function (body) {
-            if (!resp.ok) throw new Error((body && body.error) || ('HTTP ' + resp.status));
-            return body;
-          });
-        })
-        .then(function (res) {
-          tcNullFixBusy = false;
-          tcNullFixFeedback = {
-            seq: selectedSequence,
-            ok: true,
-            message: 'Set truncation = 0 for ' + Number(res.updated_objects || 0) +
-              ' object(s) across ' + Number(res.updated_frames || 0) +
-              ' frame(s). Checks reloaded. Please refresh (F5) or reopen this sequence on https://ado.treed.ai.',
-          };
-          runAllChecks();
-        })
-        .catch(function (err) {
-          tcNullFixBusy = false;
-          tcNullFixFeedback = {
-            seq: selectedSequence,
-            ok: false,
-            message: 'Failed to apply tc_null fix: ' + (err && err.message ? err.message : 'Unknown error'),
-          };
-          renderTcNullFixPanel(card, allSeqRows);
-        });
-    });
-  });
-
-  syncChipsAndBtn();
 }
 
 var customSelectDocBound = false;
@@ -2660,9 +2540,8 @@ function renderModernSectionCard(sec) {
 
   var latestFilteredRaw = [];
 
-  function refreshFilterDropdowns() {
-    var adj = getRoiAdjustedFrameRows(sec.key);
-    var frameRows = adj.rows;
+  function refreshFilterDropdowns(adj) {
+    var frameRows = adj ? adj.rows : getRoiAdjustedFrameRows(sec.key).rows;
 
     // error_type dropdown reflects rows filtered by frames + active class filter
     var errSel = card.querySelector('.modern-filter');
@@ -2711,11 +2590,12 @@ function renderModernSectionCard(sec) {
 
   function refreshCardBody(opts) {
     var animate = Boolean(opts && opts.animate);
-    refreshFilterDropdowns();
+    var adj = getRoiAdjustedFrameRows(sec.key);
+    refreshFilterDropdowns(adj);
 
     var availSubclasses = [];
     if (sec.key === 'ratio') {
-      availSubclasses = getAvailableSubclasses(getRowsBeforeSubclassForSection('ratio'));
+      availSubclasses = getAvailableSubclasses(getRowsBeforeSubclassForSection('ratio', adj));
       var curSubs = Array.isArray(st.subClasses) ? st.subClasses : [];
       var validSubs = curSubs.filter(function (s) { return availSubclasses.indexOf(s) !== -1; });
       if (validSubs.length !== curSubs.length) {
@@ -2725,7 +2605,7 @@ function renderModernSectionCard(sec) {
     }
 
     // Collect available error frames before applying per-table selectedFrames filter
-    var baseFilteredRaw = getBaseFilteredRawRowsForSection(sec.key);
+    var baseFilteredRaw = getBaseFilteredRawRowsForSection(sec.key, adj);
     var availFrames = getAvailableFrames(baseFilteredRaw);
     var availSet = Object.create(null);
     for (var af = 0; af < availFrames.length; af++) {
@@ -2737,7 +2617,7 @@ function renderModernSectionCard(sec) {
     });
     st.selectedFrames = selMap;
 
-    latestFilteredRaw = getFilteredRawRowsForSection(sec.key);
+    latestFilteredRaw = getFilteredRawRowsForSection(sec.key, adj);
     var displayRows = latestFilteredRaw;
     if (sec.key === 'ratio' && st.groupIdMin) {
       displayRows = groupRowsByIdMinFrame(displayRows);
@@ -2755,7 +2635,7 @@ function renderModernSectionCard(sec) {
 
     var countPill = card.querySelector('.sec-count-pill');
     if (countPill) {
-      var roiHidden = getRoiAdjustedFrameRows(sec.key).roiHiddenCount;
+      var roiHidden = adj.roiHiddenCount;
       var hiddenSuffix = roiHidden > 0 ? (' · ' + roiHidden + ' ROI-edge hidden') : '';
       var anyGrouped = st.groupSame || (sec.key === 'ratio' && st.groupIdMin);
       if (anyGrouped && displayRows.length !== latestFilteredRaw.length) {

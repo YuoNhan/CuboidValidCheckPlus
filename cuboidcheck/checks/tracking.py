@@ -1,10 +1,11 @@
 """Tracking continuity checks: class_change, id_missing, and abnormal id_drop."""
 
 from .common import (
-    CAM_ORDER,
     error_row_sort_key,
     extract_object_list,
     format_class_subclass,
+    format_compact_frames as _format_frames,
+    merge_cameras as _merge_cameras,
     resolve_class,
     visible_cameras_str,
 )
@@ -19,56 +20,6 @@ from .roi import (
 
 # Gate bar state transitions within Parking Obstacle are expected
 BAR_SUBCLASSES = {"OPEN_BAR", "CLOSE_BAR", "MOVING_BAR"}
-
-
-
-def _merge_cameras(cam_strs) -> str:
-    seen = set()
-    for s in cam_strs:
-        for c in str(s or "").split(","):
-            if c:
-                seen.add(c)
-    ordered = [c for c in CAM_ORDER if c in seen] + sorted(c for c in seen if c not in CAM_ORDER)
-    return ",".join(ordered)
-
-
-
-def _format_frames(frames) -> str:
-    """Format integer frame numbers compactly, using '~' only for runs of 3+ frames (diff >= 2).
-
-    Example: [1, 2, 4, 5, 6, 8, 9, 12] -> '1,2,4~6,8,9,12'.
-    """
-    nums = []
-    seen = set()
-    for f in frames or ():
-        try:
-            n = int(f)
-        except (TypeError, ValueError):
-            continue
-        if n not in seen:
-            seen.add(n)
-            nums.append(n)
-    if not nums:
-        return ""
-    nums.sort()
-    parts = []
-    start = prev = nums[0]
-    for cur in nums[1:]:
-        if cur == prev + 1:
-            prev = cur
-            continue
-        if prev - start >= 2:
-            parts.append(f"{start}~{prev}")
-        else:
-            for k in range(start, prev + 1):
-                parts.append(str(k))
-        start = prev = cur
-    if prev - start >= 2:
-        parts.append(f"{start}~{prev}")
-    else:
-        for k in range(start, prev + 1):
-            parts.append(str(k))
-    return ",".join(parts)
 
 
 

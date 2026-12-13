@@ -135,8 +135,7 @@ function refreshAdoTabsState() {
 }
 
 function resolvePackageIdForSequence(seqName, pkgIdHint, pkgNameHint) {
-  var uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-  if (pkgIdHint && uuidRe.test(String(pkgIdHint).trim())) {
+  if (pkgIdHint && isUuid(pkgIdHint)) {
     return String(pkgIdHint).trim().toLowerCase();
   }
   var seqMeta = sequenceList.filter(function (s) { return s && s.sequence_name === seqName; })[0];
@@ -183,31 +182,6 @@ function showAdoInstallHelpModal() {
       });
     },
   });
-}
-
-function openCustomModal(buildFn) {
-  var oldModal = document.querySelector('.modal-backdrop');
-  if (oldModal && oldModal.parentNode) oldModal.parentNode.removeChild(oldModal);
-
-  var backdrop = document.createElement('div');
-  backdrop.className = 'modal-backdrop';
-  backdrop.setAttribute('role', 'dialog');
-  backdrop.setAttribute('aria-modal', 'true');
-
-  function close() {
-    document.removeEventListener('keydown', onKeyDown);
-    if (backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
-  }
-  function onKeyDown(e) {
-    if (e.key === 'Escape') close();
-  }
-  document.addEventListener('keydown', onKeyDown);
-  backdrop.addEventListener('click', function (e) {
-    if (e.target === backdrop) close();
-  });
-
-  buildFn(backdrop, close);
-  document.body.appendChild(backdrop);
 }
 
 function showAdoTabPickerModal(opts) {
@@ -441,21 +415,27 @@ function executeOpenSequenceInAdo(opts) {
     })
     .finally(function () {
       delete adoOpeningSeqMap[seqName];
-      refreshAdoTabsState().then(function () {
-        renderMetaPanel();
+      refreshAdoTabsState().then(function (r) {
+        if (!r || !r.ok || !lastData) renderMetaPanel();
       });
     });
 }
 
+var adoOpenBusy = false;
+
 function openSequenceInAdo(seqName, pkgIdHint, pkgNameHint) {
-  if (!seqName) return;
+  if (!seqName || adoOpenBusy) return;
   if (!adoBridgeConnected) {
+    adoOpenBusy = true;
     refreshAdoTabsState().then(function (res) {
+      adoOpenBusy = false;
       if (res && res.ok) {
         openSequenceInAdo(seqName, pkgIdHint, pkgNameHint);
       } else {
         showAdoInstallHelpModal();
       }
+    }).catch(function () {
+      adoOpenBusy = false;
     });
     return;
   }
@@ -469,8 +449,10 @@ function openSequenceInAdo(seqName, pkgIdHint, pkgNameHint) {
   var seqMeta = sequenceList.filter(function (s) { return s && s.sequence_name === seqName; })[0];
   var pkgLabel = pkgNameHint || (seqMeta && seqMeta.package_name) || pkgId;
 
+  adoOpenBusy = true;
   sendAdoBridgeRequest('list_ado_tabs', {}, 6000)
     .then(function (res) {
+      adoOpenBusy = false;
       if (!res || !res.ok) {
         throw new Error((res && res.error) || 'Failed to query Vivaldi tabs.');
       }
@@ -494,6 +476,7 @@ function openSequenceInAdo(seqName, pkgIdHint, pkgNameHint) {
       }
     })
     .catch(function (err) {
+      adoOpenBusy = false;
       showModernError('ADO Bridge error: ' + ((err && err.message) || 'Could not list Vivaldi tabs.'));
     });
 }
@@ -530,26 +513,21 @@ function showMissingObjectJumpModal(opts) {
     var btnGoFrame = null;
 
     backdrop.innerHTML =
-      '<div class="modal-card modal-card-confirm">' +
-        '<div class="modal-head">' +
-          '<div class="modal-title-wrap">' +
-            '<h3 class="modal-title">Tracking ID #' + esc(tid) + ' not found at Fr' + esc(frame) + '</h3>' +
-            '<p class="modal-sub">' + descHtml + '</p>' +
-          '</div>' +
-          '<button type="button" class="modal-close-btn" aria-label="Close">&times;</button>' +
-        '</div>' +
+      '<div class="modal-card">' +
+        '<h3 class="modal-title">' +
+          '<span class="modal-warn-icon" aria-hidden="true">' + UI_SVG_WARN + '</span>' +
+          '<span>Tracking ID #' + esc(tid) + ' not found at Fr' + esc(frame) + '</span>' +
+        '</h3>' +
+        '<p class="modal-desc">' + descHtml + '</p>' +
         '<div class="modal-warn-box">' +
           '<strong>Options:</strong> You can cancel and stay here, or jump to <strong>ado.treed.ai</strong> at <strong>Fr' + esc(frame) + '</strong> only (multi-camera view, without selecting any ID).' +
         '</div>' +
-        '<div class="modal-foot">' +
-          '<div class="modal-foot-right">' +
-            '<button type="button" class="secondary modal-cancel-btn">Stay Here</button>' +
-            '<button type="button" class="primary modal-go-frame-btn">Jump to Fr' + esc(frame) + ' Only</button>' +
-          '</div>' +
+        '<div class="modal-actions">' +
+          '<button type="button" class="secondary modal-cancel-btn">Stay Here</button>' +
+          '<button type="button" class="primary modal-go-frame-btn">Jump to Fr' + esc(frame) + ' Only</button>' +
         '</div>' +
       '</div>';
 
-    backdrop.querySelector('.modal-close-btn').addEventListener('click', close);
     btnCancel = backdrop.querySelector('.modal-cancel-btn');
     btnGoFrame = backdrop.querySelector('.modal-go-frame-btn');
     btnCancel.addEventListener('click', close);
@@ -674,18 +652,26 @@ function handleTrackingIdJumpClick(btnEl) {
     return;
   }
 
+  adoJumpBusy = true;
+  btnEl.classList.add('is-loading');
   refreshAdoTabsState().then(function (res) {
+    adoJumpBusy = false;
+    btnEl.classList.remove('is-loading');
     if (res && res.ok && adoBridgeConnected) {
       proceedWithBridge();
     } else {
       showAdoInstallHelpModal();
     }
+  }).catch(function () {
+    adoJumpBusy = false;
+    btnEl.classList.remove('is-loading');
+    showAdoInstallHelpModal();
   });
 }
 
 function initAdoBridge() {
   window.addEventListener('message', function (event) {
-    if (event.source !== window) return;
+    if (event.source !== window || event.origin !== window.location.origin) return;
     var msg = event.data;
     if (!msg || msg.source !== 'cvc-ado-ext') return;
 

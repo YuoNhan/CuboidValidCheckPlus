@@ -2,7 +2,7 @@
 
 A local 3D cuboid validation web tool for **PJT64_Cuboid**, featuring a unified **New Interface**, **Data Storage** (`.csv` / `.xlsx` Task & Package ID management), **Drag & Drop `.json`** checking, controlled **Auto-Fix**, an unmodified **Old Interface**, and direct **Vivaldi Extension** integration with **`https://ado.treed.ai/`**.
 
-> **Bridge Safety Invariant:** Except for user-confirmed **Auto-Fix** actions (`POST /api/fix_heading` and `POST /api/fix_tc_null`, which only update existing `ANNOTATION` JSON payloads in place), every validation check, search, live object lookup, and Data Storage operation uses **read-only `GET` requests**. Local Data Storage edits write strictly inside `DataStorage/`.
+> **Bridge Safety Invariant:** Except for user-confirmed **Auto-Fix** actions (`POST /api/fix_heading` and `POST /api/fix_tc_null`, which only update existing `ANNOTATION` JSON payloads in place) and the optional **`Size Unify (M) Undo`** extension feature (**OFF** by default), every validation check, search, live object lookup, and Data Storage operation uses **read-only `GET` requests**. Local Data Storage edits write strictly inside `DataStorage/`.
 
 ---
 
@@ -71,6 +71,11 @@ The bundled extension automates opening sequences on `https://ado.treed.ai/` and
   - If the ID no longer exists at that frame, a local warning dialog offers **`Stay Here`** or **`Jump to Fr<X> Only`**.
   - Otherwise, focuses the first matching open tab (by `package_id + sequence`, or manual tab by `sequence`) or opens a new tab, jumps to the target frame, exits single-camera lock (`FRONT`/`REAR`/`LEFT`/`RIGHT`), enables **Follow selected object**, and selects `#<tracking_id>`.
 - **Automated `Open` / Workspace Setup**: Opens Package ID + Sequence on `ado.treed.ai`, applies ROI preset **`PJT64_Cuboid` (×2)**, turns Follow Off, maximizes the camera column, switches to **Objects**, and ensures **Worker Info** is saved as **Reviewer**.
+- **Make Features Better & Simplify Edit (`extension/` `v1.0.27`)**:
+  - **Smart Focus Selected Object**, **Smart Frame Selection**, and **Keep Focus on Save**.
+  - **B + Left Click Create**, **Double-Click Move/Resize + Reverse Delete**, **Smart Min Tracking ID**, and **Double Right-Click Preview (`M`)**.
+  - **Saved Height Filter** (`Z` range persistence across frames) and compact **Simplify Edit** floating HUD (ID/Class/Size/TC-OC, frame switcher with filtered-frame badges, mini Z-range slider, opacity slider).
+  - Optional **`Size Unify (M) Undo`** (disabled by default) and **`360° Camera Strip`** (experimental, disabled by default) inside the extension popup.
 - **Old Interface**: Preserves the original `ProjectCuboidOrg` tables, messages, statistics, and CSV filenames alongside a raw `.json` drop zone.
 - **Data Storage**: Stores uploaded `.csv`/`.xlsx` sheets in `DataStorage/`, keeps only one active sheet at a time, and supports adding/editing/deleting tasks with local audit logging.
 
@@ -101,7 +106,7 @@ cuboid-valid-check-plus/
 ├─ web/
 │  ├─ index.html, style.css
 │  └─ js/                 # Modular frontend: boot.js + 01-state.js .. 07-init.js
-├─ extension/             # Vivaldi Extension (v1.0.6): background, ado-dom, ado-actions, ...
+├─ extension/             # Vivaldi Extension (v1.0.27): background, ado-dom, ado-actions, ...
 ├─ config/                # dimension_ranges.yaml & package_uuid_map.csv
 └─ DataStorage/           # Local storage for uploaded CSV/XLSX files & edit logs
 ```

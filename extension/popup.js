@@ -249,15 +249,20 @@
         lbl.textContent = '0 ado.treed.ai tabs open';
         return;
       }
-      const n = tabs.length;
-      lbl.innerHTML = `<strong class="${n === 0 ? 'is-zero' : ''}">${n}</strong> ado.treed.ai tab${n === 1 ? '' : 's'} connected`;
+      const n = Number(tabs.length) || 0;
+      lbl.textContent = '';
+      const strongEl = document.createElement('strong');
+      if (n === 0) strongEl.className = 'is-zero';
+      strongEl.textContent = String(n);
+      lbl.appendChild(strongEl);
+      lbl.appendChild(document.createTextNode(` ado.treed.ai tab${n === 1 ? '' : 's'} connected`));
     });
   }
 
   document.addEventListener('DOMContentLoaded', () => {
     const verEl = $('extVersionLbl');
     if (verEl && chrome.runtime && chrome.runtime.getManifest) {
-      verEl.textContent = `v${chrome.runtime.getManifest().version || '1.0.26'}`;
+      verEl.textContent = `v${chrome.runtime.getManifest().version || '1.0.27'}`;
     }
 
     wireAccordions();

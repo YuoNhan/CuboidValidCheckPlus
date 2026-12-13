@@ -9,7 +9,15 @@
   const STORAGE_KEY = 'cvc_better_opts';
   const ZFILTER_STORAGE_KEY = 'cvc_saved_zfilter';
   const UNIFY_UNDO_MIGRATION_KEY = 'cvc_unify_undo_default_off_v26';
-  const MAIN_HOOK_VER = '1.0.26';
+  const MAIN_HOOK_VER = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.0.27';
+  const {
+    isIn2DBoxMode,
+    normalizeSavedZ,
+    isCrossSectionCanvas,
+    isLidar3DCanvas,
+    readCameraTileLabel,
+    findCameraStrip,
+  } = D;
   const DEFAULT_OPTS = {
     smartFocus: true,
     bClickCreate: true,
@@ -98,17 +106,6 @@
     }
   }
 
-  function isIn2DBoxMode() {
-    const main = document.querySelector('main');
-    if (!main) return false;
-    for (const sp of main.querySelectorAll('span')) {
-      if (sp.isConnected && D.normText(sp.textContent) === '2D BOX' && D.isVisible(sp)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   function syncMainHookFlags() {
     document.documentElement.dataset.cvcBClickCreate = opts.bClickCreate ? '1' : '0';
     document.documentElement.dataset.cvcSmartFrameSelect = opts.smartFrameSelect ? '1' : '0';
@@ -131,17 +128,6 @@
       smartMinId: o.smartMinId !== false,
       dblRightClickPreview: o.dblRightClickPreview !== false,
       sizeUnifyUndo: o.sizeUnifyUndo === true,
-    };
-  }
-
-  function normalizeSavedZ(raw) {
-    const o = raw && typeof raw === 'object' ? raw : {};
-    const minZ = typeof o.minZ === 'number' && Number.isFinite(o.minZ) ? o.minZ : null;
-    const maxZ = typeof o.maxZ === 'number' && Number.isFinite(o.maxZ) ? o.maxZ : null;
-    return {
-      enabled: Boolean(o.enabled && minZ !== null && maxZ !== null && minZ < maxZ),
-      minZ,
-      maxZ,
     };
   }
 
@@ -508,10 +494,6 @@
     }
   }
 
-  function positionEditPill() {
-    repositionBottomLeftPills();
-  }
-
   function ensureBPill() {
     ensureStyles();
     if (bPillEl && bPillEl.isConnected) return bPillEl;
@@ -616,17 +598,6 @@
     return null;
   }
 
-  function isCrossSectionCanvas(el) {
-    return Boolean(el && el.tagName === 'CANVAS' && el.closest && el.closest('main .grid.grid-cols-6'));
-  }
-
-  function isLidar3DCanvas(el) {
-    if (!el || el.tagName !== 'CANVAS' || !el.isConnected) return false;
-    if (!el.closest || !el.closest('main') || isCrossSectionCanvas(el)) return false;
-    const r = el.getBoundingClientRect();
-    return r.width > 200 && r.height > 150;
-  }
-
   function isCamera2DBboxRect(el) {
     if (!el || String(el.tagName || '').toLowerCase() !== 'rect' || !el.isConnected) return false;
     if (!el.closest || !el.closest('main svg[role="img"][aria-label]')) return false;
@@ -648,9 +619,10 @@
     editUnlockFrame = st.frameText || '';
     lastHitClick = null;
     pendingLidarGuard = null;
-    positionEditPill();
+    repositionBottomLeftPills();
     if (editWatchTimer) clearInterval(editWatchTimer);
     editWatchTimer = setInterval(() => {
+      if (document.hidden) return;
       if (!editUnlocked) {
         clearInterval(editWatchTimer);
         editWatchTimer = null;
@@ -677,62 +649,6 @@
       editWatchTimer = null;
     }
     repositionBottomLeftPills();
-  }
-
-  function readCameraTileLabel(tileEl) {
-    if (!tileEl) return '';
-    const svg = tileEl.querySelector('svg[role="img"][aria-label]');
-    if (svg) {
-      const lbl = D.normText(svg.getAttribute('aria-label')).toUpperCase();
-      if (lbl) return lbl;
-    }
-    const chip = tileEl.querySelector('button.rounded-full');
-    if (chip) {
-      const lbl = D.normText(chip.textContent).toUpperCase();
-      if (lbl) return lbl;
-    }
-    const img = tileEl.querySelector('img[alt]');
-    if (img) {
-      const lbl = D.normText(img.getAttribute('alt')).toUpperCase();
-      if (lbl) return lbl;
-    }
-    const spans = tileEl.querySelectorAll('span');
-    for (const sp of spans) {
-      if (sp.children.length > 0) continue;
-      const txt = D.normText(sp.textContent).toUpperCase();
-      if (!txt || txt === '2D BOX' || txt.length > 24) continue;
-      return txt;
-    }
-    return '';
-  }
-
-  function findCameraStrip() {
-    const sample = document.querySelector('main svg[role="img"][aria-label]')
-      || document.querySelector('main img[alt]');
-    if (sample) {
-      let cur = sample.parentElement;
-      while (cur && cur.tagName !== 'MAIN') {
-        const cls = String(cur.className || '');
-        if (cls.includes('overflow-y-auto') && cls.includes('flex-col')) {
-          return cur;
-        }
-        cur = cur.parentElement;
-      }
-    }
-
-    const main = document.querySelector('main');
-    if (!main) return null;
-    const sep = main.querySelector('[role="separator"][aria-orientation="vertical"]');
-    const cameraPane = sep && sep.nextElementSibling;
-    if (!cameraPane) return null;
-
-    const candidates = Array.from(cameraPane.querySelectorAll('div')).filter((d) => {
-      const cls = String(d.className || '');
-      return cls.includes('overflow-y-auto') && cls.includes('flex-col');
-    });
-    return candidates.find((c) => c.children.length > 0 && Array.from(c.children).some((ch) => readCameraTileLabel(ch) !== ''))
-      || candidates[0]
-      || null;
   }
 
   function parseCssNumberList(str) {
@@ -925,6 +841,7 @@
     });
     stripObserver.observe(strip, { childList: true });
     seqCheckTimer = setInterval(() => {
+      if (document.hidden) return;
       if (!heldLabels) {
         stopStripObserver();
         return;
@@ -947,7 +864,7 @@
     hiddenEls.forEach((el) => el.removeAttribute('data-cvc-sf-hidden'));
     hidePill();
 
-    if (hadHidden && document.documentElement.dataset.cvcJumpInProgress !== '1') {
+    if (hadHidden && !D.isJumpLocked()) {
       window.dispatchEvent(new Event('resize'));
     }
   }
@@ -1058,22 +975,9 @@
     }
   }
 
-  function findFollowRowFromButton(btn) {
-    let cur = btn ? btn.parentElement : null;
-    for (let depth = 0; cur && depth < 4; depth++) {
-      if (cur.tagName === 'ASIDE') break;
-      const txt = D.normLow(cur.textContent);
-      if (txt && D.FOLLOW_SELECTION_HINTS.some((h) => txt.includes(h))) {
-        return cur;
-      }
-      cur = cur.parentElement;
-    }
-    return null;
-  }
-
   window.addEventListener('keydown', (e) => {
     const t = e.target;
-    if (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return;
+    if (t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable)) return;
 
     const isShiftPress = e.code === 'ShiftLeft' || e.code === 'ShiftRight' || e.key === 'Shift';
     const isBKey = (e.code === 'KeyB' || e.key === 'b' || e.key === 'B') && !e.ctrlKey && !e.altKey && !e.metaKey;
@@ -1343,10 +1247,7 @@
       if (e.type === 'pointerup' && Math.hypot(e.clientX - x, e.clientY - y) <= 5) {
         setTimeout(() => {
           if (!editUnlocked) return;
-          const anySelected = Array.from(document.querySelectorAll('aside ul li button')).some(
-            (b) => b.isConnected && String(b.className || '').includes('ring-amber-300')
-          );
-          if (!anySelected) lockEdit();
+          if (!hasSelectedObjectNow()) lockEdit();
         }, 50);
       }
     }
@@ -1380,7 +1281,7 @@
     const asideBtn = target.closest('aside button');
     if (asideBtn) {
       const lbl = D.normLow(asideBtn.textContent);
-      if ((lbl === 'on' || lbl === 'off') && findFollowRowFromButton(asideBtn)) {
+      if ((lbl === 'on' || lbl === 'off') && findAsideRowByHints(asideBtn, D.FOLLOW_SELECTION_HINTS)) {
         if (lbl === 'off') {
           if (opts.smartFocus && D.readAdoFollowSetting() === true) {
             const snap = snapshotCurrentCameraState();
@@ -1665,10 +1566,7 @@
 
       disconnectUnifyPanelObserver();
 
-      const collapsedTab = Array.from(document.querySelectorAll('button')).find((b) => {
-        const cls = String(b.className || '');
-        return cls.includes('w-9') && cls.includes('border-l');
-      });
+      const collapsedTab = document.querySelector('button.w-9.border-l');
 
       if (dismissedUndoId && top.id === dismissedUndoId && !collapsedTab) {
         if (unifyUndoPillEl && unifyUndoPillEl.isConnected && unifyUndoPillEl.hasAttribute('data-visible')) {
@@ -1889,7 +1787,7 @@
   });
 
   setInterval(() => {
-    if (opts.sizeUnifyUndo && unifyUndoState && unifyUndoState.top) {
+    if (!document.hidden && opts.sizeUnifyUndo && unifyUndoState && unifyUndoState.top) {
       renderUnifyUndoUI();
     }
   }, 700);

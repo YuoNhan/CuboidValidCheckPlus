@@ -144,10 +144,10 @@
   }
 
   function findButtonByText(root, patterns) {
-    const btns = Array.from((root || document).querySelectorAll('button')).filter(isVisible);
+    const btns = (root || document).querySelectorAll('button');
     for (const btn of btns) {
       const txt = normLow(btn.textContent);
-      if (patterns.some((pat) => txt === pat || txt.includes(pat))) {
+      if (patterns.some((pat) => txt === pat || txt.includes(pat)) && isVisible(btn)) {
         return btn;
       }
     }
@@ -335,6 +335,124 @@
     }
   }
 
+  let jumpLockDepth = 0;
+  function acquireJumpLock() {
+    jumpLockDepth += 1;
+    document.documentElement.dataset.cvcJumpInProgress = '1';
+  }
+  function releaseJumpLock() {
+    jumpLockDepth = Math.max(0, jumpLockDepth - 1);
+    if (jumpLockDepth === 0) {
+      delete document.documentElement.dataset.cvcJumpInProgress;
+    }
+  }
+  function isJumpLocked() {
+    return jumpLockDepth > 0 || document.documentElement.dataset.cvcJumpInProgress === '1';
+  }
+
+  function setNativeSelectValue(sel, value) {
+    if (!sel) return false;
+    const proto = Object.getPrototypeOf(sel);
+    const desc = (proto && Object.getOwnPropertyDescriptor(proto, 'value'))
+      || Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
+    if (desc && typeof desc.set === 'function') {
+      desc.set.call(sel, value);
+    } else {
+      sel.value = value;
+    }
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  }
+
+  function isCrossSectionCanvas(el) {
+    return Boolean(el && el.tagName === 'CANVAS' && el.closest && el.closest('main .grid.grid-cols-6'));
+  }
+
+  function isLidar3DCanvas(el) {
+    if (!el || el.tagName !== 'CANVAS' || !el.isConnected) return false;
+    if (!el.closest || !el.closest('main') || isCrossSectionCanvas(el)) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 200 && r.height > 150;
+  }
+
+  function readCameraTileLabel(tileEl) {
+    if (!tileEl) return '';
+    const svg = tileEl.querySelector('svg[role="img"][aria-label]');
+    if (svg) {
+      const lbl = normText(svg.getAttribute('aria-label')).toUpperCase();
+      if (lbl) return lbl;
+    }
+    const chip = tileEl.querySelector('button.rounded-full');
+    if (chip) {
+      const lbl = normText(chip.textContent).toUpperCase();
+      if (lbl) return lbl;
+    }
+    const img = tileEl.querySelector('img[alt]');
+    if (img) {
+      const lbl = normText(img.getAttribute('alt')).toUpperCase();
+      if (lbl) return lbl;
+    }
+    const spans = tileEl.querySelectorAll('span');
+    for (const sp of spans) {
+      if (sp.children.length > 0) continue;
+      const txt = normText(sp.textContent).toUpperCase();
+      if (!txt || txt === '2D BOX' || txt.length > 24) continue;
+      return txt;
+    }
+    return '';
+  }
+
+  function findCameraStrip() {
+    const sample = document.querySelector('main svg[role="img"][aria-label]')
+      || document.querySelector('main img[alt]');
+    if (sample) {
+      let cur = sample.parentElement;
+      while (cur && cur.tagName !== 'MAIN') {
+        const cls = String(cur.className || '');
+        if (cls.includes('overflow-y-auto') && cls.includes('flex-col')) {
+          return cur;
+        }
+        cur = cur.parentElement;
+      }
+    }
+
+    const main = document.querySelector('main');
+    if (!main) return null;
+    const sep = main.querySelector('[role="separator"][aria-orientation="vertical"]');
+    const cameraPane = sep && sep.nextElementSibling;
+    if (!cameraPane) return null;
+
+    const candidates = Array.from(cameraPane.querySelectorAll('div')).filter((d) => {
+      const cls = String(d.className || '');
+      return cls.includes('overflow-y-auto') && cls.includes('flex-col');
+    });
+    return candidates.find((c) => c.children.length > 0 && Array.from(c.children).some((ch) => readCameraTileLabel(ch) !== ''))
+      || candidates[0]
+      || null;
+  }
+
+  function normalizeSavedZ(raw) {
+    const o = raw && typeof raw === 'object' ? raw : {};
+    const minZ = typeof o.minZ === 'number' && Number.isFinite(o.minZ) ? o.minZ : null;
+    const maxZ = typeof o.maxZ === 'number' && Number.isFinite(o.maxZ) ? o.maxZ : null;
+    return {
+      enabled: Boolean(o.enabled && minZ !== null && maxZ !== null && minZ < maxZ),
+      minZ,
+      maxZ,
+    };
+  }
+
+  function isIn2DBoxMode() {
+    const main = document.querySelector('main');
+    if (!main) return false;
+    for (const sp of main.querySelectorAll('span')) {
+      if (sp.isConnected && normText(sp.textContent) === '2D BOX' && isVisible(sp)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   window.__CVC_ADO_DOM__ = {
     PACKAGE_MODAL_TITLES,
     START_FRAME_TITLES,
@@ -351,6 +469,7 @@
     normLow,
     isVisible,
     setReactInputValue,
+    setNativeSelectValue,
     waitUntil,
     findModalByHeading,
     hasBlockingIdentityModal,
@@ -367,5 +486,14 @@
     ensureAsideExpanded,
     exitSingleCameraFocusView,
     readAdoFollowSetting,
+    acquireJumpLock,
+    releaseJumpLock,
+    isJumpLocked,
+    isCrossSectionCanvas,
+    isLidar3DCanvas,
+    readCameraTileLabel,
+    findCameraStrip,
+    normalizeSavedZ,
+    isIn2DBoxMode,
   };
 })();

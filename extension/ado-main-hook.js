@@ -1,10 +1,15 @@
 (() => {
   'use strict';
 
-  const HOOK_VER = '1.0.26';
+  const HOOK_VER = '1.0.27';
   if (window.__CVC_ADO_MAIN_HOOK_VER__ === HOOK_VER) return;
+  if (typeof window.__CVC_ADO_MAIN_HOOK_CLEANUP__ === 'function') {
+    try { window.__CVC_ADO_MAIN_HOOK_CLEANUP__(); } catch {}
+  }
   window.__CVC_ADO_MAIN_HOOK_VER__ = HOOK_VER;
   document.documentElement.dataset.cvcMainHookReady = HOOK_VER;
+  const hookAc = typeof AbortController === 'function' ? new AbortController() : null;
+  const listenOpts = (capture) => (hookAc ? { capture: Boolean(capture), signal: hookAc.signal } : Boolean(capture));
 
   const HEADER_IGNORE = new Set([
     'load a dataset directory.',
@@ -13,7 +18,7 @@
     '3d cuboid annotation tool',
   ]);
 
-  let overrideEventRef = null;
+  window.__CVC_SHIFT_OVERRIDE_REF__ = null;
   let hookedEngine = null;
   let lastSeenSeqName = '';
   let simplifyEmitRaf = 0;
@@ -24,28 +29,29 @@
 
   const RAW_TEXT_CACHE_LIMIT = 400;
   const UNIFY_UNDO_STACK_LIMIT = 10;
+  const ID_TRACKING_LIMIT = 2000;
 
   const idCache = window.__CVC_SEQ_ID_CACHE__ || (window.__CVC_SEQ_ID_CACHE__ = {
     knownAnnotationFileIds: new Set(),
     presignedUrlToMeta: new Map(),
     frameIdsByFileId: new Map(),
     rawTextByFileId: new Map(),
-    bridgeAuth: { baseUrl: '', authHeader: '' },
     unifyUndoStack: [],
     unifySeqMeta: { id: '', name: '' },
+    undoRestoring: false,
   });
   if (!idCache.rawTextByFileId) idCache.rawTextByFileId = new Map();
-  if (!idCache.bridgeAuth) idCache.bridgeAuth = { baseUrl: '', authHeader: '' };
   if (!Array.isArray(idCache.unifyUndoStack)) idCache.unifyUndoStack = [];
   if (!idCache.unifySeqMeta || typeof idCache.unifySeqMeta !== 'object') {
     idCache.unifySeqMeta = { id: '', name: typeof idCache.unifySequenceKey === 'string' ? idCache.unifySequenceKey : '' };
   }
+  const bridgeAuth = { baseUrl: '', authHeader: '' };
 
   let activeUnifyBatch = null;
   let unifyFinalizeTimer = 0;
   let unifyClickArmed = null;
-  let undoRestoring = false;
   let undoProgress = null;
+  let cachedPanelMeta = { ts: 0, meta: null };
 
   function extractTrackingIdsFromJson(obj) {
     if (!obj || !Array.isArray(obj.object_list)) return null;
@@ -120,6 +126,23 @@
     idCache.rawTextByFileId.set(fileId, text);
   }
 
+  function rememberAnnotationIds(fileId, idSet) {
+    if (!fileId) return;
+    idCache.knownAnnotationFileIds.add(fileId);
+    if (idCache.knownAnnotationFileIds.size > ID_TRACKING_LIMIT) {
+      const oldestAnn = idCache.knownAnnotationFileIds.values().next().value;
+      if (oldestAnn !== undefined) idCache.knownAnnotationFileIds.delete(oldestAnn);
+    }
+    if (!idSet) return;
+    if (idCache.frameIdsByFileId.has(fileId)) {
+      idCache.frameIdsByFileId.delete(fileId);
+    } else if (idCache.frameIdsByFileId.size >= ID_TRACKING_LIMIT) {
+      const oldestMap = idCache.frameIdsByFileId.keys().next().value;
+      if (oldestMap !== undefined) idCache.frameIdsByFileId.delete(oldestMap);
+    }
+    idCache.frameIdsByFileId.set(fileId, idSet);
+  }
+
   function rememberPresignedUrl(presignedUrl, meta) {
     if (!presignedUrl || !meta || !meta.fileId) return;
     if (idCache.presignedUrlToMeta.size >= 4000) {
@@ -150,15 +173,19 @@
     return false;
   }
 
-  function readSizeUnifyPanelMeta() {
+  function readSizeUnifyPanelMeta(forceFresh = false) {
+    const now = Date.now();
+    if (!forceFresh && cachedPanelMeta.meta && (now - cachedPanelMeta.ts) < 80) {
+      return cachedPanelMeta.meta;
+    }
     const aside = findSizeUnifyAside();
     if (!aside) {
-      const collapsedTab = Array.from(document.querySelectorAll('button')).find((b) => {
-        const cls = String(b.className || '');
-        return cls.includes('w-9') && cls.includes('border-l');
-      });
-      if (!collapsedTab) return { isOpen: false, applying: false, footerApplyBtn: null, trackingId: null, goldFrameIndex: -1, mode: '' };
-      return { isOpen: true, collapsed: true, applying: false, footerApplyBtn: null, trackingId: null, goldFrameIndex: -1, mode: '' };
+      const collapsedTab = document.querySelector('button.w-9.border-l');
+      const res = !collapsedTab
+        ? { isOpen: false, applying: false, footerApplyBtn: null, trackingId: null, goldFrameIndex: -1, mode: '' }
+        : { isOpen: true, collapsed: true, applying: false, footerApplyBtn: null, trackingId: null, goldFrameIndex: -1, mode: '' };
+      cachedPanelMeta = { ts: now, meta: res };
+      return res;
     }
 
     const headerH2 = aside.querySelector('header h2');
@@ -180,7 +207,7 @@
     const mode = footerBtn ? 'select' : 'review';
     const applying = Boolean(footerBtn && footerBtn.disabled && !scanningNow);
 
-    return {
+    const res = {
       isOpen: true,
       collapsed: false,
       aside,
@@ -191,6 +218,8 @@
       scanningNow,
       applying,
     };
+    cachedPanelMeta = { ts: now, meta: res };
+    return res;
   }
 
   function getCurrentFrameAnnotationFileId() {
@@ -205,16 +234,22 @@
     return document.documentElement.dataset.cvcSizeUnifyUndo === '1';
   }
 
-  function isSizeUnifyPutNow(fileId = '') {
+  function isSizeUnifyPutNow(fileId = '', panelMeta = null) {
     if (!isSizeUnifyUndoEnabled()) return false;
-    if (undoRestoring) return false;
-    const meta = readSizeUnifyPanelMeta();
+    if (idCache.undoRestoring) return false;
+    const ds = findDatasetStoreState();
+    if (ds && ds.saving) return false;
+    const meta = panelMeta || readSizeUnifyPanelMeta();
     if (!meta.isOpen) return false;
     const armed = Boolean(unifyClickArmed && Date.now() - unifyClickArmed.ts < 300000);
     if (!meta.applying && !armed) return false;
     if (fileId) {
       const curFid = getCurrentFrameAnnotationFileId();
       if (curFid && fileId === curFid) return false;
+      if (ds && Array.isArray(ds.frames) && meta.goldFrameIndex >= 0) {
+        const gf = ds.frames[meta.goldFrameIndex];
+        if (gf && gf.annotation && gf.annotation.fileId === fileId) return false;
+      }
     }
     return true;
   }
@@ -254,7 +289,7 @@
     }
     return {
       count: idCache.unifyUndoStack.length,
-      restoring: undoRestoring,
+      restoring: idCache.undoRestoring,
       progress: undoProgress ? [undoProgress[0], undoProgress[1]] : null,
       top: topSummary,
     };
@@ -271,9 +306,9 @@
 
     const prev = idCache.unifySeqMeta;
     const idChanged = Boolean(prev.id && nid && prev.id !== nid);
-    const nameChangedWithoutIds = Boolean(!prev.id && !nid && prev.name && nname && prev.name !== nname);
+    const nameChanged = Boolean(prev.name && nname && prev.name !== nname);
 
-    if (idChanged || nameChangedWithoutIds) {
+    if (idChanged || nameChanged) {
       idCache.unifySeqMeta = { id: nid, name: nname };
       if (unifyFinalizeTimer) {
         clearTimeout(unifyFinalizeTimer);
@@ -358,6 +393,7 @@
           : liveMeta.goldFrameIndex;
       activeUnifyBatch = {
         id: `u_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        sequenceId: seqId,
         sequenceName: seqName || seqId,
         sequenceKey: seqId || seqName,
         trackingId: tid,
@@ -397,14 +433,12 @@
         frameNo,
         fileName,
         beforeText: prevText || null,
-        afterText: nextText || null,
         kind,
       });
     } else {
       const existing = activeUnifyBatch.files.get(fileId);
-      if (existing) {
-        existing.afterText = nextText || existing.afterText;
-        if (kind === 'retag') existing.kind = 'retag';
+      if (existing && kind === 'retag') {
+        existing.kind = 'retag';
       }
     }
 
@@ -416,11 +450,10 @@
   if (typeof window.fetch === 'function') {
     const origFetch = window.__CVC_ORIG_FETCH__ || (window.__CVC_ORIG_FETCH__ = window.fetch);
     rawOrigFetch = origFetch;
-    window.__CVC_FETCH_HOOKED__ = true;
 
     async function ensurePrePutSnapshot(fileId) {
       if (!fileId || idCache.rawTextByFileId.has(fileId)) return;
-      const { baseUrl, authHeader } = idCache.bridgeAuth;
+      const { baseUrl, authHeader } = bridgeAuth;
       if (!baseUrl || !authHeader) return;
       try {
         const preRes = await origFetch(`${baseUrl}/files/${encodeURIComponent(fileId)}/url`, {
@@ -437,10 +470,9 @@
         const rawText = await fileRes.text();
         if (rawText && rawText.charCodeAt(0) === 123) {
           storeRawText(fileId, rawText);
-          idCache.knownAnnotationFileIds.add(fileId);
           try {
             const idSet = extractTrackingIdsFromJson(JSON.parse(rawText));
-            if (idSet) idCache.frameIdsByFileId.set(fileId, idSet);
+            rememberAnnotationIds(fileId, idSet);
           } catch {}
         }
       } catch {
@@ -452,6 +484,7 @@
       const url = typeof input === 'string' ? input : (input && input.url) || '';
       const method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
       const reqBody = init && init.body;
+      const undoEnabled = isSizeUnifyUndoEnabled();
 
       let presignMeta = null;
       if (method === 'POST' && url) {
@@ -459,10 +492,10 @@
         if (m && m[2]) {
           const base = m[1];
           const fId = decodeURIComponent(m[2]);
-          const authHdr = extractHeader(init && init.headers, 'authorization');
+          const authHdr = undoEnabled ? extractHeader(init && init.headers, 'authorization') : '';
           if (base && authHdr) {
-            idCache.bridgeAuth.baseUrl = base;
-            idCache.bridgeAuth.authHeader = authHdr;
+            bridgeAuth.baseUrl = base;
+            bridgeAuth.authHeader = authHdr;
           }
           let urlType = '';
           if (typeof reqBody === 'string') {
@@ -474,13 +507,13 @@
         }
       }
 
-      const undoEnabled = isSizeUnifyUndoEnabled();
+      const panelMeta = undoEnabled ? readSizeUnifyPanelMeta() : null;
       const putMeta = method === 'PUT' && url ? idCache.presignedUrlToMeta.get(url) : null;
-      const putBeforeText = undoEnabled && putMeta && !undoRestoring ? (idCache.rawTextByFileId.get(putMeta.fileId) || null) : null;
+      const putBeforeText = undoEnabled && putMeta && !idCache.undoRestoring ? (idCache.rawTextByFileId.get(putMeta.fileId) || null) : null;
       const putSyncBodyText = putMeta ? bodyToTextSync(reqBody) : '';
-      const putFromUnify = Boolean(undoEnabled && putMeta && isSizeUnifyPutNow(putMeta.fileId));
+      const putFromUnify = Boolean(undoEnabled && putMeta && isSizeUnifyPutNow(putMeta.fileId, panelMeta));
       const putUnifyMeta = putFromUnify
-        ? (readSizeUnifyPanelMeta().trackingId != null ? readSizeUnifyPanelMeta() : (unifyClickArmed && unifyClickArmed.meta))
+        ? (panelMeta && panelMeta.trackingId != null ? panelMeta : (unifyClickArmed && unifyClickArmed.meta))
         : null;
 
       let promise = origFetch.apply(this, arguments);
@@ -499,8 +532,8 @@
             if (
               undoEnabled &&
               presignMeta.urlType === 'PUT' &&
-              !undoRestoring &&
-              isSizeUnifyPutNow(presignMeta.fileId) &&
+              !idCache.undoRestoring &&
+              isSizeUnifyPutNow(presignMeta.fileId, panelMeta) &&
               !idCache.rawTextByFileId.has(presignMeta.fileId)
             ) {
               await ensurePrePutSnapshot(presignMeta.fileId);
@@ -525,7 +558,7 @@
                 }
                 try {
                   const idSet = extractTrackingIdsFromJson(JSON.parse(rawText));
-                  if (idSet) idCache.frameIdsByFileId.set(putMeta.fileId, idSet);
+                  rememberAnnotationIds(putMeta.fileId, idSet);
                 } catch {}
                 if (putFromUnify && isSizeUnifyUndoEnabled()) {
                   recordUnifyPut(putMeta.fileId, putBeforeText, rawText, putUnifyMeta);
@@ -553,7 +586,13 @@
               if (seqId || seqName) syncSequenceMeta(seqId, seqName);
               if (Array.isArray(ann)) {
                 for (const f of ann) {
-                  if (f && f.fileId) idCache.knownAnnotationFileIds.add(f.fileId);
+                  if (f && f.fileId) {
+                    idCache.knownAnnotationFileIds.add(f.fileId);
+                    if (idCache.knownAnnotationFileIds.size > ID_TRACKING_LIMIT) {
+                      const oldest = idCache.knownAnnotationFileIds.values().next().value;
+                      if (oldest !== undefined) idCache.knownAnnotationFileIds.delete(oldest);
+                    }
+                  }
                 }
               }
             }).catch(() => {});
@@ -575,8 +614,7 @@
                 const data = JSON.parse(rawText);
                 const idSet = extractTrackingIdsFromJson(data);
                 if (idSet) {
-                  idCache.knownAnnotationFileIds.add(meta.fileId);
-                  idCache.frameIdsByFileId.set(meta.fileId, idSet);
+                  rememberAnnotationIds(meta.fileId, idSet);
                   if (isSizeUnifyUndoEnabled()) {
                     storeRawText(meta.fileId, rawText);
                   }
@@ -592,15 +630,19 @@
     };
   }
 
-  const origShiftDesc = Object.getOwnPropertyDescriptor(MouseEvent.prototype, 'shiftKey');
+  const origShiftDesc = window.__CVC_ORIG_SHIFT_DESC__
+    || Object.getOwnPropertyDescriptor(MouseEvent.prototype, 'shiftKey');
   if (origShiftDesc && typeof origShiftDesc.get === 'function' && origShiftDesc.configurable !== false) {
+    if (!window.__CVC_ORIG_SHIFT_DESC__) {
+      window.__CVC_ORIG_SHIFT_DESC__ = origShiftDesc;
+    }
     try {
       Object.defineProperty(MouseEvent.prototype, 'shiftKey', {
         configurable: true,
         enumerable: origShiftDesc.enumerable !== false,
         get() {
-          if (this === overrideEventRef) return true;
-          return origShiftDesc.get.call(this);
+          if (this === window.__CVC_SHIFT_OVERRIDE_REF__) return true;
+          return window.__CVC_ORIG_SHIFT_DESC__.get.call(this);
         },
       });
     } catch {
@@ -1050,7 +1092,7 @@
 
   window.addEventListener('cvc-apply-zfilter', () => {
     ensureEngineHooks(true);
-  });
+  }, listenOpts(false));
 
   function isValidDatasetStore(c) {
     return Boolean(
@@ -1210,15 +1252,17 @@
         : (p && typeof p.total === 'number' ? p.total : frames.length);
 
     const nowMs = Date.now();
+    const pcdFileName = (dsState && dsState.pcdFileName) || (p && p.pcdFileName) || '';
+    const zCacheKey = `${seqName}::${pcdFileName}`;
     let pcdZBounds = cachedZBounds.val;
+    const zTtlMs = pcdZBounds ? 15000 : 1200;
     if (
-      !pcdZBounds ||
-      cachedZBounds.seqKey !== seqName ||
+      cachedZBounds.seqKey !== zCacheKey ||
       cachedZBounds.frameIdx !== currentIndex ||
-      nowMs - cachedZBounds.ts > 1500
+      nowMs - cachedZBounds.ts > zTtlMs
     ) {
       pcdZBounds = findPcdZBoundsFromFiber();
-      cachedZBounds = { val: pcdZBounds, seqKey: seqName, frameIdx: currentIndex, ts: nowMs };
+      cachedZBounds = { val: pcdZBounds, seqKey: zCacheKey, frameIdx: currentIndex, ts: nowMs };
     }
 
     const nativeZFilterOn = Boolean(
@@ -1323,7 +1367,7 @@
 
   window.addEventListener('cvc-simplify-request-state', () => {
     window.dispatchEvent(new CustomEvent('cvc-simplify-state', { detail: buildSimplifySnapshot() }));
-  });
+  }, listenOpts(false));
 
   window.addEventListener('cvc-simplify-select-id', (ev) => {
     const tidRaw = ev && ev.detail ? ev.detail.trackingId : null;
@@ -1340,7 +1384,7 @@
     } catch {
       // ignore select error
     }
-  });
+  }, listenOpts(false));
 
   window.addEventListener('cvc-simplify-go-frame', (ev) => {
     const idx = Number(ev && ev.detail ? ev.detail.index : NaN);
@@ -1358,7 +1402,7 @@
         // ignore navigation error
       }
     }
-  });
+  }, listenOpts(false));
 
   window.addEventListener('cvc-ado-jump-frame', async (ev) => {
     const detail = (ev && ev.detail) || {};
@@ -1408,7 +1452,7 @@
         error: (err && err.message) || 'Failed to jump frame via store.',
       });
     }
-  });
+  }, listenOpts(false));
 
   window.addEventListener('cvc-ado-select-tracking-id', (ev) => {
     const detail = (ev && ev.detail) || {};
@@ -1457,7 +1501,7 @@
     } catch {
       reply({ ok: false, fallback: true });
     }
-  });
+  }, listenOpts(false));
 
   window.addEventListener('cvc-simplify-commit-aside-id', () => {
     const inp = document.querySelector('aside input[inputmode="numeric"]');
@@ -1471,7 +1515,7 @@
         // ignore blur error
       }
     }
-  });
+  }, listenOpts(false));
 
   document.addEventListener('click', (e) => {
     if (!isSizeUnifyUndoEnabled()) return;
@@ -1481,23 +1525,24 @@
     if (!aside) return;
     const cls = String(aside.className || '');
     if (!cls.includes('w-[520px]') || !cls.includes('border-l')) return;
+    cachedPanelMeta.ts = 0;
     const footerBtn = tgt.closest('footer button');
     if (footerBtn) {
       unifyClickArmed = {
         ts: Date.now(),
-        meta: readSizeUnifyPanelMeta(),
+        meta: readSizeUnifyPanelMeta(true),
       };
     }
-  }, true);
+  }, listenOpts(true));
 
   window.addEventListener('cvc-unify-undo-request-state', () => {
     emitUnifyUndoState();
-  });
+  }, listenOpts(false));
 
   async function requestPutPresignUrl(fileId, dsState, fallbackFrameIndex) {
     const fetchFn = rawOrigFetch || window.__CVC_ORIG_FETCH__ || window.fetch;
     const ensureAuth = async () => {
-      if (idCache.bridgeAuth.baseUrl && idCache.bridgeAuth.authHeader) return;
+      if (bridgeAuth.baseUrl && bridgeAuth.authHeader) return;
       if (dsState && typeof dsState.readFrameAnnotation === 'function') {
         const idx = fallbackFrameIndex >= 0 ? fallbackFrameIndex : 0;
         await dsState.readFrameAnnotation(idx, { fresh: true }).catch(() => null);
@@ -1505,7 +1550,7 @@
     };
     const reqOnce = async () => {
       await ensureAuth();
-      const { baseUrl, authHeader } = idCache.bridgeAuth;
+      const { baseUrl, authHeader } = bridgeAuth;
       if (!baseUrl || !authHeader) {
         throw new Error('Bridge auth unavailable — save or open any frame once first.');
       }
@@ -1535,7 +1580,7 @@
 
   async function executeUnifyUndo() {
     if (!isSizeUnifyUndoEnabled()) return;
-    if (undoRestoring) return;
+    if (idCache.undoRestoring) return;
     const top = idCache.unifyUndoStack.length > 0
       ? idCache.unifyUndoStack[idCache.unifyUndoStack.length - 1]
       : null;
@@ -1560,8 +1605,25 @@
       return;
     }
 
+    const curSeqId = String(dsState.sequenceId || '').trim();
+    const curSeqName = String(dsState.sequenceName || readHeaderSequenceName() || '').trim();
+    if ((top.sequenceId && curSeqId && top.sequenceId !== curSeqId)
+      || (top.sequenceName && curSeqName && top.sequenceName.toLowerCase() !== curSeqName.toLowerCase())) {
+      window.dispatchEvent(new CustomEvent('cvc-unify-undo-result', {
+        detail: { ok: false, error: 'Undo entry belongs to a different sequence.' },
+      }));
+      return;
+    }
+    const validFileIds = new Set(
+      Array.isArray(dsState.frames)
+        ? dsState.frames.map((fr) => String((fr && fr.annotation && fr.annotation.fileId) || '')).filter(Boolean)
+        : []
+    );
+
     const allFiles = Array.from(top.files.values());
-    const restorable = allFiles.filter((f) => typeof f.beforeText === 'string' && f.beforeText.charCodeAt(0) === 123);
+    const restorable = allFiles.filter(
+      (f) => typeof f.beforeText === 'string' && f.beforeText.charCodeAt(0) === 123 && (validFileIds.size === 0 || validFileIds.has(f.fileId))
+    );
     const skippedNoSnapshot = allFiles.length - restorable.length;
     if (restorable.length === 0) {
       idCache.unifyUndoStack.pop();
@@ -1573,7 +1635,7 @@
     }
 
     const fetchFn = rawOrigFetch || window.fetch;
-    undoRestoring = true;
+    idCache.undoRestoring = true;
     undoProgress = [0, restorable.length];
     emitUnifyUndoState();
 
@@ -1595,7 +1657,7 @@
           storeRawText(f.fileId, f.beforeText);
           try {
             const idSet = extractTrackingIdsFromJson(JSON.parse(f.beforeText));
-            if (idSet) idCache.frameIdsByFileId.set(f.fileId, idSet);
+            rememberAnnotationIds(f.fileId, idSet);
           } catch {}
           restored.push(f);
         } catch {
@@ -1656,7 +1718,7 @@
         for (const f of failed) nextFiles.set(f.fileId, f);
         top.files = nextFiles;
       }
-      undoRestoring = false;
+      idCache.undoRestoring = false;
       undoProgress = null;
       emitUnifyUndoState();
     }
@@ -1676,9 +1738,10 @@
 
   window.addEventListener('cvc-unify-undo-run', () => {
     void executeUnifyUndo();
-  });
+  }, listenOpts(false));
 
-  setInterval(() => {
+  const mainInterval = setInterval(() => {
+    if (document.hidden) return;
     if (!hookedEngine || hookedEngine.state === 'disposed') {
       ensureEngineHooks(false);
     } else if (!hookedEngine.__cvcSelectionHooked) {
@@ -1697,7 +1760,7 @@
     if (e.button !== 0 || e.ctrlKey || e.altKey || e.metaKey) return;
     if (!isLidar3DCanvas(e.target)) return;
 
-    overrideEventRef = e;
+    window.__CVC_SHIFT_OVERRIDE_REF__ = e;
     try {
       Object.defineProperty(e, 'shiftKey', { value: true, configurable: true });
     } catch {
@@ -1705,15 +1768,15 @@
     }
     document.documentElement.dataset.cvcBCreating = String(e.pointerId);
     queueMicrotask(() => {
-      if (overrideEventRef === e) overrideEventRef = null;
+      if (window.__CVC_SHIFT_OVERRIDE_REF__ === e) window.__CVC_SHIFT_OVERRIDE_REF__ = null;
     });
-  }, true);
+  }, listenOpts(true));
 
   window.addEventListener('pointerdown', (e) => {
-    if (overrideEventRef === e) {
-      overrideEventRef = null;
+    if (window.__CVC_SHIFT_OVERRIDE_REF__ === e) {
+      window.__CVC_SHIFT_OVERRIDE_REF__ = null;
     }
-  }, false);
+  }, listenOpts(false));
 
   function clearCreatingFlag(e) {
     if (document.documentElement.dataset.cvcBCreating === String(e.pointerId)) {
@@ -1721,6 +1784,23 @@
     }
   }
 
-  window.addEventListener('pointerup', clearCreatingFlag, true);
-  window.addEventListener('pointercancel', clearCreatingFlag, true);
+  window.addEventListener('pointerup', clearCreatingFlag, listenOpts(true));
+  window.addEventListener('pointercancel', clearCreatingFlag, listenOpts(true));
+
+  window.__CVC_ADO_MAIN_HOOK_CLEANUP__ = () => {
+    clearInterval(mainInterval);
+    if (unifyFinalizeTimer) {
+      clearTimeout(unifyFinalizeTimer);
+      unifyFinalizeTimer = 0;
+    }
+    if (simplifyThrottleTimer) {
+      clearTimeout(simplifyThrottleTimer);
+      simplifyThrottleTimer = 0;
+    }
+    if (simplifyEmitRaf) {
+      cancelAnimationFrame(simplifyEmitRaf);
+      simplifyEmitRaf = 0;
+    }
+    if (hookAc) hookAc.abort();
+  };
 })();

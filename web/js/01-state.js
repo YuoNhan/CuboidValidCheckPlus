@@ -129,7 +129,112 @@ function esc(val) {
 
 function csvCell(val) {
   var s = String(val == null ? '' : val);
+  if (/^[=+@\t\r]/.test(s) || (/^-/.test(s) && !/^-?\d+(?:\.\d+)?$/.test(s))) {
+    s = "'" + s;
+  }
   return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+
+var UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isUuid(val) {
+  return UUID_RE.test(String(val || '').trim());
+}
+
+function fetchJson(url, opts) {
+  return fetch(url, opts).then(function (resp) {
+    return resp.text().then(function (txt) {
+      var body = null;
+      if (txt) {
+        try { body = JSON.parse(txt); } catch (e) { body = null; }
+      }
+      if (!resp.ok) {
+        throw new Error((body && body.error) || ('HTTP ' + resp.status));
+      }
+      if (body === null) {
+        throw new Error('Server returned non-JSON response (HTTP ' + resp.status + ').');
+      }
+      return body;
+    });
+  });
+}
+
+function copyTextToClipboard(text) {
+  if (!text) return Promise.resolve(false);
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    return navigator.clipboard.writeText(text).then(function () { return true; }).catch(function () { return false; });
+  }
+  try {
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    var ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return Promise.resolve(Boolean(ok));
+  } catch (e) {
+    return Promise.resolve(false);
+  }
+}
+
+function attachCopyButtonFeedback(btn, text, durationMs) {
+  if (!btn || !text) return;
+  copyTextToClipboard(text).then(function (ok) {
+    if (!ok || !btn) return;
+    var hadSvg = Boolean(btn.querySelector('svg'));
+    var prevText = hadSvg ? '' : btn.textContent;
+    if (hadSvg) {
+      btn.innerHTML = UI_SVG_CHECK;
+    } else {
+      btn.textContent = '✓ Copied';
+    }
+    btn.classList.add('copied');
+    if (btn._copyTimer) clearTimeout(btn._copyTimer);
+    btn._copyTimer = setTimeout(function () {
+      if (!btn) return;
+      if (hadSvg) {
+        btn.innerHTML = UI_SVG_COPY;
+      } else {
+        btn.textContent = prevText;
+      }
+      btn.classList.remove('copied');
+      btn._copyTimer = null;
+    }, durationMs || 1000);
+  });
+}
+
+function openCustomModal(buildFn) {
+  var oldModal = document.querySelector('.modal-backdrop');
+  if (oldModal) {
+    if (typeof oldModal._closeModal === 'function') {
+      oldModal._closeModal();
+    } else if (oldModal.parentNode) {
+      oldModal.parentNode.removeChild(oldModal);
+    }
+  }
+
+  var backdrop = document.createElement('div');
+  backdrop.className = 'modal-backdrop';
+  backdrop.setAttribute('role', 'dialog');
+  backdrop.setAttribute('aria-modal', 'true');
+
+  function close() {
+    document.removeEventListener('keydown', onKeyDown);
+    if (backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
+  }
+  function onKeyDown(e) {
+    if (e.key === 'Escape') close();
+  }
+  backdrop._closeModal = close;
+  document.addEventListener('keydown', onKeyDown);
+  backdrop.addEventListener('click', function (e) {
+    if (e.target === backdrop) close();
+  });
+
+  buildFn(backdrop, close);
+  document.body.appendChild(backdrop);
 }
 
 function downloadCsv(filename, rows, columns) {
@@ -216,7 +321,6 @@ var dsIndexStatus = {
 var dsIndexPollTimer = null;
 var reverseSearchMatches = [];
 var reverseSearchTotal = 0;
-var reverseSearchQuery = '';
 var reverseSearchLoading = false;
 var reverseSearchError = '';
 var reverseSearchTimer = null;
@@ -224,7 +328,6 @@ var reverseSearchToken = 0;
 function createDefaultGlobalFilterState() {
   return {
     excludeText: '',
-    maxFrame: '',
     filterInputText: '',
     appliedText: '',
   };
@@ -290,7 +393,6 @@ function hasSavedGlobalFilter(gf) {
   if (!gf || typeof gf !== 'object') return false;
   return Boolean(
     String(gf.excludeText || '').trim() ||
-    String(gf.maxFrame || '').trim() ||
     String(gf.filterInputText || '').trim() ||
     String(gf.appliedText || '').trim()
   );
@@ -303,7 +405,6 @@ function preserveOnlyGlobalFilterForSeq(seqName) {
     modernStateBySeq[seqName] = {
       globalFilter: {
         excludeText: String(entry.globalFilter.excludeText || ''),
-        maxFrame: entry.globalFilter.maxFrame == null ? '' : entry.globalFilter.maxFrame,
         filterInputText: String(entry.globalFilter.filterInputText || ''),
         appliedText: String(entry.globalFilter.appliedText || ''),
       },
@@ -324,7 +425,7 @@ function ensureSeqState(seqName) {
   } else {
     var gf = seqState.globalFilter;
     if (typeof gf.excludeText !== 'string') gf.excludeText = '';
-    if (gf.maxFrame == null) gf.maxFrame = '';
+    if ('maxFrame' in gf) delete gf.maxFrame;
     if (typeof gf.filterInputText !== 'string') gf.filterInputText = '';
     if (typeof gf.appliedText !== 'string') gf.appliedText = '';
   }
@@ -405,7 +506,8 @@ var activeJobAborted = false;
 var activeJobId = '';
 var activeRunToken = 0;
 var activeRollbackRawFiles = null;
-var seqDiagnosticsByName = Object.create(null);
+var fileLoadToken = 0;
+var oldViewDirty = false;
 var selectedErrorRowSig = '';
 var headingFixBusy = false;
 var headingFixFeedback = null;
@@ -418,7 +520,6 @@ var adoOpeningSeqMap = Object.create(null);
 var _adoReqCounter = 0;
 var _adoPendingReqs = Object.create(null);
 var pollTimer = null;
-var visualTimer = null;
 var visualRafId = 0;
 var visualLastTs = 0;
 var visualPct = 0;
@@ -473,6 +574,10 @@ function toggleModernTheme() {
     localStorage.setItem(THEME_STORAGE_KEY, savedModernTheme);
   } catch (e) {}
   applyEffectiveTheme();
+  if (activeTab === 'old' && oldViewDirty && typeof renderOldResults === 'function') {
+    oldViewDirty = false;
+    renderOldResults();
+  }
 }
 
 function switchTab(targetTab) {
@@ -505,6 +610,10 @@ function switchTab(targetTab) {
   if (storageView) storageView.classList.toggle('is-active', activeTab === 'storage');
 
   applyEffectiveTheme();
+  if (activeTab === 'old' && oldViewDirty && typeof renderOldResults === 'function') {
+    oldViewDirty = false;
+    renderOldResults();
+  }
 }
 
 // -------------------------------------------------------------------
@@ -595,7 +704,7 @@ function buildDropChipsHtml(isKorean) {
       badges.push('<span class="seq-badge">' + esc(hint.seq) + '</span>');
     }
     if (hint.frameCount > 0) {
-      badges.push('<span class="seq-badge">' + hint.frameCount + (isKorean ? ' frames' : ' frames') + '</span>');
+      badges.push('<span class="seq-badge">' + hint.frameCount + ' frames</span>');
     }
     var rmTitle = isKorean ? '파일 제거' : ('Remove ' + f.name);
     return (
@@ -607,41 +716,21 @@ function buildDropChipsHtml(isKorean) {
     );
   }).join('');
 
-  var subHtml = isKorean
-    ? '추가 <code>.json</code> 파일을 드롭하거나 클릭하여 덧붙이세요'
-    : 'Drop more <code>.json</code> files or click here to add / replace';
-
   return (
     '<div class="drop-loaded-title">' + esc(titleText) + '</div>' +
     '<div class="drop-loaded-list">' + chips + '</div>' +
-    '<div class="drop-sub">' + subHtml + '</div>'
+    '<div class="drop-sub">추가 <code>.json</code> 파일을 드롭하거나 클릭하여 덧붙이세요</div>'
   );
 }
 
 function renderDropZones() {
-  var modernZone = $('dropZone');
-  var modernContent = $('dropZoneContent');
   var oldZone = $('oldDropZone');
   var oldContent = $('oldDropZoneContent');
-  var clearBtn = $('clearBtn');
   var oldClearBtn = $('oldClearBtn');
 
   var hasFiles = loadedRawFiles.length > 0;
-  if (modernZone) modernZone.classList.toggle('has-files', hasFiles);
   if (oldZone) oldZone.classList.toggle('has-files', hasFiles);
-  if (clearBtn) clearBtn.style.display = hasFiles ? 'inline-block' : 'none';
   if (oldClearBtn) oldClearBtn.style.display = hasFiles ? 'inline-block' : 'none';
-
-  if (modernContent) {
-    if (!hasFiles) {
-      modernContent.innerHTML =
-        '<div class="drop-icon" aria-hidden="true">' + UI_SVG_UPLOAD + '</div>' +
-        '<div class="drop-title">Drag &amp; drop raw <code>.json</code> sequence file(s) here</div>' +
-        '<div class="drop-sub">or click to browse — dropped sequence(s) load and check automatically</div>';
-    } else {
-      modernContent.innerHTML = buildDropChipsHtml(false);
-    }
-  }
 
   if (oldContent) {
     if (!hasFiles) {
@@ -698,6 +787,9 @@ function readFileAsJson(file) {
 
 function enqueueLoadedItems(parsedItems) {
   if (!Array.isArray(parsedItems) || !parsedItems.length) return;
+  if (running) {
+    stopActiveCheck({ silent: true });
+  }
   if (!lastData) {
     emptyDropLoading = true;
     visualPct = 6;
@@ -744,6 +836,7 @@ function enqueueLoadedItems(parsedItems) {
 
     if (existingIdx >= 0) {
       loadedRawFiles[existingIdx] = item;
+      hasNewOrUpdated = true;
     } else {
       loadedRawFiles.push(item);
       hasNewOrUpdated = true;
@@ -782,6 +875,7 @@ function handleFiles(fileList) {
   if (running) {
     stopActiveCheck({ silent: true });
   }
+  var myLoadToken = ++fileLoadToken;
   var files = Array.prototype.slice.call(fileList || []);
   if (!files.length) return;
 
@@ -804,8 +898,10 @@ function handleFiles(fileList) {
     updateSeqRowsProgressVisual(visualPct);
   }
   Promise.all(jsonFiles.map(readFileAsJson)).then(function (parsedItems) {
+    if (myLoadToken !== fileLoadToken) return;
     enqueueLoadedItems(parsedItems);
   }).catch(function (err) {
+    if (myLoadToken !== fileLoadToken) return;
     emptyDropLoading = false;
     updateSeqRowsProgressVisual(0);
     setMetaLoadStatus('Failed to load JSON', 'error');
@@ -856,9 +952,6 @@ function removeSequenceAndFile(opts) {
     preserveOnlyGlobalFilterForSeq(seqName);
     saveModernStateBySeq();
   }
-  if (seqName && Object.prototype.hasOwnProperty.call(seqDiagnosticsByName, seqName)) {
-    delete seqDiagnosticsByName[seqName];
-  }
 
   saveRawFilesToStorage();
   renderDropZones();
@@ -906,7 +999,12 @@ function removeSequenceAndFile(opts) {
 
     renderMetaPanel();
     renderModernResults();
-    renderOldResults();
+    if (activeTab === 'old') {
+      oldViewDirty = false;
+      renderOldResults();
+    } else {
+      oldViewDirty = true;
+    }
   } else if (!loadedRawFiles.length) {
     resetAllResults();
   }
@@ -933,7 +1031,7 @@ function resetAllResults() {
   lastData = null;
   sequenceList = [];
   selectedSequence = '';
-  seqDiagnosticsByName = Object.create(null);
+  oldViewDirty = false;
   selectedErrorRowSig = '';
   activeCheckSeqSet = Object.create(null);
   loadStatusText = '';
@@ -976,6 +1074,7 @@ function resetAllResults() {
 
 function clearAllFiles() {
   if (running) return;
+  fileLoadToken += 1;
   loadedRawFiles = [];
   saveRawFilesToStorage();
   renderDropZones();
@@ -1037,6 +1136,7 @@ function wireDropZone(zoneEl, inputEl) {
   if (!zoneEl || !inputEl) return;
 
   zoneEl.addEventListener('click', function (e) {
+    if (e.target === inputEl) return;
     var rmBtn = e.target.closest && e.target.closest('.chip-remove');
     if (rmBtn) {
       e.stopPropagation();

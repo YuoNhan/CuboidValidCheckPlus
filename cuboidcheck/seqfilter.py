@@ -14,16 +14,19 @@ Supported CSV column names (case/space/underscore insensitive):
 import csv
 import os
 import re
+import threading
 from collections import OrderedDict
 
 from . import settings
+from .checks.common import UUID_RE
 
 PKG_COLS = ("package", "packageid", "packagename", "task", "deliveryuuid", "deliveryid")
 SEQ_COLS = ("sequence", "sequencename", "seq")
 GROUP_COLS = ("delivery", "batch")
-UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
 
 _active_delivery = None
+_UUID_MAP_LOCK = threading.Lock()
+_UUID_MAP_CACHE = {"sig": None, "data": {}}
 
 
 def _norm(s):
@@ -69,18 +72,31 @@ def _read_rows(path):
 
 
 def _uuid_map():
-    """config/package_uuid_map.csv -> {lowercase_package_name: uuid}"""
+    """config/package_uuid_map.csv -> {lowercase_package_name: uuid} (mtime_ns + size cached)."""
     path = settings.CONFIG_DIR / "package_uuid_map.csv"
+    if not path.exists():
+        return {}
+    try:
+        st = path.stat()
+        sig = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        sig = None
+    with _UUID_MAP_LOCK:
+        if sig is not None and _UUID_MAP_CACHE["sig"] == sig:
+            return dict(_UUID_MAP_CACHE["data"])
     out = {}
-    if path.exists():
-        rows = _read_rows(str(path))
-        if rows:
-            head = [_norm(c) for c in rows[0]]
-            pi = next((i for i, c in enumerate(head) if c in ("package", "packagename")), 0)
-            ui = next((i for i, c in enumerate(head) if c in ("deliveryuuid", "uuid", "packageid", "delivery")), 1)
-            for r in rows[1:]:
-                if len(r) > max(pi, ui) and r[pi].strip() and r[ui].strip():
-                    out[r[pi].strip().lower()] = r[ui].strip()
+    rows = _read_rows(str(path))
+    if rows:
+        head = [_norm(c) for c in rows[0]]
+        pi = next((i for i, c in enumerate(head) if c in ("package", "packagename")), 0)
+        ui = next((i for i, c in enumerate(head) if c in ("deliveryuuid", "uuid", "packageid", "delivery")), 1)
+        for r in rows[1:]:
+            if len(r) > max(pi, ui) and r[pi].strip() and r[ui].strip():
+                out[r[pi].strip().lower()] = r[ui].strip()
+    with _UUID_MAP_LOCK:
+        if sig is not None:
+            _UUID_MAP_CACHE["sig"] = sig
+            _UUID_MAP_CACHE["data"] = dict(out)
     return out
 
 

@@ -24,13 +24,14 @@ from . import ado_rows, datastorage, seqfilter, settings
 from .bridge import BridgeClient, BridgeError, CheckCancelled, FileNotStored
 from .checks import autofix
 from .checks.common import (
+    _file_num_prefix,
     error_row_sort_key,
     extract_object_list,
+    filter_frame_images,
     natural_sort_key,
     resolve_live_files_map,
     split_frame_files,
 )
-from .checks.validation import set_num_from_name
 from .pipeline import (
     load_resources,
     run_all_checks,
@@ -78,8 +79,8 @@ def legacy_redirect():
     return redirect("/")
 
 
-# Cache the latest result per page path across browser reloads.
-_LAST = {}            # page path -> {"saved_at", "pkg_ids", "file_names", "result" (JSON str)}
+_STATE_LOCK = threading.Lock()
+_LAST = {}            # page path -> {"saved_at", "pkg_ids", "file_names", "result_gz"}
 _RUNNING = {"page": None}
 
 
@@ -106,7 +107,8 @@ def _is_allowed_origin_or_referer(raw_url: str) -> bool:
     host = (parsed.hostname or "").lower()
     if host not in _ALLOWED_LOCAL_HOSTS:
         return False
-    return parsed.port is None or int(parsed.port) == int(settings.SERVER_PORT)
+    port = parsed.port if parsed.port is not None else (443 if parsed.scheme == "https" else 80)
+    return int(port) == int(settings.SERVER_PORT)
 
 
 def _page_of_request():
@@ -116,7 +118,11 @@ def _page_of_request():
 @app.before_request
 def _security_and_running_guard():
     if request.path.startswith("/api/"):
-        host_only = (request.host or "").split(":")[0].strip().lower()
+        raw_host = request.host or ""
+        try:
+            host_only = (urlparse(f"http://{raw_host}").hostname or "").strip().lower()
+        except ValueError:
+            host_only = ""
         if host_only not in _ALLOWED_LOCAL_HOSTS:
             return jsonify({"error": "Non-local Host header blocked."}), 403
         if request.method in ("POST", "PUT", "DELETE"):
@@ -128,7 +134,15 @@ def _security_and_running_guard():
                 return jsonify({"error": "Cross-origin write request blocked."}), 403
 
     if request.method == "POST" and request.path in _CHECK_API_PATHS:
-        _RUNNING["page"] = _page_of_request()
+        with _STATE_LOCK:
+            _RUNNING["page"] = _page_of_request()
+
+
+@app.errorhandler(413)
+def _handle_payload_too_large(_err):
+    if request.path.startswith("/api/"):
+        return jsonify({"error": "Uploaded payload exceeds the 64 MB limit."}), 413
+    return "Payload Too Large", 413
 
 
 _GZIP_MIME_TYPES = frozenset({
@@ -148,6 +162,7 @@ _NO_CACHE_ASSET_MIMES = frozenset({
 
 @app.after_request
 def _remember_result(resp):
+    pre_gz_bytes = None
     if request.method == "POST" and request.path in _CHECK_API_PATHS:
         page = _page_of_request()
         if resp.status_code == 200 and resp.mimetype == "application/json":
@@ -158,16 +173,22 @@ def _remember_result(resp):
                 for f in raw_files
                 if isinstance(f, dict) and f.get("name")
             ]
-            # Keep only the latest check result in memory, gzip-compressed to minimize RAM.
-            _LAST.clear()
-            _LAST[page] = {
+            raw_bytes = resp.get_data()
+            pre_gz_bytes = gzip.compress(raw_bytes, compresslevel=4)
+            rec = {
                 "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "pkg_ids": _parse_package_ids(payload) if not raw_files else [],
                 "file_names": file_names,
-                "result_gz": gzip.compress(resp.get_data(), compresslevel=4),
+                "result_gz": pre_gz_bytes,
             }
-        if _RUNNING.get("page") == page:
-            _RUNNING["page"] = None
+            with _STATE_LOCK:
+                _LAST[page] = rec
+                for k in list(_LAST):
+                    if k != page:
+                        _LAST.pop(k, None)
+        with _STATE_LOCK:
+            if _RUNNING.get("page") == page:
+                _RUNNING["page"] = None
 
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
     resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
@@ -192,7 +213,7 @@ def _remember_result(resp):
         resp.direct_passthrough = False
         raw_bytes = resp.get_data()
         if len(raw_bytes) >= 1024:
-            gz_bytes = gzip.compress(raw_bytes, compresslevel=4)
+            gz_bytes = pre_gz_bytes if pre_gz_bytes is not None else gzip.compress(raw_bytes, compresslevel=4)
             if len(gz_bytes) < len(raw_bytes):
                 resp.set_data(gz_bytes)
                 resp.headers["Content-Encoding"] = "gzip"
@@ -203,7 +224,8 @@ def _remember_result(resp):
 
 @app.route("/api/last_result")
 def api_last_result():
-    rec = _LAST.get(request.args.get("page") or "/")
+    with _STATE_LOCK:
+        rec = _LAST.get(request.args.get("page") or "/")
     if not rec:
         return jsonify({"found": False})
     result_str = gzip.decompress(rec["result_gz"]).decode("utf-8")
@@ -223,7 +245,9 @@ def api_last_result():
 def api_progress():
     job_id = request.args.get("job_id")
     s = snapshot(job_id)
-    s["running_page"] = _RUNNING.get("page") if any_active() else None
+    with _STATE_LOCK:
+        running_page = _RUNNING.get("page")
+    s["running_page"] = running_page if any_active() else None
     return jsonify(s)
 
 
@@ -240,9 +264,19 @@ def api_mode():
 
 def _parse_package_ids(payload):
     """Parse pkg_ids (array) or pkg_id (comma/newline/tab-delimited string) into unique IDs."""
+    if not isinstance(payload, dict):
+        return []
     raw = payload.get("pkg_ids")
     if raw is None:
-        raw = re.split(r"[,\n\r\t]+", payload.get("pkg_id") or "")
+        raw_str = payload.get("pkg_id")
+        if raw_str is None:
+            raw = []
+        elif isinstance(raw_str, str):
+            raw = re.split(r"[,\n\r\t]+", raw_str)
+        else:
+            raise ValueError("Invalid pkg_id format (expected string).")
+    elif not isinstance(raw, list):
+        raise ValueError("Invalid pkg_ids format (expected array).")
 
     package_ids = []
     seen = set()
@@ -286,8 +320,12 @@ def _use_package_names(result, package_ids):
 
 def _run(runner, with_options=False):
     payload = request.get_json(silent=True) or {}
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Invalid JSON request body."}), 400
     raw_files = payload.get("raw_files")
-    options = payload.get("options") or {}
+    options = payload.get("options") if payload.get("options") is not None else {}
+    if not isinstance(options, dict):
+        return jsonify({"error": "Invalid options format (expected object)."}), 400
 
     if isinstance(raw_files, list) and len(raw_files) > 0:
         source = raw_files
@@ -295,7 +333,10 @@ def _run(runner, with_options=False):
         deliveries = []
         unresolved = []
     else:
-        package_ids = _parse_package_ids(payload)
+        try:
+            package_ids = _parse_package_ids(payload)
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
         unresolved = []
         deliveries = []
         if seqfilter.enabled():
@@ -540,6 +581,8 @@ def _run_tracking_fix(missing_id_msg, unexpected_label, runner):
 
     try:
         res = runner(raw_file, tracking_ids)
+    except CheckCancelled as e:
+        return jsonify({"error": str(e), "cancelled": True}), 499
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
     except BridgeError as e:
@@ -650,6 +693,8 @@ def api_datastorage_entry(entry_id):
         return jsonify({"error": str(e)}), 400
     except KeyError as e:
         return jsonify({"error": str(e)}), 404
+    except OSError as e:
+        return jsonify({"error": f"DataStorage write failed: {e}"}), 500
 
 
 @app.route("/api/datastorage/upload", methods=["POST"])
@@ -699,6 +744,8 @@ def api_datastorage_activate(entry_id):
         return jsonify({"error": str(e)}), 400
     except KeyError as e:
         return jsonify({"error": str(e)}), 404
+    except OSError as e:
+        return jsonify({"error": f"DataStorage write failed: {e}"}), 500
 
 
 @app.route("/api/datastorage/<entry_id>", methods=["DELETE"])
@@ -713,6 +760,8 @@ def api_datastorage_delete(entry_id):
         return jsonify({"error": str(e)}), 400
     except KeyError as e:
         return jsonify({"error": str(e)}), 404
+    except OSError as e:
+        return jsonify({"error": f"DataStorage write failed: {e}"}), 500
 
 
 @app.route("/api/datastorage/<entry_id>/tasks", methods=["POST"])
@@ -733,6 +782,8 @@ def api_datastorage_add_task(entry_id):
         return jsonify({"error": str(e)}), 400
     except KeyError as e:
         return jsonify({"error": str(e)}), 404
+    except OSError as e:
+        return jsonify({"error": f"DataStorage write failed: {e}"}), 500
 
 
 @app.route("/api/datastorage/<entry_id>/tasks", methods=["PUT"])
@@ -754,6 +805,8 @@ def api_datastorage_update_task(entry_id):
         return jsonify({"error": str(e)}), 400
     except KeyError as e:
         return jsonify({"error": str(e)}), 404
+    except OSError as e:
+        return jsonify({"error": f"DataStorage write failed: {e}"}), 500
 
 
 @app.route("/api/datastorage/<entry_id>/tasks", methods=["DELETE"])
@@ -768,6 +821,8 @@ def api_datastorage_delete_task(entry_id):
         return jsonify({"error": str(e)}), 400
     except KeyError as e:
         return jsonify({"error": str(e)}), 404
+    except OSError as e:
+        return jsonify({"error": f"DataStorage write failed: {e}"}), 500
 
 
 @app.route("/api/package_sequences", methods=["GET"])
@@ -854,15 +909,27 @@ def _cached_ann_files(seq_id: str, force_refresh: bool = False):
                 return cached[1]
 
     files = resolve_live_files_map(client, sid_key)
-    _, frame_anns = split_frame_files(files)
+    frame_pcds, frame_anns = split_frame_files(files)
     ann_files = sorted(
         frame_anns,
         key=lambda f: natural_sort_key(f.get("fileName") or ""),
     )
+    frame_imgs = filter_frame_images(files)
+    pcd_keys = {k for k in (_file_num_prefix(p.get("fileName")) for p in frame_pcds) if k is not None}
+    ann_by_key = {}
+    for f in ann_files:
+        k = _file_num_prefix(f.get("fileName"))
+        if k is not None and k not in ann_by_key:
+            ann_by_key[k] = f
+    img_keys = {k for k in (_file_num_prefix(i.get("fileName")) for i in frame_imgs) if k is not None}
+    slot_keys = sorted(pcd_keys | set(ann_by_key) | img_keys)
+    use_slots = bool(slot_keys) and (len(ann_by_key) == len(ann_files))
+
+    info = (ann_files, slot_keys, ann_by_key, use_slots)
     with _SEQ_META_CACHE_LOCK:
-        _SEQ_ANN_CACHE[sid_key] = (time.monotonic(), ann_files)
+        _SEQ_ANN_CACHE[sid_key] = (time.monotonic(), info)
         _trim_ttl_cache(_SEQ_ANN_CACHE)
-    return ann_files
+    return info
 
 
 @app.route("/api/check_frame_object", methods=["GET"])
@@ -902,22 +969,21 @@ def api_check_frame_object():
                 "reason": "sequence_not_found",
             })
 
-        def _find_entry(entries):
-            hit = next(
-                (f for f in entries if set_num_from_name(f.get("fileName") or "") == frame_num),
-                None,
-            )
-            if hit is None and 1 <= frame_num <= len(entries):
-                hit = entries[frame_num - 1]
-            return hit
+        def _find_entry(info):
+            entries, slot_keys, ann_by_key, use_slots = info
+            if use_slots:
+                if 1 <= frame_num <= len(slot_keys):
+                    return ann_by_key.get(slot_keys[frame_num - 1]), len(slot_keys)
+                return None, len(slot_keys)
+            hit = entries[frame_num - 1] if 1 <= frame_num <= len(entries) else None
+            return hit, len(entries)
 
-        ann_files = _cached_ann_files(seq_id)
-        target_entry = _find_entry(ann_files)
+        ann_info = _cached_ann_files(seq_id)
+        target_entry, total_frames = _find_entry(ann_info)
         if not target_entry or not target_entry.get("fileId"):
-            ann_files = _cached_ann_files(seq_id, force_refresh=True)
-            target_entry = _find_entry(ann_files)
+            ann_info = _cached_ann_files(seq_id, force_refresh=True)
+            target_entry, total_frames = _find_entry(ann_info)
 
-        total_frames = len(ann_files)
         if not target_entry or not target_entry.get("fileId"):
             return jsonify({
                 "ok": True,
@@ -932,9 +998,8 @@ def api_check_frame_object():
         try:
             data = client.read_json(target_entry["fileId"])
         except FileNotStored:
-            ann_files = _cached_ann_files(seq_id, force_refresh=True)
-            total_frames = len(ann_files)
-            target_entry = _find_entry(ann_files)
+            ann_info = _cached_ann_files(seq_id, force_refresh=True)
+            target_entry, total_frames = _find_entry(ann_info)
             if not target_entry or not target_entry.get("fileId"):
                 return jsonify({
                     "ok": True,

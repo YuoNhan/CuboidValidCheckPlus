@@ -21,7 +21,6 @@ function init() {
   fetchDataStorage();
   initAdoBridge();
 
-  if ($('runBtn')) $('runBtn').addEventListener('click', runAllChecks);
   if ($('stopBtn')) {
     $('stopBtn').addEventListener('click', function () {
       stopActiveCheck();
@@ -48,8 +47,7 @@ function init() {
       });
     });
   }
-  if ($('oldRunBtn')) $('oldRunBtn').addEventListener('click', runAllChecks);
-  if ($('clearBtn')) $('clearBtn').addEventListener('click', clearAllFiles);
+  if ($('oldRunBtn')) $('oldRunBtn').addEventListener('click', runAllLoadedChecks);
   if ($('oldClearBtn')) $('oldClearBtn').addEventListener('click', clearAllFiles);
   if ($('csvBtn')) $('csvBtn').addEventListener('click', exportAllModernCsv);
   var resultsEl = $('resultsContainer');

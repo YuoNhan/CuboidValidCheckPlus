@@ -107,21 +107,6 @@ def any_active() -> bool:
         return any(job.active for job in _JOBS.values())
 
 
-def clear_cancel(job_id: str | None = None):
-    """Clear cancellation flag for the specified/current job (or fallback)."""
-    if job_id:
-        with _LOCK:
-            ctx = _JOBS.get(job_id)
-        if ctx is not None:
-            ctx.cancel_event.clear()
-        return
-    ctx = getattr(_LOCAL, "job", None)
-    if ctx is not None:
-        ctx.cancel_event.clear()
-    else:
-        _DEFAULT_JOB.cancel_event.clear()
-
-
 def request_cancel(job_id: str | None = None):
     """Signal the targeted job (or all active jobs if job_id is omitted) to abort."""
     jid = (job_id or "").strip()
@@ -136,7 +121,6 @@ def request_cancel(job_id: str | None = None):
         targets = [job for job in _JOBS.values() if job.active]
     for job in targets:
         job.cancel_event.set()
-    _DEFAULT_JOB.cancel_event.set()
 
 
 def is_cancelled() -> bool:

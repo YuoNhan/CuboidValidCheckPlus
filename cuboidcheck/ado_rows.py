@@ -210,6 +210,10 @@ def to_ado(result, kind):
                     if "size_sync" not in g["types"]:
                         g["types"].append("size_sync")
                     g["msgs"].setdefault(sync_note, set())
+                    if sr.get("size_groups") and not g.get("size_groups"):
+                        g["size_groups"] = sr["size_groups"]
+                    if sr.get("all_frames") and not g.get("all_frames"):
+                        g["all_frames"] = sr["all_frames"]
                 continue
 
             sub_cls = str(sr.get("sub_class") or "").strip().lower()

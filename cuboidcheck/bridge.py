@@ -7,9 +7,11 @@ package trees to disk. Flow:
 """
 
 import json
+import re
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from urllib.parse import urlparse
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -25,6 +27,14 @@ TOKEN_REFRESH_MARGIN_SEC = 60
 
 SEQUENCE_PAGE_SIZE = 100
 CHUNK = 64 * 1024
+_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+
+def _validate_id(value, label: str) -> str:
+    s = str(value or "").strip()
+    if not _SAFE_ID_RE.match(s):
+        raise BridgeError(f"Invalid Bridge {label}: {s!r}")
+    return s
 
 
 class RateLimiter:
@@ -38,19 +48,22 @@ class RateLimiter:
         self.lock = threading.Lock()
 
     def take(self, n):
-        if self.rate <= 0:
+        if self.rate <= 0 or n <= 0:
             return
-        while True:
+        remaining = float(n)
+        while remaining > 0:
             if progress.is_cancelled():
                 raise CheckCancelled("Validation stopped by user.")
+            step = min(remaining, self.burst)
             with self.lock:
                 now = time.monotonic()
                 self.tokens = min(self.burst, self.tokens + (now - self.last) * self.rate)
                 self.last = now
-                if self.tokens >= n:
-                    self.tokens -= n
-                    return
-                wait_sec = (n - self.tokens) / self.rate
+                if self.tokens >= step:
+                    self.tokens -= step
+                    remaining -= step
+                    continue
+                wait_sec = (step - self.tokens) / self.rate
             time.sleep(min(wait_sec, 0.1))
 
 
@@ -126,7 +139,11 @@ class BridgeClient:
             if res.status_code != 200:
                 raise BridgeError(f"Login failed (HTTP {res.status_code})")
 
-            payload = res.json().get("payload") or {}
+            try:
+                body_json = res.json()
+            except ValueError as e:
+                raise BridgeError("Invalid JSON response from Bridge login.") from e
+            payload = (body_json if isinstance(body_json, dict) else {}).get("payload") or {}
             token = payload.get("accessToken")
             if not token:
                 raise BridgeError("Login response did not contain an access token.")
@@ -164,19 +181,26 @@ class BridgeClient:
 
             if res.status_code != 200:
                 raise BridgeError(f"Request to {path} failed (HTTP {res.status_code})")
-            return res.json().get("payload")
+            try:
+                body_json = res.json()
+            except ValueError as e:
+                raise BridgeError(f"Invalid JSON response from Bridge ({path}).") from e
+            return (body_json if isinstance(body_json, dict) else {}).get("payload")
 
         raise BridgeError(f"Authentication failed for {path}.")
 
     def get_package(self, package_id):
-        return self._request("GET", f"/packages/{package_id}") or {}
+        pid = _validate_id(package_id, "packageId")
+        return self._request("GET", f"/packages/{pid}") or {}
 
     def get_sequence(self, sequence_id):
         """Fetch sequence metadata (including packageId and sequenceName) by sequence UUID."""
-        return self._request("GET", f"/sequences/{sequence_id}") or {}
+        sid = _validate_id(sequence_id, "sequenceId")
+        return self._request("GET", f"/sequences/{sid}") or {}
 
     def list_sequences(self, package_id):
         """Fetch all sequences belonging to a package, sorted by name."""
+        pid = _validate_id(package_id, "packageId")
         sequences = []
         page = 0
         while True:
@@ -184,7 +208,7 @@ class BridgeClient:
                 "GET",
                 "/sequences",
                 params={
-                    "packageId": package_id,
+                    "packageId": pid,
                     "page": page,
                     "size": SEQUENCE_PAGE_SIZE,
                     "sort": "name asc",
@@ -199,26 +223,28 @@ class BridgeClient:
 
     def list_files(self, sequence_id):
         """Fetch sequence file lists grouped by type (ANNOTATION/CALIBRATION/IMAGE/PCD)."""
-        payload = self._request("GET", "/files/all", params={"sequenceId": sequence_id}) or {}
+        sid = _validate_id(sequence_id, "sequenceId")
+        payload = self._request("GET", "/files/all", params={"sequenceId": sid}) or {}
         return payload.get("files") or {}
 
     def _file_url(self, file_id, url_type="GET"):
-        fid = str(file_id or "").strip()
-        if not fid:
-            raise BridgeError("Missing Bridge fileId.")
+        fid = _validate_id(file_id, "fileId")
         utype = str(url_type or "GET").upper()
         if utype not in ("GET", "PUT"):
             raise BridgeError(f"Unsupported Bridge file URL type: {utype}")
         payload = self._request("POST", f"/files/{fid}/url", json={"urlType": utype}) or {}
         url = payload.get("url")
-        if not url:
+        if not isinstance(url, str) or not url:
             raise BridgeError(f"Failed to get presigned file URL ({utype}): {fid}")
+        parsed = urlparse(url)
+        if parsed.scheme != "https" or not parsed.netloc:
+            raise BridgeError(f"Rejected non-HTTPS presigned file URL ({utype}): {fid}")
         return url
 
     def write_json(self, file_id, data):
         """Serialize valid annotation frame dict as UTF-8 JSON and upload via presigned PUT URL."""
-        fid = str(file_id or "").strip()
-        if not fid or not isinstance(data, dict) or not isinstance(data.get("object_list"), list):
+        fid = _validate_id(file_id, "fileId")
+        if not isinstance(data, dict) or not isinstance(data.get("object_list"), list):
             raise BridgeError("Refusing to write invalid annotation frame payload to Bridge.")
         body = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
         url = self._file_url(fid, url_type="PUT")
@@ -302,10 +328,6 @@ class BridgeClient:
     def read_json(self, file_id):
         return json.loads(self._download(file_id).decode("utf-8-sig"))
 
-    def read_bytes(self, file_id):
-        """Read binary file (e.g., PCD) into memory."""
-        return self._download(file_id)
-
     def read_json_files(self, files, on_item=None):
         """Read multiple JSON files concurrently and return [(entry, data, error), ...]."""
         if not files:
@@ -322,7 +344,10 @@ class BridgeClient:
                 if progress.is_cancelled():
                     raise CheckCancelled("Validation stopped by user.")
                 try:
-                    result = (entry, self.read_json(entry["fileId"]), None)
+                    fid = entry.get("fileId") if isinstance(entry, dict) else None
+                    if not fid:
+                        raise BridgeError("Missing fileId in Bridge file entry.")
+                    result = (entry, self.read_json(fid), None)
                 except CheckCancelled:
                     raise
                 except (BridgeError, ValueError, UnicodeDecodeError) as e:

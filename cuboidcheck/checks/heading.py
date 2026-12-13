@@ -700,6 +700,22 @@ def _build_parallel_consistency_plan(
     return exempt_keys, violations
 
 
+def compute_parallel_sign_by_obj(frames, aliases, hybrid_track_modes=None, pillar_track_modes=None):
+    """Return {(frame_num, obj_idx): (+1 Left / -1 Right)} matching Rule A & Rule B majority sides."""
+    if hybrid_track_modes is None:
+        hybrid_track_modes = _compute_hybrid_track_modes(frames, aliases, HYBRID_SQUARE_TRACKING_SUBS)
+    if pillar_track_modes is None:
+        pillar_track_modes = _compute_hybrid_track_modes(frames, aliases, PILLAR_HEADING_SUBS)
+    _exempt, violations = _build_parallel_consistency_plan(
+        frames, aliases, hybrid_track_modes, pillar_track_modes
+    )
+    signs = {}
+    for v in violations:
+        maj_side = 1 if "majority Left" in v.get("message", "") else -1
+        signs[(v["frame"], v["obj_idx"])] = maj_side
+    return signs
+
+
 def check_heading_errors(frames, seq_name, package_id, package, aliases):
     """Run all heading-rule checks (`heading_rule`, `pillar_heading`, and `vehicle_yaw_flip`).
 

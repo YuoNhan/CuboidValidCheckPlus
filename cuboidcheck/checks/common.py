@@ -1,6 +1,9 @@
 """Shared decision rules and sorting helpers used across validation modules."""
 
+import math
 import re
+
+UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
 
 
 def extract_object_list(data):
@@ -19,6 +22,13 @@ def is_visible(obj) -> bool:
 
 
 CAM_ORDER = ("front", "rear", "left", "right")
+DIR_TO_CAM = {
+    "front": "Camera1",
+    "rear": "Camera2",
+    "left": "Camera3",
+    "right": "Camera4",
+}
+CAM_TO_DIR = {v: k for k, v in DIR_TO_CAM.items()}
 
 CLASS_LABELS = (
     "Unspecified",
@@ -126,20 +136,67 @@ def format_class_subclass(category="", sub_class="") -> str:
     return f"{cls_name} {sub}" if sub else cls_name
 
 
+def merge_cameras(cams) -> str:
+    """Return comma-separated camera names ordered canonically by CAM_ORDER."""
+    uniq = set()
+    for item in cams or ():
+        for part in str(item or "").split(","):
+            c = part.strip()
+            if c:
+                uniq.add(c)
+    ordered = [c for c in CAM_ORDER if c in uniq] + sorted(c for c in uniq if c not in CAM_ORDER)
+    return ",".join(ordered)
+
+
 def visible_cameras_str(obj) -> str:
     """Return ordered comma-separated visible camera names for an object."""
-    cams = {
+    cams = [
         c.get("name")
         for c in (obj.get("cameras") or [])
         if isinstance(c, dict) and c.get("bbox") is not None and c.get("name")
-    }
-    ordered = [c for c in CAM_ORDER if c in cams] + sorted(c for c in cams if c not in CAM_ORDER)
-    return ",".join(ordered)
+    ]
+    return merge_cameras(cams)
+
+
+def format_compact_frames(frames) -> str:
+    """Format integer frame numbers compactly, using '~' only for runs of 3+ frames."""
+    nums = []
+    seen = set()
+    for f in frames or ():
+        try:
+            n = int(f)
+        except (TypeError, ValueError):
+            continue
+        if n not in seen:
+            seen.add(n)
+            nums.append(n)
+    if not nums:
+        return ""
+    nums.sort()
+    parts = []
+    start = prev = nums[0]
+    for cur in nums[1:]:
+        if cur == prev + 1:
+            prev = cur
+            continue
+        if prev - start >= 2:
+            parts.append(f"{start}~{prev}")
+        else:
+            for k in range(start, prev + 1):
+                parts.append(str(k))
+        start = prev = cur
+    if prev - start >= 2:
+        parts.append(f"{start}~{prev}")
+    else:
+        for k in range(start, prev + 1):
+            parts.append(str(k))
+    return ",".join(parts)
 
 
 def safe_float(x):
     try:
-        return float(x)
+        val = float(x)
+        return val if math.isfinite(val) else None
     except (TypeError, ValueError):
         return None
 
@@ -159,10 +216,11 @@ def format_compact_float(val, decimals: int = 2) -> str:
 
 
 def natural_sort_key(file_name: str):
-    """Sort key ordering embedded numbers numerically (e.g. 9_ before 10_)."""
+    """Sort key ordering embedded ASCII numbers numerically without mixed-type comparison errors."""
     return [
-        int(part) if part.isdigit() else part.lower()
+        (0, int(part)) if (part.isascii() and part.isdigit()) else (1, part.lower())
         for part in re.split(r"(\d+)", str(file_name or ""))
+        if part
     ]
 
 
@@ -284,6 +342,51 @@ def split_frame_files(files):
 
     frame_anns = [v for v in anns if not _is_gm_ann(v)]
     return frame_pcds, frame_anns
+
+
+def filter_frame_images(files):
+    """Return frame IMAGE entries excluding Global Map directories and isolated GM stems."""
+    if not isinstance(files, dict):
+        return []
+    imgs = list(files.get("IMAGE") or [])
+    if not imgs:
+        return []
+    pcds = list(files.get("PCD") or [])
+    non_gm_pcds = [v for v in pcds if not _is_gm_dir((v or {}).get("directoryPath"))]
+    pcd_nums = {
+        p for p in (_file_num_prefix((v or {}).get("fileName")) for v in non_gm_pcds) if p is not None
+    }
+    img_nums = {
+        p for p in (_file_num_prefix((v or {}).get("fileName")) for v in imgs) if p is not None
+    }
+    gm_stems = {
+        _file_base_stem((v or {}).get("fileName") or "")
+        for v in (list(files.get("GM") or []) + [p for p in pcds if _is_gm_dir((p or {}).get("directoryPath"))])
+        if (v or {}).get("fileName")
+    }
+    for v in non_gm_pcds:
+        fname = str((v or {}).get("fileName") or "")
+        w = _file_num_prefix(fname)
+        if (
+            w is not None
+            and w in _GM_ISOLATED_PREFIXES
+            and re.search(r"_0+$", _file_base_stem(fname))
+            and (w - 1) not in pcd_nums
+            and (w + 1) not in pcd_nums
+            and w not in img_nums
+        ):
+            gm_stems.add(_file_base_stem(fname))
+
+    out = []
+    for v in imgs:
+        if not isinstance(v, dict):
+            continue
+        if _is_gm_dir(v.get("directoryPath")):
+            continue
+        if _file_base_stem(v.get("fileName") or "") in gm_stems:
+            continue
+        out.append(v)
+    return out
 
 
 def find_calibration_entries(files):

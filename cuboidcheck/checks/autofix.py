@@ -15,6 +15,8 @@ import math
 import statistics
 
 from .common import (
+    CAM_TO_DIR,
+    DIR_TO_CAM,
     extract_object_list,
     find_calibration_entries as _find_calibration_entries,
     natural_sort_key,
@@ -39,11 +41,11 @@ from .heading import (
     SQUARE_HEADING_SUBS,
     SQUARE_YAW_TOL_DEG,
     TRACKING_HEADING_SUBS,
+    _compute_hybrid_track_modes,
     _euler_z_index,
     _is_pillar_near_square,
     _wrap_deg,
-    parallel_heading_family,
-    parallel_side_from_yaw,
+    compute_parallel_sign_by_obj,
 )
 
 _FAE = (math.sqrt(0.5), 0.0, 0.0, math.sqrt(0.5))
@@ -103,8 +105,19 @@ def _qz(theta: float):
     return [0.0, 0.0, math.sin(theta / 2.0), math.cos(theta / 2.0)]
 
 
-def _mat3_to_quat(m):
-    e, t, i, s, r, o, c, u, f = m
+def _flat_mat3(rot, default=(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)):
+    """Normalize a flat 9-float or nested 3x3 rotation matrix into a 9-float list."""
+    if not rot:
+        return list(default)
+    if isinstance(rot, (list, tuple)) and len(rot) == 3 and isinstance(rot[0], (list, tuple)):
+        flat = [float(v) for row in rot for v in row]
+        return flat if len(flat) == 9 else list(default)
+    flat = [float(v) for v in rot]
+    return flat if len(flat) == 9 else list(default)
+
+
+def _mat3_to_quat(rot):
+    e, t, i, s, r, o, c, u, f = _flat_mat3(rot)
     p = e + r + f
     if p > 0.0:
         g = 0.5 / math.sqrt(p + 1.0)
@@ -121,7 +134,8 @@ def _mat3_to_quat(m):
     return _qnorm(h)
 
 
-def _mat3_mul_vec(m, v):
+def _mat3_mul_vec(rot, v):
+    m = _flat_mat3(rot)
     return [
         m[0] * v[0] + m[1] * v[1] + m[2] * v[2],
         m[3] * v[0] + m[4] * v[1] + m[5] * v[2],
@@ -504,7 +518,7 @@ def _cam_proj_params(cam_calib):
     else:
         w, h = float(round(K[2] * 2.0)), float(round(K[5] * 2.0))
     l2c = cam_calib.get("lidar_to_camera") or {}
-    rot = l2c.get("rotation") or [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+    rot = _flat_mat3(l2c.get("rotation"))
     trans = l2c.get("translation") or [0.0, 0.0, 0.0]
     l2c_mat = [
         rot[0], rot[1], rot[2], trans[0],
@@ -669,7 +683,11 @@ def align_object_heading(
     if l2v:
         vp = _apply_rt(updated["pose_in_lidar"], l2v)
         prev_v = (obj.get("pose_in_vehicle") or {}).get("orientation")
-        vp["orientation"] = _q_align_sign(vp["orientation"], prev_v) if prev_v else _q_pos_w(vp["orientation"])
+        vp["orientation"] = (
+            _q_align_sign(vp["orientation"], prev_v)
+            if isinstance(prev_v, (list, tuple)) and len(prev_v) >= 4
+            else _q_pos_w(vp["orientation"])
+        )
         updated["pose_in_vehicle"] = vp
 
     if l2t:
@@ -679,16 +697,26 @@ def align_object_heading(
             new_quat, updated["pose_in_lidar_target"].get("order") or "EXYZ"
         )
 
-    calib_cams = {
-        c.get("name"): c
-        for c in ((calib_data or {}).get("cameras") or [])
-        if isinstance(c, dict) and c.get("name")
-    }
+    calib_cams = {}
+    for c in (calib_data or {}).get("cameras") or []:
+        if not isinstance(c, dict) or not c.get("name"):
+            continue
+        raw_name = str(c.get("name")).strip()
+        low_name = raw_name.lower()
+        calib_cams[raw_name] = c
+        calib_cams[low_name] = c
+        for cam_key, dir_name in CAM_TO_DIR.items():
+            if cam_key.lower() == low_name:
+                calib_cams.setdefault(dir_name, c)
+                calib_cams.setdefault(cam_key, c)
+        if low_name in DIR_TO_CAM:
+            calib_cams.setdefault(DIR_TO_CAM[low_name], c)
+
     if calib_cams and isinstance(updated.get("cameras"), list):
         new_cams = []
         for cam_entry in updated["cameras"]:
             cname = cam_entry.get("name")
-            ccal = calib_cams.get(cname)
+            ccal = calib_cams.get(cname) or calib_cams.get(str(cname or "").strip().lower())
             if not ccal:
                 new_cams.append(cam_entry)
                 continue
@@ -696,7 +724,11 @@ def align_object_heading(
             cp = _apply_rt(updated["pose_in_lidar"], l2c)
             r = _qmul(_mat3_to_quat(l2c["rotation"]), _qmul(new_quat, _HAE))
             prev_c = (cam_entry.get("pose_in_camera") or {}).get("orientation")
-            cp["orientation"] = _q_align_sign(r, prev_c) if prev_c else _q_pos_w(r)
+            cp["orientation"] = (
+                _q_align_sign(r, prev_c)
+                if isinstance(prev_c, (list, tuple)) and len(prev_c) >= 4
+                else _q_pos_w(r)
+            )
 
             forced_hidden = bool(cam_entry.get("is_hidden_forcibly"))
             decoupled = bool(cam_entry.get("is_decoupled_bounding_box"))
@@ -731,7 +763,7 @@ def align_object_heading(
 
 
 def _resolve_sequence_annotations(client, raw_file_item):
-    """Resolve sequence name, live Bridge file map, and sorted ANNOTATION entries."""
+    """Resolve sequence name, live Bridge file map, and sorted writable ANNOTATION entries."""
     if not isinstance(raw_file_item, dict):
         raise ValueError("Missing raw sequence JSON payload.")
     raw_data = raw_file_item.get("data")
@@ -745,13 +777,22 @@ def _resolve_sequence_annotations(client, raw_file_item):
     seq_name = payload.get("sequenceName") or raw_file_item.get("name") or seq_id
     raw_files_map = payload.get("files") if isinstance(payload.get("files"), dict) else None
 
-    if not seq_id and (not raw_files_map or not raw_files_map.get("ANNOTATION")):
-        raise ValueError("No sequenceId or ANNOTATION file list found.")
+    if not seq_id:
+        raise ValueError("Missing sequenceId; Auto-Fix requires a live Bridge sequenceId.")
 
+    live_files = client.list_files(seq_id)
+    if not isinstance(live_files, dict) or not live_files.get("ANNOTATION"):
+        raise ValueError(f"No live ANNOTATION files found on Bridge for sequence {seq_name}.")
+
+    live_ann_ids = {
+        str(e.get("fileId") or "").strip()
+        for e in (live_files.get("ANNOTATION") or [])
+        if isinstance(e, dict) and e.get("fileId")
+    }
     files = resolve_live_files_map(client, seq_id, raw_files_map)
     _, frame_anns = split_frame_files(files)
     annotations = sorted(
-        frame_anns,
+        [a for a in frame_anns if isinstance(a, dict) and str(a.get("fileId") or "").strip() in live_ann_ids],
         key=lambda f: natural_sort_key(f.get("fileName", "")),
     )
     if not annotations:
@@ -787,7 +828,7 @@ def _apply_object_transform_across_sequence(
     failed_frames = []
     count_updates = []
 
-    for entry, frame_data, err in downloaded:
+    for frame_num, (entry, frame_data, err) in enumerate(downloaded, start=1):
         fname = entry.get("fileName") or entry.get("fileId")
         if err is not None or not isinstance(frame_data, dict):
             failed_frames.append({"file": fname, "error": str(err or "Invalid frame JSON")})
@@ -796,14 +837,14 @@ def _apply_object_transform_across_sequence(
         if objs is None:
             continue
         if on_frame_start is not None:
-            on_frame_start(entry)
+            on_frame_start(entry, frame_num)
 
         frame_changed = False
         new_objs = []
-        for obj in objs:
+        for obj_idx, obj in enumerate(objs):
             tid_str = "" if obj.get("tracking_id") is None else str(obj.get("tracking_id")).strip()
             if tid_str in target_tids:
-                transformed, changed = transform_obj(obj)
+                transformed, changed = transform_obj(obj, obj_idx)
                 if changed:
                     frame_changed = True
                     updated_objects += 1
@@ -825,7 +866,8 @@ def _apply_object_transform_across_sequence(
         client.send_object_counts(count_updates)
 
     return {
-        "ok": len(failed_frames) == 0 or updated_frames > 0,
+        "ok": len(failed_frames) == 0,
+        "partial": bool(updated_frames and failed_frames),
         "sequence": seq_name,
         "updated_frames": updated_frames,
         "updated_objects": updated_objects,
@@ -833,44 +875,23 @@ def _apply_object_transform_across_sequence(
     }
 
 
-def _choose_parallel_sign_from_counts(info, seq_lr_counts):
-    """Pick +1 (Left) or -1 (Right) majority side with forward-validity check."""
-    lc, rc, l_fwd, r_fwd = info
-    if lc > rc:
-        maj = 1
-    elif rc > lc:
-        maj = -1
-    else:
-        sl, sr = seq_lr_counts
-        maj = 1 if sl >= sr else -1
-    maj_fwd = l_fwd if maj > 0 else r_fwd
-    opp_fwd = r_fwd if maj > 0 else l_fwd
-    if not maj_fwd and opp_fwd:
-        maj = -maj
-    return maj
-
-
 def _prepare_track_heading_plans(downloaded, target_tids, calib_data, aliases, allowed_subs):
     """Compute per-track head continuity seeds, pillar modes, synced sizes, and parallel-family majority."""
     l2t = (calib_data or {}).get("lidar_to_target")
     track_entries = {}
-    frame_par_info = {}
-    track_par_info = {}
-    seq_par_counts = {}
+    numbered_frames = []
 
-    for entry, frame_data, err in downloaded:
+    for frame_num, (entry, frame_data, err) in enumerate(downloaded, start=1):
         if err is not None or not isinstance(frame_data, dict):
             continue
-        file_id = str((entry or {}).get("fileId") or "")
+        numbered_frames.append((frame_num, frame_data))
         for obj in extract_object_list(frame_data) or []:
             sub_raw = str(obj.get("sub_class") or "").strip().lower()
             sub_norm = normalize_sub_class(sub_raw, aliases)
             sub_key = sub_raw if sub_raw in ALL_HEADING_SUBS else sub_norm.lower()
-            fam = parallel_heading_family(sub_key)
-            is_bollard_u_par = fam == "BOLLARD_U"
-            if allowed_subs is not None and sub_key not in allowed_subs and not is_bollard_u_par:
+            if allowed_subs is not None and sub_key not in allowed_subs:
                 continue
-            if sub_key not in (RECTANGLE_HEADING_SUBS | PILLAR_HEADING_SUBS) and not is_bollard_u_par:
+            if sub_key not in (RECTANGLE_HEADING_SUBS | PILLAR_HEADING_SUBS):
                 continue
             pose_lidar = obj.get("pose_in_lidar") or {}
             loc = pose_lidar.get("location")
@@ -882,26 +903,6 @@ def _prepare_track_heading_plans(downloaded, target_tids, calib_data, aliases, a
 
             tid_raw = obj.get("tracking_id")
             tid_str = "" if tid_raw is None else str(tid_raw).strip()
-
-            if fam:
-                _, yaw_deg = _target_head_vec_and_yaw(ori, 0.0, l2t)
-                side = parallel_side_from_yaw(yaw_deg)
-                if side != 0:
-                    is_fwd = abs(yaw_deg) <= RECT_YAW_TOL_DEG
-                    fc = frame_par_info.setdefault((file_id, fam), [0, 0, False, False])
-                    fc[0 if side > 0 else 1] += 1
-                    if is_fwd:
-                        fc[2 if side > 0 else 3] = True
-                    sc = seq_par_counts.setdefault(fam, [0, 0])
-                    sc[0 if side > 0 else 1] += 1
-                    if tid_str and tid_str != "-1":
-                        tc = track_par_info.setdefault((tid_str, fam), [0, 0, False, False])
-                        tc[0 if side > 0 else 1] += 1
-                        if is_fwd:
-                            tc[2 if side > 0 else 3] = True
-
-            if is_bollard_u_par and (allowed_subs is not None and sub_key not in allowed_subs):
-                continue
             if tid_str not in target_tids:
                 continue
             track_entries.setdefault(tid_str, []).append({
@@ -912,19 +913,14 @@ def _prepare_track_heading_plans(downloaded, target_tids, calib_data, aliases, a
                 "width": width,
             })
 
-    frame_parallel_signs = {}
-    for (file_id, fam), info in frame_par_info.items():
-        if info[0] > 0 and info[1] > 0:
-            frame_parallel_signs[(file_id, fam)] = _choose_parallel_sign_from_counts(
-                info, seq_par_counts.get(fam, (0, 0))
-            )
-
-    track_parallel_signs = {}
-    for (tid_str, fam), info in track_par_info.items():
-        if info[0] > 0 and info[1] > 0:
-            track_parallel_signs[tid_str] = _choose_parallel_sign_from_counts(
-                info, seq_par_counts.get(fam, (0, 0))
-            )
+    hybrid_modes = _compute_hybrid_track_modes(numbered_frames, aliases, HYBRID_SQUARE_TRACKING_SUBS)
+    pillar_modes = _compute_hybrid_track_modes(numbered_frames, aliases, PILLAR_HEADING_SUBS)
+    obj_parallel_signs = compute_parallel_sign_by_obj(
+        numbered_frames,
+        aliases,
+        hybrid_track_modes=hybrid_modes,
+        pillar_track_modes=pillar_modes,
+    )
 
     track_modes = {}
     for tid_str, entries in track_entries.items():
@@ -979,7 +975,7 @@ def _prepare_track_heading_plans(downloaded, target_tids, calib_data, aliases, a
             side = round((med_L + med_W) / 2.0, 4)
             track_sync_size[tid_str] = (side, side)
 
-    return seeds, track_modes, track_sync_size, frame_parallel_signs, track_parallel_signs
+    return seeds, track_modes, track_sync_size, obj_parallel_signs
 
 
 def fix_heading_across_sequence(client, raw_file_item, tracking_ids, aliases=None, scope="tracking"):
@@ -1000,9 +996,8 @@ def fix_heading_across_sequence(client, raw_file_item, tracking_ids, aliases=Non
         "track_head": {},
         "track_mode": {},
         "track_sync_size": {},
-        "frame_parallel_signs": {},
-        "track_parallel_signs": {},
-        "current_file_id": "",
+        "obj_parallel_signs": {},
+        "current_frame_num": 0,
     }
     seq_info = {"seq_name": "", "seq_id": ""}
     if isinstance(raw_file_item, dict):
@@ -1049,20 +1044,10 @@ def fix_heading_across_sequence(client, raw_file_item, tracking_ids, aliases=Non
         state["calib"] = calib_data
         l2t = calib_data.get("lidar_to_target")
 
-        def _transform(obj):
+        def _transform(obj, obj_idx=0):
             tid_str = "" if obj.get("tracking_id") is None else str(obj.get("tracking_id")).strip()
             prev_vec = state["track_head"].get(tid_str) if tid_str else None
-            sub_raw = str(obj.get("sub_class") or "").strip().lower()
-            sub_norm = normalize_sub_class(sub_raw, resolved_aliases)
-            sub_key = sub_raw if sub_raw in ALL_HEADING_SUBS else sub_norm.lower()
-            fam = parallel_heading_family(sub_key)
-            pref_par = (
-                state["frame_parallel_signs"].get((state["current_file_id"], fam))
-                if fam
-                else None
-            )
-            if pref_par is None and tid_str:
-                pref_par = state["track_parallel_signs"].get(tid_str)
+            pref_par = state["obj_parallel_signs"].get((state["current_frame_num"], obj_idx))
             transformed, changed = align_object_heading(
                 obj,
                 calib_data,
@@ -1083,17 +1068,16 @@ def fix_heading_across_sequence(client, raw_file_item, tracking_ids, aliases=Non
         return _transform
 
     def _on_downloaded(downloaded, target_tids):
-        seeds, track_modes, track_sync_size, frame_parallel_signs, track_parallel_signs = _prepare_track_heading_plans(
+        seeds, track_modes, track_sync_size, obj_parallel_signs = _prepare_track_heading_plans(
             downloaded, target_tids, state["calib"], resolved_aliases, allowed_subs
         )
         state["track_head"].update(seeds)
         state["track_mode"].update(track_modes)
         state["track_sync_size"].update(track_sync_size)
-        state["frame_parallel_signs"].update(frame_parallel_signs)
-        state["track_parallel_signs"].update(track_parallel_signs)
+        state["obj_parallel_signs"].update(obj_parallel_signs)
 
-    def _on_frame_start(entry):
-        state["current_file_id"] = str((entry or {}).get("fileId") or "")
+    def _on_frame_start(_entry, frame_num):
+        state["current_frame_num"] = frame_num
 
     return _apply_object_transform_across_sequence(
         client,
@@ -1143,5 +1127,5 @@ def fix_tc_null_across_sequence(client, raw_file_item, tracking_ids):
         raw_file_item,
         tracking_ids,
         "Please select at least one tracking ID to set truncation = 0.",
-        lambda _files: zero_object_null_truncation,
+        lambda _files: (lambda obj, _obj_idx=0: zero_object_null_truncation(obj)),
     )
