@@ -3272,3 +3272,26 @@ tr.is-ds-editing td {
   font-size: 12.5px;
   text-align: center;
 }
+
+/* Advisory Warnings card (non-error manual review prompts) */
+.card.card-advisory {
+  border-color: var(--warn-border);
+}
+.sec-advisory-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+.sec-count-pill.is-advisory-warn {
+  border-color: var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}

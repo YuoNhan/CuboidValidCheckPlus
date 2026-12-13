@@ -71,7 +71,7 @@ The bundled extension automates opening sequences on `https://ado.treed.ai/` and
   - If the ID no longer exists at that frame, a local warning dialog offers **`Stay Here`** or **`Jump to Fr<X> Only`**.
   - Otherwise, focuses the first matching open tab (by `package_id + sequence`, or manual tab by `sequence`) or opens a new tab, jumps to the target frame, exits single-camera lock (`FRONT`/`REAR`/`LEFT`/`RIGHT`), enables **Follow selected object**, and selects `#<tracking_id>`.
 - **Automated `Open` / Workspace Setup**: Opens Package ID + Sequence on `ado.treed.ai`, applies ROI preset **`PJT64_Cuboid` (×2)**, turns Follow Off, maximizes the camera column, switches to **Objects**, and ensures **Worker Info** is saved as **Reviewer**.
-- **Make Features Better & Simplify Edit (`extension/` `v1.0.27`)**:
+- **Make Features Better & Simplify Edit (`extension/` `v1.0.28`)**:
   - **Smart Focus Selected Object**, **Smart Frame Selection**, and **Keep Focus on Save**.
   - **B + Left Click Create**, **Double-Click Move/Resize + Reverse Delete**, **Smart Min Tracking ID**, and **Double Right-Click Preview (`M`)**.
   - **Saved Height Filter** (`Z` range persistence across frames) and compact **Simplify Edit** floating HUD (ID/Class/Size/TC-OC, frame switcher with filtered-frame badges, mini Z-range slider, opacity slider).
@@ -106,7 +106,7 @@ cuboid-valid-check-plus/
 ├─ web/
 │  ├─ index.html, style.css
 │  └─ js/                 # Modular frontend: boot.js + 01-state.js .. 07-init.js
-├─ extension/             # Vivaldi Extension (v1.0.27): background, ado-dom, ado-actions, ...
+├─ extension/             # Vivaldi Extension (v1.0.28): background, ado-dom, ado-actions, ...
 ├─ config/                # dimension_ranges.yaml & package_uuid_map.csv
 └─ DataStorage/           # Local storage for uploaded CSV/XLSX files & edit logs
 ```

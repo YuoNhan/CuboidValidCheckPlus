@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const HOOK_VER = '1.0.27';
+  const HOOK_VER = '1.0.28';
   if (window.__CVC_ADO_MAIN_HOOK_VER__ === HOOK_VER) return;
   if (typeof window.__CVC_ADO_MAIN_HOOK_CLEANUP__ === 'function') {
     try { window.__CVC_ADO_MAIN_HOOK_CLEANUP__(); } catch {}

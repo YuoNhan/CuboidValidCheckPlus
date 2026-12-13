@@ -726,8 +726,44 @@
         border-color: #475569;
       }
       .cvc-se-ftrigger.is-current-filtered {
-        color: #94a3b8;
-        border-color: rgba(100, 116, 139, 0.45);
+        color: #fde68a;
+        border-color: rgba(245, 158, 11, 0.72);
+        background: rgba(120, 53, 15, 0.42);
+      }
+      .cvc-se-filtered-banner {
+        position: fixed;
+        pointer-events: none;
+        display: none;
+        align-items: center;
+        gap: 7px;
+        z-index: 44;
+        padding: 5px 12px;
+        border-radius: 999px;
+        border: 1px solid rgba(251, 191, 36, 0.95);
+        background: rgba(180, 83, 9, 0.94);
+        color: #fef3c7;
+        font-size: 11.5px;
+        font-weight: 700;
+        letter-spacing: 0.01em;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+        backdrop-filter: blur(6px);
+        white-space: nowrap;
+      }
+      .cvc-se-filtered-banner.is-visible {
+        display: inline-flex;
+      }
+      .cvc-se-filtered-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 999px;
+        background: #fbbf24;
+        box-shadow: 0 0 8px rgba(251, 191, 36, 0.95);
+        flex-shrink: 0;
+      }
+      .cvc-se-filtered-sub {
+        font-weight: 500;
+        color: #fde68a;
+        font-size: 10.5px;
       }
       .cvc-se-fnum {
         font-weight: 700;
@@ -931,6 +967,8 @@
           <div class="cvc-se-cam-grid" id="cvc-se-cam-grid"></div>
         </div>
       </div>
+
+      <div class="cvc-se-filtered-banner" id="cvc-se-filtered-banner" role="status" aria-live="polite"></div>
 
       <div class="cvc-se-bottom-stack" id="cvc-se-bottom-stack">
         <div class="cvc-se-frame-bar" id="cvc-se-frame-bar">
@@ -1531,6 +1569,41 @@
     btnEl.textContent = isActive ? 'Off' : 'On';
   }
 
+  function renderFilteredBanner(root, pcdRect, show, frameNum, total) {
+    const bannerEl = root.querySelector('#cvc-se-filtered-banner');
+    if (!bannerEl) return;
+    bannerEl.classList.toggle('is-visible', Boolean(show));
+    if (!show || !pcdRect) return;
+
+    const mainMsg = `\u26a0 FILTERED FRAME \u00b7 Fr ${frameNum}/${total}`;
+    if (bannerEl.dataset.cvcMain !== mainMsg) {
+      bannerEl.dataset.cvcMain = mainMsg;
+      bannerEl.textContent = '';
+      const dot = document.createElement('span');
+      dot.className = 'cvc-se-filtered-dot';
+      const txt = document.createElement('span');
+      txt.textContent = mainMsg;
+      const sub = document.createElement('span');
+      sub.className = 'cvc-se-filtered-sub';
+      sub.textContent = '(excluded by Filter Frame Process)';
+      bannerEl.appendChild(dot);
+      bannerEl.appendChild(txt);
+      bannerEl.appendChild(sub);
+    }
+
+    const hudEl = root.querySelector('#cvc-se-hud');
+    const hudVisible = Boolean(hudEl && hudEl.classList.contains('is-visible'));
+    if (hudVisible) {
+      bannerEl.style.left = `${Math.round(pcdRect.right - 10)}px`;
+      bannerEl.style.transform = 'translateX(-100%)';
+    } else {
+      bannerEl.style.left = `${Math.round(pcdRect.left + pcdRect.width / 2)}px`;
+      bannerEl.style.transform = 'translateX(-50%)';
+    }
+    bannerEl.style.top = `${Math.round(pcdRect.top + 10)}px`;
+    bannerEl.style.opacity = String(Math.max(0.85, hudOpacity));
+  }
+
   function renderFrameSelector(root, pcdRect) {
     const stackEl = root.querySelector('#cvc-se-bottom-stack');
     const barEl = root.querySelector('#cvc-se-frame-bar');
@@ -1544,6 +1617,7 @@
     if (!canShow) {
       frameMenuOpen = false;
       barEl.classList.remove('is-open');
+      renderFilteredBanner(root, null, false, 0, 0);
       return;
     }
 
@@ -1557,6 +1631,7 @@
     const filterEntry = getActiveSeqFilterEntry();
     const excludedSet = buildExcludedFrameSet(filterEntry, total);
     const curIsFiltered = excludedSet.has(safeIdx + 1);
+    renderFilteredBanner(root, pcdRect, curIsFiltered, safeIdx + 1, total);
 
     const prevBtn = root.querySelector('#cvc-se-fprev');
     const nextBtn = root.querySelector('#cvc-se-fnext');
@@ -2188,9 +2263,11 @@
     const root = document.getElementById(ROOT_ID);
     if (!root) return;
     const hudEl = root.querySelector('#cvc-se-hud');
+    const bannerEl = root.querySelector('#cvc-se-filtered-banner');
     const stackEl = root.querySelector('#cvc-se-bottom-stack');
     const barEl = root.querySelector('#cvc-se-frame-bar');
     if (hudEl) hudEl.classList.remove('is-visible');
+    if (bannerEl) bannerEl.classList.remove('is-visible');
     if (stackEl) stackEl.classList.remove('is-visible');
     if (barEl) {
       barEl.classList.remove('is-visible');

@@ -9,7 +9,7 @@
   const STORAGE_KEY = 'cvc_better_opts';
   const ZFILTER_STORAGE_KEY = 'cvc_saved_zfilter';
   const UNIFY_UNDO_MIGRATION_KEY = 'cvc_unify_undo_default_off_v26';
-  const MAIN_HOOK_VER = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.0.27';
+  const MAIN_HOOK_VER = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.0.28';
   const {
     isIn2DBoxMode,
     normalizeSavedZ,

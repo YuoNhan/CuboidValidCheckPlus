@@ -466,6 +466,13 @@ def api_all_checks():
         outside_rows = (res.get("outside_roi") or {}).get("rows") or []
         tracking_rows = (res.get("tracking_attr") or {}).get("rows") or []
         addition_rows = (res.get("addition") or {}).get("rows") or []
+        advisory_rows = (res.get("advisory") or {}).get("rows") or []
+        if advisory_rows and names_map:
+            low_names = {str(k).lower(): v for k, v in names_map.items()}
+            for row in advisory_rows:
+                pid = str(row.get("package_id") or "").lower()
+                if pid in low_names and (not row.get("package") or row.get("package") == row.get("package_id")):
+                    row["package"] = low_names[pid]
 
         merged_rows = sorted(
             cuboid_ado["rows"] + occ_ado["rows"] + outside_rows,
@@ -491,6 +498,11 @@ def api_all_checks():
         res["addition"] = {
             "rows": addition_rows,
             "error_count": len(addition_rows),
+        }
+        res["advisory"] = {
+            "rows": advisory_rows,
+            "warning_count": len(advisory_rows),
+            "error_count": 0,
         }
         res["po_dim"] = {
             "rows": po_ado["rows"],

@@ -366,7 +366,7 @@ function triggerReloadVisualFeedback() {
   }
 }
 
-var SECTION_RESULT_KEYS = ['cuboid_occlusion', 'cuboid', 'ratio', 'po_dim', 'occlusion', 'tracking_attr', 'addition', 'outside_roi'];
+var SECTION_RESULT_KEYS = ['cuboid_occlusion', 'cuboid', 'ratio', 'po_dim', 'occlusion', 'tracking_attr', 'addition', 'outside_roi', 'advisory'];
 
 function rebuildDerivedResultFields(data) {
   var details = Array.isArray(data.sequence_details) ? data.sequence_details : [];
@@ -468,7 +468,12 @@ function pruneSequencesFromResult(seqNamesToDrop, rawFileNamesToDrop) {
     var nextSec = {};
     Object.keys(secObj).forEach(function (sk) { nextSec[sk] = secObj[sk]; });
     nextSec.rows = filteredRows;
-    nextSec.error_count = filteredRows.length;
+    if (k === 'advisory') {
+      nextSec.warning_count = filteredRows.length;
+      nextSec.error_count = 0;
+    } else {
+      nextSec.error_count = filteredRows.length;
+    }
     cloned[k] = nextSec;
   });
 
@@ -581,7 +586,12 @@ function mergeCheckResult(prevData, nextData, targetRawFiles) {
     Object.keys(prevSec).forEach(function (sk) { outSec[sk] = prevSec[sk]; });
     Object.keys(nextSec).forEach(function (sk) { outSec[sk] = nextSec[sk]; });
     outSec.rows = combined;
-    outSec.error_count = combined.length;
+    if (k === 'advisory') {
+      outSec.warning_count = combined.length;
+      outSec.error_count = 0;
+    } else {
+      outSec.error_count = combined.length;
+    }
     if (Array.isArray(prevSec.unknown_subclasses) || Array.isArray(nextSec.unknown_subclasses)) {
       var uMap = Object.create(null);
       (prevSec.unknown_subclasses || []).concat(nextSec.unknown_subclasses || []).forEach(function (u) { uMap[u] = true; });

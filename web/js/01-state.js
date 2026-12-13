@@ -55,6 +55,13 @@ var MODERN_SECTIONS = [
     csvSuffix: 'po_dim',
     emptyMsg: 'No PO Dim errors found for this sequence.',
   },
+  {
+    key: 'advisory',
+    title: 'Vehicle Size / Class Advisory Warnings',
+    csvSuffix: 'vehicle_advisory_warnings',
+    emptyMsg: 'No Vehicle size / classification advisory warnings for this sequence.',
+    isAdvisory: true,
+  },
 ];
 
 var OLD_SECTIONS = [

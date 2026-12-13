@@ -855,14 +855,27 @@ def check_audit_regressions():
         def read_json(self, fid):
             return json.loads(json.dumps(self.data[fid]))
 
-        def read_json_files(self, entries):
-            return [(e, self.read_json(e["fileId"]), None) for e in entries]
+        def read_json_files(self, entries, on_item=None):
+            out = []
+            tot = len(entries)
+            for idx, e in enumerate(entries, start=1):
+                obj = self.read_json(e["fileId"])
+                if on_item:
+                    on_item(idx, tot, e)
+                out.append((e, obj, None))
+            return out
 
         def write_json(self, fid, obj):
             self.data[fid] = json.loads(json.dumps(obj))
 
         def send_object_counts(self, _updates):
             return True
+
+        def get_sequence(self, _seq_id):
+            return {"sequenceId": "seq-par-1", "sequenceName": "seq_par", "packageId": "pkg-par"}
+
+        def get_package(self, _pkg_id):
+            return {"packageId": "pkg-par", "packageName": "PkgPar"}
 
     pm_cli = _ParMockClient()
     raw_seq = {"name": "seq_par", "data": {"sequenceId": "seq-par-1", "sequenceName": "seq_par"}}
@@ -879,6 +892,52 @@ def check_audit_regressions():
         "seq_par", "pkg-par", "PkgPar", {},
     )
     assert post_errs == [], f"Expected 0 errors after Parallel Majority Auto-Fix, got: {post_errs}"
+
+    # 9. Vehicle Size / Class Advisory Warnings do not count as real errors
+    from .checks import advisory
+
+    adv_frames = [
+        (1, {"object_list": [
+            {"tracking_id": 10, "category": "vehicle", "sub_class": "sedan", "length": 4.5, "width": 1.85, "height": 1.62, "cameras": []},
+            {"tracking_id": 11, "category": "vehicle", "sub_class": "suv", "length": 4.6, "width": 1.9, "height": 1.50, "cameras": []},
+            {"tracking_id": 12, "category": "vehicle", "sub_class": "sedan", "length": 4.5, "width": 1.85, "height": 1.55, "cameras": []},
+            {"tracking_id": 13, "category": "vehicle", "sub_class": "suv", "length": 4.6, "width": 1.9, "height": 1.60, "cameras": []},
+        ]}),
+        (2, {"object_list": [
+            {"tracking_id": 10, "category": "vehicle", "sub_class": "sedan", "length": 4.5, "width": 1.85, "height": 1.64, "cameras": []},
+        ]}),
+    ]
+    adv_rows = advisory.check_vehicle_size_advisory(adv_frames, "seq_adv", "pkg-adv", "PkgAdv", {})
+    assert len(adv_rows) == 2, adv_rows
+    by_tid_adv = {r["tracking_id"]: r for r in adv_rows}
+    assert by_tid_adv["10"]["error_type"] == "sedan_height_warn" and by_tid_adv["10"]["all_frames"] == [1, 2]
+    assert by_tid_adv["11"]["error_type"] == "suv_height_warn"
+
+    from . import pipeline as pl
+    pm_cli.data["a1"]["object_list"].append(
+        {"tracking_id": 99, "category": "vehicle", "sub_class": "sedan", "length": 4.5, "width": 1.85, "height": 1.62, "cameras": []}
+    )
+    adv_pipe_res = pl.run_all_checks(
+        pm_cli,
+        [{"name": "seq_par.json", "data": {"sequenceId": "seq-par-1", "sequenceName": "seq_par", "packageId": "pkg-par", "files": pm_cli.list_files("seq-par-1")}}],
+    )
+    assert adv_pipe_res["advisory"]["warning_count"] == 1
+    assert adv_pipe_res["advisory"]["error_count"] == 0
+    assert adv_pipe_res["error_count"] == (
+        adv_pipe_res["cuboid"]["error_count"]
+        + adv_pipe_res["ratio"]["error_count"]
+        + adv_pipe_res["po_dim"]["error_count"]
+        + adv_pipe_res["occlusion"]["error_count"]
+        + adv_pipe_res["outside_roi"]["error_count"]
+        + adv_pipe_res["tracking_attr"]["error_count"]
+        + adv_pipe_res["addition"]["error_count"]
+    )
+
+    # 10. Extension filtered-frame banner and v1.0.28 version consistency
+    simplify_src = (EXT_DIR / "ado-simplify.js").read_text(encoding="utf-8")
+    assert "cvc-se-filtered-banner" in simplify_src
+    manifest = json.loads((EXT_DIR / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["version"] == "1.0.28"
 
 
 def main():

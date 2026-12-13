@@ -136,6 +136,7 @@ function applyDoneForSequence(targetSeq, rawFileName) {
       var sectionDetails = [];
       for (var si = 0; si < MODERN_SECTIONS.length; si++) {
         var sec = MODERN_SECTIONS[si];
+        if (sec.isAdvisory) continue;
         var cnt = getEffectiveSectionCountForSeq(sec.key, targetSeq);
         if (cnt > 0) {
           sectionDetails.push('<div>• <strong>' + esc(sec.title) + ':</strong> ' + cnt + ' error(s)</div>');
@@ -1368,30 +1369,32 @@ function getFrameFilteredRowsForSection(secKey) {
     return filteredTrack;
   }
 
-  if (secKey === 'ratio') {
-    var allowedRatioSet = Object.create(null);
+  if (secKey === 'ratio' || secKey === 'advisory') {
+    var allowedMultiSet = Object.create(null);
     for (var ri = 0; ri < parsed.frameNumbers.length; ri++) {
-      allowedRatioSet[parsed.frameNumbers[ri]] = true;
+      allowedMultiSet[parsed.frameNumbers[ri]] = true;
     }
-    var filteredRatio = [];
+    var filteredMulti = [];
     for (var rj = 0; rj < allSeqRows.length; rj++) {
       var rr = allSeqRows[rj];
       if (!rr) continue;
-      if (String(rr.error_type || '') === 'size_sync' && Array.isArray(rr.all_frames) && rr.all_frames.length) {
-        var matchedAll = filterNumsBySet(rr.all_frames, allowedRatioSet);
+      var usesAllFrames = Array.isArray(rr.all_frames) && rr.all_frames.length &&
+        (secKey === 'advisory' || String(rr.error_type || '') === 'size_sync');
+      if (usesAllFrames) {
+        var matchedAll = filterNumsBySet(rr.all_frames, allowedMultiSet);
         if (!matchedAll.length) continue;
         var curFrameNum = parseInt(String(rr.frame), 10);
-        if (!isNaN(curFrameNum) && allowedRatioSet[curFrameNum]) {
-          filteredRatio.push(rr);
+        if (!isNaN(curFrameNum) && allowedMultiSet[curFrameNum]) {
+          filteredMulti.push(rr);
         } else {
-          filteredRatio.push(cloneRowWithOverrides(rr, { frame: matchedAll[0] }));
+          filteredMulti.push(cloneRowWithOverrides(rr, { frame: matchedAll[0] }));
         }
         continue;
       }
       var rFr = rr.frame != null ? String(rr.frame) : '';
-      if (parsed.selectedSet[rFr]) filteredRatio.push(rr);
+      if (parsed.selectedSet[rFr]) filteredMulti.push(rr);
     }
-    return filteredRatio;
+    return filteredMulti;
   }
 
   return allSeqRows.filter(function (r) {
@@ -1763,6 +1766,7 @@ function updateTopCombinedCsvButton() {
   if (!topCsvBtn || !lastData || !selectedSequence) return;
   var total = 0;
   for (var i = 0; i < MODERN_SECTIONS.length; i++) {
+    if (MODERN_SECTIONS[i].isAdvisory) continue;
     total += getFilteredRawRowsForSection(MODERN_SECTIONS[i].key).length;
   }
   topCsvBtn.disabled = total === 0;
@@ -2502,8 +2506,11 @@ function renderModernSectionCard(sec) {
     '<div class="sec-frame-select-bar" hidden></div>';
 
   var card = document.createElement('div');
-  card.className = 'card' + (st.collapsed ? ' is-collapsed' : '');
+  card.className = 'card' + (sec.isAdvisory ? ' card-advisory' : '') + (st.collapsed ? ' is-collapsed' : '');
   card.setAttribute('data-modern-sec', sec.key);
+  var advisoryBadgeHtml = sec.isAdvisory
+    ? '<span class="sec-advisory-badge" title="Advisory review only — not counted toward real validation errors">Advisory · Not an Error</span>'
+    : '';
   card.innerHTML =
     '<div class="toolbar">' +
       '<div class="toolbar-left">' +
@@ -2514,6 +2521,7 @@ function renderModernSectionCard(sec) {
             '</svg>' +
           '</span>' +
           '<strong>' + esc(sec.title) + '</strong>' +
+          advisoryBadgeHtml +
         '</button>' +
         '<select class="modern-filter" data-sec="' + esc(sec.key) + '" title="Filter by error_type"></select>' +
         '<select class="modern-class-filter" data-sec="' + esc(sec.key) + '" title="Filter by Object Class"></select>' +
@@ -2640,10 +2648,12 @@ function renderModernSectionCard(sec) {
       var roiHidden = adj.roiHiddenCount;
       var hiddenSuffix = roiHidden > 0 ? (' · ' + roiHidden + ' ROI-edge hidden') : '';
       var anyGrouped = st.groupSame || (sec.key === 'ratio' && st.groupIdMin);
+      var noun = sec.isAdvisory ? 'warning' : 'row';
+      countPill.classList.toggle('is-advisory-warn', Boolean(sec.isAdvisory && displayRows.length > 0));
       if (anyGrouped && displayRows.length !== latestFilteredRaw.length) {
         countPill.textContent = displayRows.length + ' grouped (' + latestFilteredRaw.length + ' raw)' + hiddenSuffix;
       } else {
-        countPill.textContent = displayRows.length + ' row' + (displayRows.length === 1 ? '' : 's') + hiddenSuffix;
+        countPill.textContent = displayRows.length + ' ' + noun + (displayRows.length === 1 ? '' : 's') + hiddenSuffix;
       }
     }
 
@@ -2681,26 +2691,29 @@ function renderModernSectionCard(sec) {
         : '';
       var fInfo = buildSectionFooterSummary(latestFilteredRaw);
       var hasSubclassBar = (sec.key === 'ratio' && availSubclasses.length > 0);
+      var frameChipLbl = sec.isAdvisory ? 'Warning Frames' : 'Error Frames';
+      var idChipLbl = sec.isAdvisory ? 'Warning IDs' : 'Error IDs';
+      var emptyFooterTxt = sec.isAdvisory ? 'No warning frames or tracking IDs' : 'No error frames or tracking IDs';
       if (!fInfo.frameCount && !fInfo.idCount && !hasSubclassBar) {
-        footerSumEl.innerHTML = filterTagHtml + '<span class="sec-footer-empty">No error frames or tracking IDs</span>';
+        footerSumEl.innerHTML = filterTagHtml + '<span class="sec-footer-empty">' + emptyFooterTxt + '</span>';
       } else {
         var chips = [];
         if (filterTagHtml) chips.push(filterTagHtml);
         if (fInfo.frameCount > 0) {
           chips.push(
-            '<span class="sec-footer-chip" title="Error frames (' + fInfo.frameCount + '): ' + esc(fInfo.framesCompact) + '">' +
-              '<span class="chip-lbl">Error Frames (' + fInfo.frameCount + '):</span>' +
+            '<span class="sec-footer-chip" title="' + frameChipLbl + ' (' + fInfo.frameCount + '): ' + esc(fInfo.framesCompact) + '">' +
+              '<span class="chip-lbl">' + frameChipLbl + ' (' + fInfo.frameCount + '):</span>' +
               '<span class="chip-val">' + esc(fInfo.framesCompact) + '</span>' +
-              '<button type="button" class="sec-footer-copy-btn" data-copy-val="' + esc(fInfo.framesCompact) + '" title="Copy error frames">Copy</button>' +
+              '<button type="button" class="sec-footer-copy-btn" data-copy-val="' + esc(fInfo.framesCompact) + '" title="Copy frames">Copy</button>' +
             '</span>'
           );
         }
         if (fInfo.idCount > 0) {
           chips.push(
-            '<span class="sec-footer-chip" title="Error IDs (' + fInfo.idCount + '): ' + esc(fInfo.idsDisplay) + '">' +
-              '<span class="chip-lbl">Error IDs (' + fInfo.idCount + '):</span>' +
+            '<span class="sec-footer-chip" title="' + idChipLbl + ' (' + fInfo.idCount + '): ' + esc(fInfo.idsDisplay) + '">' +
+              '<span class="chip-lbl">' + idChipLbl + ' (' + fInfo.idCount + '):</span>' +
               '<span class="chip-val">' + esc(fInfo.idsDisplay) + '</span>' +
-              '<button type="button" class="sec-footer-copy-btn" data-copy-val="' + esc(fInfo.idsCopy) + '" title="Copy error IDs">Copy</button>' +
+              '<button type="button" class="sec-footer-copy-btn" data-copy-val="' + esc(fInfo.idsCopy) + '" title="Copy IDs">Copy</button>' +
             '</span>'
           );
         }
@@ -3026,6 +3039,7 @@ function exportAllModernCsv() {
   if (!lastData || !selectedSequence) return;
   var rows = [];
   for (var s = 0; s < MODERN_SECTIONS.length; s++) {
+    if (MODERN_SECTIONS[s].isAdvisory) continue;
     rows = rows.concat(getFilteredRawRowsForSection(MODERN_SECTIONS[s].key));
   }
   if (!rows.length) return;

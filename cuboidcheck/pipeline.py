@@ -14,7 +14,7 @@ from pathlib import Path
 
 from . import datastorage, seqfilter, settings
 from .bridge import BridgeError, CheckCancelled, FileNotStored
-from .checks import occlusion, ratio, same_object, tracking_attr, validation
+from .checks import advisory, occlusion, ratio, same_object, tracking_attr, validation
 from .checks.common import (
     error_row_sort_key,
     extract_object_list,
@@ -904,6 +904,7 @@ def run_all_checks(client, source):
     outside_roi_rows = []
     tracking_attr_rows = []
     addition_rows = []
+    advisory_rows = []
     package_names = {}
     obj_meta = {}
 
@@ -1000,6 +1001,11 @@ def run_all_checks(client, source):
                 numbered, seq_name, package_id, package, aliases
             )
         )
+        advisory_rows.extend(
+            advisory.check_vehicle_size_advisory(
+                numbered, seq_name, package_id, package, aliases
+            )
+        )
 
     cuboid_raw.sort(key=lambda x: (x[0], x[1], x[2], x[5]))
     columns = ["delivery", "sequence", "set_num", "channel", "tracking_id", "error_type"]
@@ -1018,6 +1024,7 @@ def run_all_checks(client, source):
 
     outside_roi_rows.sort(key=error_row_sort_key)
     tracking_attr_rows.sort(key=lambda r: error_row_sort_key(r, include_error_type=True))
+    advisory_rows.sort(key=lambda r: error_row_sort_key(r, include_error_type=True))
 
     result = reader.summary()
     result.update(
@@ -1051,6 +1058,11 @@ def run_all_checks(client, source):
         addition={
             "rows": addition_rows,
             "error_count": len(addition_rows),
+        },
+        advisory={
+            "rows": advisory_rows,
+            "warning_count": len(advisory_rows),
+            "error_count": 0,
         },
         error_count=(
             len(cuboid_rows)
