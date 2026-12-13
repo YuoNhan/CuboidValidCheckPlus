@@ -613,9 +613,11 @@ def _build_parallel_consistency_plan(
     split_frame_keys = set()
     flagged_keys = set()
     violations = []
+    desired_signs = {}
+    frame_fam_majority = {}
 
     # Rule A: Per-frame family majority consistency
-    for (_f_num, fam), items in frame_groups.items():
+    for (f_num, fam), items in frame_groups.items():
         left_items = [it for it in items if it["side"] > 0]
         right_items = [it for it in items if it["side"] < 0]
         if left_items and right_items:
@@ -625,9 +627,14 @@ def _build_parallel_consistency_plan(
             maj_cnt = len(maj_items)
             min_cnt = len(min_items)
             maj_lbl = "Left (+Y)" if maj_side > 0 else "Right (-Y)"
+            target_side = maj_side if _has_forward_valid_item(maj_items) else (
+                -maj_side if _has_forward_valid_item(items) else maj_side
+            )
 
+            frame_fam_majority[(f_num, fam)] = target_side
             for it in items:
                 split_frame_keys.add(it["obj_key"])
+                desired_signs[it["obj_key"]] = target_side
             if _has_forward_valid_item(maj_items):
                 for it in maj_items:
                     exempt_keys.add(it["obj_key"])
@@ -643,8 +650,13 @@ def _build_parallel_consistency_plan(
                     ),
                 })
         elif len(items) >= 2 and _has_forward_valid_item(items):
+            uni_side = items[0]["side"]
+            frame_fam_majority[(f_num, fam)] = uni_side
             for it in items:
                 exempt_keys.add(it["obj_key"])
+                desired_signs[it["obj_key"]] = uni_side
+        elif len(items) == 1 and _has_forward_valid_item(items):
+            frame_fam_majority.setdefault((f_num, fam), items[0]["side"])
 
     # Rule B: Per-track temporal consistency (catches single-per-frame objects like speedbump)
     for (valid_tid, fam), obs in track_obs.items():
@@ -674,6 +686,13 @@ def _build_parallel_consistency_plan(
                 maj_cnt = len(maj_obs)
                 min_cnt = len(min_obs)
                 maj_lbl = "Left (+Y)" if maj_side > 0 else "Right (-Y)"
+                target_side = maj_side if _has_forward_valid_item(maj_obs) else (
+                    -maj_side if _has_forward_valid_item(run) else maj_side
+                )
+
+                for it in run:
+                    if it["obj_key"] not in split_frame_keys:
+                        desired_signs[it["obj_key"]] = target_side
 
                 if _has_forward_valid_item(maj_obs):
                     for it in maj_obs:
@@ -693,27 +712,33 @@ def _build_parallel_consistency_plan(
                         ),
                     })
             elif _has_forward_valid_item(run):
+                uni_side = run[0]["side"]
                 for it in run:
                     if it["obj_key"] not in split_frame_keys and it["obj_key"] not in flagged_keys:
                         exempt_keys.add(it["obj_key"])
+                        desired_signs.setdefault(it["obj_key"], uni_side)
 
-    return exempt_keys, violations
+    return exempt_keys, violations, desired_signs, frame_fam_majority
 
 
-def compute_parallel_sign_by_obj(frames, aliases, hybrid_track_modes=None, pillar_track_modes=None):
-    """Return {(frame_num, obj_idx): (+1 Left / -1 Right)} matching Rule A & Rule B majority sides."""
+def compute_parallel_plan_for_autofix(frames, aliases, hybrid_track_modes=None, pillar_track_modes=None):
+    """Return (desired_signs_by_obj, frame_family_majority) matching Rule A & Rule B majority sides."""
     if hybrid_track_modes is None:
         hybrid_track_modes = _compute_hybrid_track_modes(frames, aliases, HYBRID_SQUARE_TRACKING_SUBS)
     if pillar_track_modes is None:
         pillar_track_modes = _compute_hybrid_track_modes(frames, aliases, PILLAR_HEADING_SUBS)
-    _exempt, violations = _build_parallel_consistency_plan(
+    _exempt, _violations, desired_signs, frame_fam_majority = _build_parallel_consistency_plan(
         frames, aliases, hybrid_track_modes, pillar_track_modes
     )
-    signs = {}
-    for v in violations:
-        maj_side = 1 if "majority Left" in v.get("message", "") else -1
-        signs[(v["frame"], v["obj_idx"])] = maj_side
-    return signs
+    return desired_signs, frame_fam_majority
+
+
+def compute_parallel_sign_by_obj(frames, aliases, hybrid_track_modes=None, pillar_track_modes=None):
+    """Return {(frame_num, obj_idx): (+1 Left / -1 Right)} for parallel-consistent objects."""
+    desired_signs, _frame_fam_majority = compute_parallel_plan_for_autofix(
+        frames, aliases, hybrid_track_modes, pillar_track_modes
+    )
+    return desired_signs
 
 
 def check_heading_errors(frames, seq_name, package_id, package, aliases):
@@ -727,7 +752,7 @@ def check_heading_errors(frames, seq_name, package_id, package, aliases):
     """
     hybrid_track_modes = _compute_hybrid_track_modes(frames, aliases, HYBRID_SQUARE_TRACKING_SUBS)
     pillar_track_modes = _compute_hybrid_track_modes(frames, aliases, PILLAR_HEADING_SUBS)
-    exempt_parallel_keys, parallel_violations = _build_parallel_consistency_plan(
+    exempt_parallel_keys, parallel_violations, _desired_signs, _frame_fam_majority = _build_parallel_consistency_plan(
         frames, aliases, hybrid_track_modes, pillar_track_modes
     )
 

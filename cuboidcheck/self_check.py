@@ -812,6 +812,74 @@ def check_audit_regressions():
     drop_seg = html_src.split('id="oldDropZone"')[1].split("</div>")[0]
     assert 'id="oldFileInput"' not in drop_seg and 'id="oldFileInput"' in html_src
 
+    # 8. Parallel Majority Auto-Fix preserves exempt majority frames and eliminates errors on re-check
+    from .checks import heading as hd
+
+    def _qz_deg(deg):
+        h = math.radians(deg) * 0.5
+        return [0.0, 0.0, math.sin(h), math.cos(h)]
+
+    def _mk_stopper(tid, yaw_deg, L=0.2, W=0.6):
+        return {
+            "tracking_id": tid,
+            "category": "parking_obstacle",
+            "sub_class": "stopper",
+            "length": L,
+            "width": W,
+            "height": 0.15,
+            "pose_in_lidar": {"location": [4.0, float(tid), 0.0], "orientation": _qz_deg(yaw_deg)},
+            "pose_in_vehicle": {"location": [4.0, float(tid), 0.0], "orientation": _qz_deg(yaw_deg)},
+            "pose_in_lidar_target": {"location": [4.0, float(tid), 0.0], "orientation": [0.0, 0.0, math.radians(yaw_deg)], "order": "EXYZ"},
+            "cameras": [],
+        }
+
+    par_frames = {
+        "a1": {"object_list": [_mk_stopper(1, -89.0), _mk_stopper(2, -91.2), _mk_stopper(3, 89.5)]},
+        "a2": {"object_list": [_mk_stopper(1, -89.0), _mk_stopper(2, -91.2), _mk_stopper(3, -89.5)]},
+        "cal": calib,
+    }
+
+    class _ParMockClient:
+        def __init__(self):
+            self.data = {k: json.loads(json.dumps(v)) for k, v in par_frames.items()}
+
+        def list_files(self, _seq_id):
+            return {
+                "CALIBRATION": [{"fileId": "cal", "fileName": "calib.json"}],
+                "ANNOTATION": [
+                    {"fileId": "a1", "fileName": "0000_lidar.json", "directoryPath": "04_ann"},
+                    {"fileId": "a2", "fileName": "0001_lidar.json", "directoryPath": "04_ann"},
+                ],
+            }
+
+        def read_json(self, fid):
+            return json.loads(json.dumps(self.data[fid]))
+
+        def read_json_files(self, entries):
+            return [(e, self.read_json(e["fileId"]), None) for e in entries]
+
+        def write_json(self, fid, obj):
+            self.data[fid] = json.loads(json.dumps(obj))
+
+        def send_object_counts(self, _updates):
+            return True
+
+    pm_cli = _ParMockClient()
+    raw_seq = {"name": "seq_par", "data": {"sequenceId": "seq-par-1", "sequenceName": "seq_par"}}
+    pre_errs = hd.check_heading_errors(
+        [(1, pm_cli.read_json("a1")), (2, pm_cli.read_json("a2"))],
+        "seq_par", "pkg-par", "PkgPar", {},
+    )
+    assert len(pre_errs) == 1 and pre_errs[0]["tracking_id"] == "3", pre_errs
+
+    fix_res = autofix.fix_heading_across_sequence(pm_cli, raw_seq, ["2", "3"], aliases={}, scope="all")
+    assert fix_res["ok"] is True and fix_res["updated_objects"] == 1, fix_res
+    post_errs = hd.check_heading_errors(
+        [(1, pm_cli.read_json("a1")), (2, pm_cli.read_json("a2"))],
+        "seq_par", "pkg-par", "PkgPar", {},
+    )
+    assert post_errs == [], f"Expected 0 errors after Parallel Majority Auto-Fix, got: {post_errs}"
+
 
 def main():
     n_py = check_py_compile()
