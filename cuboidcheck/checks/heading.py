@@ -7,9 +7,14 @@ import math
 import statistics
 
 from .common import (
+    euler_to_quat,
     extract_object_list,
     format_class_subclass,
     format_compact_float as _fn,
+    qmul,
+    qnorm,
+    quat_to_euler,
+    qz,
     resolve_class,
     safe_float,
     visible_cameras_str,
@@ -71,6 +76,7 @@ HEADING_SIZE_SYNC_TOL_M = 0.01
 # pointing near ±90° (parallel to ego Y axis) must share one majority direction per family per frame.
 PARALLEL_YAW_MIN_DEG = 75.0
 PARALLEL_YAW_MAX_DEG = 105.0
+DISCRETE_TILT_MARGIN_DEG = 3.0
 
 # Vehicle sudden ~180° yaw flip detection (for Heading Rule Check Errors)
 VEHICLE_FLIP_TOL_DEG = 25.0
@@ -148,11 +154,61 @@ def _extract_yaw_rad(obj) -> float:
 
     lidar_ori = (obj.get("pose_in_lidar") or {}).get("orientation")
     if isinstance(lidar_ori, (list, tuple)) and len(lidar_ori) >= 4:
-        qx, qy, qz, qw = [safe_float(v) for v in lidar_ori[:4]]
-        if None not in (qx, qy, qz, qw):
-            return math.atan2(2.0 * (qw * qz + qx * qy), 1.0 - 2.0 * (qy * qy + qz * qz))
+        qx, qy, qz_val, qw = [safe_float(v) for v in lidar_ori[:4]]
+        if None not in (qx, qy, qz_val, qw):
+            return math.atan2(2.0 * (qw * qz_val + qx * qy), 1.0 - 2.0 * (qy * qy + qz_val * qz_val))
 
     return 0.0
+
+
+def _extract_target_quat_and_order(obj):
+    """Return `(target_quat, order)` from target Euler orientation or lidar quaternion."""
+    target = obj.get("pose_in_lidar_target") or {}
+    order = str(target.get("order") or "EXYZ")
+    t_ori = target.get("orientation")
+    if isinstance(t_ori, (list, tuple)) and len(t_ori) >= 3:
+        vals = [safe_float(t_ori[0]), safe_float(t_ori[1]), safe_float(t_ori[2])]
+        if None not in vals:
+            return euler_to_quat(vals, order), order
+
+    lidar_ori = (obj.get("pose_in_lidar") or {}).get("orientation")
+    if isinstance(lidar_ori, (list, tuple)) and len(lidar_ori) >= 4:
+        vals = [safe_float(v) for v in lidar_ori[:4]]
+        if None not in vals:
+            return qnorm(vals), "EXYZ"
+
+    return None, order
+
+
+def _is_already_optimal_discrete_yaw(
+    obj,
+    candidates_rad,
+    yaw_tol_deg: float,
+    max_margin_deg: float = DISCRETE_TILT_MARGIN_DEG,
+) -> bool:
+    """Return True when Alt+2/3 discrete rotations cannot improve a slightly tilted pose into tolerance."""
+    cur_yaw = abs(_wrap_deg(math.degrees(_extract_yaw_rad(obj))))
+    if cur_yaw <= yaw_tol_deg:
+        return True
+    if cur_yaw > yaw_tol_deg + max_margin_deg:
+        return False
+
+    q_target, order = _extract_target_quat_and_order(obj)
+    if q_target is None:
+        return False
+    z_idx = _euler_z_index(order)
+    if z_idx < 0:
+        z_idx = 2
+
+    cand_yaws = []
+    for u in candidates_rad:
+        q_rot = qmul(q_target, qz(u))
+        cand_deg = abs(_wrap_deg(math.degrees(quat_to_euler(q_rot, order)[z_idx])))
+        if abs(u) > 1e-6 and cand_deg <= yaw_tol_deg:
+            return False
+        cand_yaws.append(cand_deg)
+
+    return bool(cand_yaws) and cur_yaw <= min(cand_yaws) + 0.25
 
 
 
@@ -223,7 +279,9 @@ def _check_heading_rule_obj(
         if abs(length - width) > DIM_EQUAL_TOL_M:
             issues.append(f"[{sub_norm}] L {_fn(length)}m ≠ W {_fn(width)}m (Alt+1)")
     elif sub_key in SQUARE_HEADING_SUBS:
-        if abs(yaw_deg) > SQUARE_YAW_TOL_DEG:
+        if abs(yaw_deg) > SQUARE_YAW_TOL_DEG and not _is_already_optimal_discrete_yaw(
+            obj, (0.0, math.pi / 2.0, math.pi, -math.pi / 2.0), SQUARE_YAW_TOL_DEG
+        ):
             issues.append(f"[{sub_norm}] yaw {yaw_deg:.1f}° (out of ±45°, Alt+2)")
         if abs(length - width) > DIM_EQUAL_TOL_M:
             issues.append(f"[{sub_norm}] L {_fn(length)}m ≠ W {_fn(width)}m (square)")
@@ -235,24 +293,41 @@ def _check_heading_rule_obj(
                 else _is_pillar_near_square(length, width)
             )
             if is_near_sq:
-                if abs(yaw_deg) > SQUARE_YAW_TOL_DEG:
+                if abs(yaw_deg) > SQUARE_YAW_TOL_DEG and not _is_already_optimal_discrete_yaw(
+                    obj, (0.0, math.pi / 2.0, math.pi, -math.pi / 2.0), SQUARE_YAW_TOL_DEG
+                ):
                     issues.append(
                         f"[{sub_norm}] near-sq {_fn(length)}×{_fn(width)}m: yaw {yaw_deg:.1f}° (out of ±45°, Alt+2)"
                     )
             elif sub_key == "bollard_square":
-                if length < width - RECT_AXIS_TOL_M:
+                axis_err = length < width - RECT_AXIS_TOL_M
+                if axis_err:
                     issues.append(f"[{sub_norm}] L {_fn(length)}m < W {_fn(width)}m (long=L)")
-                if abs(yaw_deg) > yaw_limit:
+                if abs(yaw_deg) > yaw_limit and (
+                    axis_err
+                    or exempt_parallel_yaw
+                    or not _is_already_optimal_discrete_yaw(obj, (0.0, math.pi), RECT_YAW_TOL_DEG)
+                ):
                     issues.append(f"[{sub_norm}] yaw {yaw_deg:.1f}° (out of ±90°, face +X)")
             else:
-                if length > width + RECT_AXIS_TOL_M:
+                axis_err = length > width + RECT_AXIS_TOL_M
+                if axis_err:
                     issues.append(f"[{sub_norm}] L {_fn(length)}m > W {_fn(width)}m (Alt+3)")
-                if abs(yaw_deg) > yaw_limit:
+                if abs(yaw_deg) > yaw_limit and (
+                    axis_err
+                    or exempt_parallel_yaw
+                    or not _is_already_optimal_discrete_yaw(obj, (0.0, math.pi), RECT_YAW_TOL_DEG)
+                ):
                     issues.append(f"[{sub_norm}] yaw {yaw_deg:.1f}° (out of ±90°, Alt+2/3)")
         else:
-            if length > width + RECT_AXIS_TOL_M:
+            axis_err = length > width + RECT_AXIS_TOL_M
+            if axis_err:
                 issues.append(f"[{sub_norm}] L {_fn(length)}m > W {_fn(width)}m (Alt+3)")
-            if abs(yaw_deg) > yaw_limit:
+            if abs(yaw_deg) > yaw_limit and (
+                axis_err
+                or exempt_parallel_yaw
+                or not _is_already_optimal_discrete_yaw(obj, (0.0, math.pi), RECT_YAW_TOL_DEG)
+            ):
                 issues.append(f"[{sub_norm}] yaw {yaw_deg:.1f}° (out of ±90°, Alt+2/3)")
 
     if not issues:
@@ -314,16 +389,23 @@ def _check_pillar_heading_obj(
         else _is_pillar_near_square(length, width)
     )
     if is_near_sq:
-        if abs(yaw_deg) > SQUARE_YAW_TOL_DEG:
+        if abs(yaw_deg) > SQUARE_YAW_TOL_DEG and not _is_already_optimal_discrete_yaw(
+            obj, (0.0, math.pi / 2.0, math.pi, -math.pi / 2.0), SQUARE_YAW_TOL_DEG
+        ):
             issues.append(
                 f"[{sub_norm}] near-sq {_fn(length)}×{_fn(width)}m: yaw {yaw_deg:.1f}° (out of ±45°, Alt+2)"
             )
     else:
-        if length > width + RECT_AXIS_TOL_M:
+        axis_err = length > width + RECT_AXIS_TOL_M
+        if axis_err:
             issues.append(
                 f"[{sub_norm}] L {_fn(length)}m > W {_fn(width)}m (swap L↔W ±90°)"
             )
-        if abs(yaw_deg) > yaw_limit:
+        if abs(yaw_deg) > yaw_limit and (
+            axis_err
+            or exempt_parallel_yaw
+            or not _is_already_optimal_discrete_yaw(obj, (0.0, math.pi), RECT_YAW_TOL_DEG)
+        ):
             issues.append(
                 f"[{sub_norm}] yaw {yaw_deg:.1f}° (out of ±90°, face +X)"
             )
@@ -515,18 +597,18 @@ def _build_parallel_consistency_plan(
     aliases,
     hybrid_track_modes,
     pillar_track_modes,
+    return_components: bool = False,
 ):
-    """Analyze parallel-to-ego (±75°..105°) Parking Obstacles per frame and per continuous track.
+    """Analyze parallel-to-ego (±75°..105°) Parking Obstacles across connected spatiotemporal components.
 
-    Returns (exempt_keys, violations) where:
-    - exempt_keys: set of (frame, obj_idx) on the valid majority side so slight ±91°..105° drift
-      aligned with forward-valid peers is not falsely flagged as out of ±90°.
-    - violations: list of parallel consistency mismatches (per-frame split and per-track flip).
+    Grouping same-family observations across shared frames and continuous tracks ensures:
+    - Slight ego yaw drift across frames does not break unanimous-side exemption when any peer
+      in the connected component has a forward-valid orientation (|yaw| <= 90.5°).
+    - Mixed splits decide ONE coherent majority side per connected spatiotemporal component.
     """
-    frame_groups = {}
     seq_counts = {}
     frame_rigid_yaws = {}
-    track_obs = {}
+    fam_items = {}
 
     for set_num, data in frames:
         if isinstance(data, dict) and data.get("_missing_frame"):
@@ -545,9 +627,7 @@ def _build_parallel_consistency_plan(
             sub_key = sub_raw if sub_raw in ALL_HEADING_SUBS else sub_norm.lower()
             yaw_deg = _wrap_deg(math.degrees(_extract_yaw_rad(obj)))
 
-            if valid_tid and (
-                obj_cls == "Vehicle" or (obj_cls == "Parking Obstacle" and sub_key not in CIRCLE_HEADING_SUBS)
-            ):
+            if valid_tid and obj_cls == "Vehicle":
                 rigid_map[valid_tid] = yaw_deg
 
             if obj_cls != "Parking Obstacle":
@@ -583,6 +663,9 @@ def _build_parallel_consistency_plan(
             elif length > width + RECT_AXIS_TOL_M:
                 continue
 
+            if valid_tid and abs(yaw_deg) <= PARALLEL_YAW_MAX_DEG:
+                rigid_map[valid_tid] = yaw_deg
+
             side = parallel_side_from_yaw(yaw_deg)
             if side == 0:
                 continue
@@ -603,122 +686,151 @@ def _build_parallel_consistency_plan(
                 "camera": visible_cameras_str(obj),
                 "err_type": "pillar_heading" if fam == "PILLAR" else "heading_rule",
             }
-            frame_groups.setdefault((f_num, fam), []).append(item)
+            fam_items.setdefault(fam, []).append(item)
             sc = seq_counts.setdefault(fam, [0, 0])
             sc[0 if side > 0 else 1] += 1
-            if valid_tid:
-                track_obs.setdefault((valid_tid, fam), []).append(item)
 
     exempt_keys = set()
-    split_frame_keys = set()
-    flagged_keys = set()
     violations = []
     desired_signs = {}
     frame_fam_majority = {}
+    components_out = []
 
-    # Rule A: Per-frame family majority consistency
-    for (f_num, fam), items in frame_groups.items():
-        left_items = [it for it in items if it["side"] > 0]
-        right_items = [it for it in items if it["side"] < 0]
-        if left_items and right_items:
-            maj_side = _pick_parallel_majority_side(left_items, right_items, seq_counts.get(fam, (0, 0)))
-            maj_items = left_items if maj_side > 0 else right_items
-            min_items = right_items if maj_side > 0 else left_items
-            maj_cnt = len(maj_items)
-            min_cnt = len(min_items)
-            maj_lbl = "Left (+Y)" if maj_side > 0 else "Right (-Y)"
-            target_side = maj_side if _has_forward_valid_item(maj_items) else (
-                -maj_side if _has_forward_valid_item(items) else maj_side
-            )
+    for fam, items in fam_items.items():
+        n_items = len(items)
+        parent = list(range(n_items))
 
-            frame_fam_majority[(f_num, fam)] = target_side
-            for it in items:
-                split_frame_keys.add(it["obj_key"])
-                desired_signs[it["obj_key"]] = target_side
-            if _has_forward_valid_item(maj_items):
-                for it in maj_items:
-                    exempt_keys.add(it["obj_key"])
+        def find(x):
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
 
-            for it in min_items:
-                side_lbl = "Left" if it["side"] > 0 else "Right"
-                flagged_keys.add(it["obj_key"])
-                violations.append({
-                    **it,
-                    "message": (
-                        f"[{it['sub_norm']}] parallel heading {it['yaw_deg']:.1f}° ({side_lbl}) "
-                        f"≠ majority {maj_lbl} ({maj_cnt} vs {min_cnt})"
-                    ),
-                })
-        elif len(items) >= 2 and _has_forward_valid_item(items):
-            uni_side = items[0]["side"]
-            frame_fam_majority[(f_num, fam)] = uni_side
-            for it in items:
-                exempt_keys.add(it["obj_key"])
-                desired_signs[it["obj_key"]] = uni_side
-        elif len(items) == 1 and _has_forward_valid_item(items):
-            frame_fam_majority.setdefault((f_num, fam), items[0]["side"])
+        def union(a, b):
+            ra, rb = find(a), find(b)
+            if ra != rb:
+                parent[rb] = ra
 
-    # Rule B: Per-track temporal consistency (catches single-per-frame objects like speedbump)
-    for (valid_tid, fam), obs in track_obs.items():
-        obs_sorted = sorted(obs, key=lambda it: (it["frame"], it["obj_idx"]))
-        if len(obs_sorted) < 2:
-            continue
+        by_frame = {}
+        by_track = {}
+        for idx, it in enumerate(items):
+            by_frame.setdefault(it["frame"], []).append(idx)
+            if it["valid_tid"]:
+                by_track.setdefault(it["valid_tid"], []).append(idx)
 
-        runs = [[obs_sorted[0]]]
-        for cur in obs_sorted[1:]:
-            prev = runs[-1][-1]
-            frame_gap = cur["frame"] - prev["frame"]
-            scene_dyaw = abs(_estimate_scene_dyaw(prev["frame"], cur["frame"], frame_rigid_yaws, valid_tid))
-            if 0 < frame_gap <= 3 and scene_dyaw < 45.0:
-                runs[-1].append(cur)
-            else:
-                runs.append([cur])
+        for idxs in by_frame.values():
+            first = idxs[0]
+            for j in idxs[1:]:
+                union(first, j)
 
-        for run in runs:
-            if len(run) < 2:
+        for valid_tid, idxs in by_track.items():
+            if len(idxs) < 2:
                 continue
-            left_obs = [it for it in run if it["side"] > 0]
-            right_obs = [it for it in run if it["side"] < 0]
-            if left_obs and right_obs:
-                maj_side = _pick_parallel_majority_side(left_obs, right_obs, seq_counts.get(fam, (0, 0)))
-                maj_obs = left_obs if maj_side > 0 else right_obs
-                min_obs = right_obs if maj_side > 0 else left_obs
-                maj_cnt = len(maj_obs)
-                min_cnt = len(min_obs)
-                maj_lbl = "Left (+Y)" if maj_side > 0 else "Right (-Y)"
-                target_side = maj_side if _has_forward_valid_item(maj_obs) else (
-                    -maj_side if _has_forward_valid_item(run) else maj_side
-                )
+            idxs_sorted = sorted(idxs, key=lambda k: (items[k]["frame"], items[k]["obj_idx"]))
+            for pos in range(1, len(idxs_sorted)):
+                ia = idxs_sorted[pos - 1]
+                ib = idxs_sorted[pos]
+                fa = items[ia]["frame"]
+                fb = items[ib]["frame"]
+                frame_gap = fb - fa
+                if 0 < frame_gap <= 3:
+                    scene_dyaw = abs(_estimate_scene_dyaw(fa, fb, frame_rigid_yaws, valid_tid))
+                    if scene_dyaw < 45.0:
+                        union(ia, ib)
 
-                for it in run:
-                    if it["obj_key"] not in split_frame_keys:
-                        desired_signs[it["obj_key"]] = target_side
+        comp_buckets = {}
+        for idx in range(n_items):
+            comp_buckets.setdefault(find(idx), []).append(items[idx])
 
-                if _has_forward_valid_item(maj_obs):
-                    for it in maj_obs:
-                        if it["obj_key"] not in split_frame_keys and it["obj_key"] not in flagged_keys:
-                            exempt_keys.add(it["obj_key"])
+        fam_seq_lr = tuple(seq_counts.get(fam, (0, 0)))
+        for comp_items in comp_buckets.values():
+            comp_items.sort(key=lambda it: (it["frame"], it["obj_idx"]))
+            left_items = [it for it in comp_items if it["side"] > 0]
+            right_items = [it for it in comp_items if it["side"] < 0]
 
-                for it in min_obs:
-                    if it["obj_key"] in split_frame_keys or it["obj_key"] in flagged_keys:
-                        continue
-                    side_lbl = "Left" if it["side"] > 0 else "Right"
-                    flagged_keys.add(it["obj_key"])
-                    violations.append({
-                        **it,
-                        "message": (
-                            f"[{it['sub_norm']}] parallel heading {it['yaw_deg']:.1f}° ({side_lbl}) "
-                            f"≠ track majority {maj_lbl} ({maj_cnt} vs {min_cnt} fr)"
-                        ),
-                    })
-            elif _has_forward_valid_item(run):
-                uni_side = run[0]["side"]
-                for it in run:
-                    if it["obj_key"] not in split_frame_keys and it["obj_key"] not in flagged_keys:
+            if left_items and right_items:
+                maj_side = _pick_parallel_majority_side(left_items, right_items, fam_seq_lr)
+                maj_items = left_items if maj_side > 0 else right_items
+                min_items = right_items if maj_side > 0 else left_items
+                maj_has_fwd = _has_forward_valid_item(maj_items)
+                if maj_has_fwd:
+                    target_side = maj_side
+                elif _has_forward_valid_item(comp_items):
+                    target_side = -maj_side
+                else:
+                    # Neither side has <=90.5°; flipping the majority produces the largest forward-valid group.
+                    target_side = -maj_side
+
+                for it in comp_items:
+                    desired_signs[it["obj_key"]] = target_side
+                    frame_fam_majority[(it["frame"], fam)] = target_side
+
+                if maj_has_fwd:
+                    for it in maj_items:
                         exempt_keys.add(it["obj_key"])
-                        desired_signs.setdefault(it["obj_key"], uni_side)
 
+                frame_side_counts = {}
+                for it in comp_items:
+                    fc = frame_side_counts.setdefault(it["frame"], [0, 0])
+                    fc[0 if it["side"] > 0 else 1] += 1
+
+                maj_lbl = "Left (+Y)" if maj_side > 0 else "Right (-Y)"
+                comp_maj_cnt = len(maj_items)
+                comp_min_cnt = len(min_items)
+                for it in min_items:
+                    side_lbl = "Left" if it["side"] > 0 else "Right"
+                    fl, fr = frame_side_counts[it["frame"]]
+                    if fl > 0 and fr > 0:
+                        f_maj = fl if maj_side > 0 else fr
+                        f_min = fr if maj_side > 0 else fl
+                        msg = (
+                            f"[{it['sub_norm']}] parallel heading {it['yaw_deg']:.1f}° ({side_lbl}) "
+                            f"≠ majority {maj_lbl} ({f_maj} vs {f_min})"
+                        )
+                    else:
+                        msg = (
+                            f"[{it['sub_norm']}] parallel heading {it['yaw_deg']:.1f}° ({side_lbl}) "
+                            f"≠ track majority {maj_lbl} ({comp_maj_cnt} vs {comp_min_cnt} obs)"
+                        )
+                    violations.append({**it, "message": msg})
+
+                components_out.append({
+                    "fam": fam,
+                    "seq_lr": fam_seq_lr,
+                    "items": comp_items,
+                    "target_side": target_side,
+                })
+            else:
+                uni_side = comp_items[0]["side"]
+                has_fwd = _has_forward_valid_item(comp_items)
+                target_side = uni_side if has_fwd else -uni_side
+                for it in comp_items:
+                    if has_fwd:
+                        exempt_keys.add(it["obj_key"])
+                    desired_signs[it["obj_key"]] = target_side
+                    frame_fam_majority[(it["frame"], fam)] = target_side
+                components_out.append({
+                    "fam": fam,
+                    "seq_lr": fam_seq_lr,
+                    "items": comp_items,
+                    "target_side": target_side,
+                })
+
+    if return_components:
+        return exempt_keys, violations, desired_signs, frame_fam_majority, components_out
     return exempt_keys, violations, desired_signs, frame_fam_majority
+
+
+def compute_parallel_plan_with_components(frames, aliases, hybrid_track_modes=None, pillar_track_modes=None):
+    """Return `(desired_signs, frame_fam_majority, components)` for multi-pass Auto-Fix planning."""
+    if hybrid_track_modes is None:
+        hybrid_track_modes = _compute_hybrid_track_modes(frames, aliases, HYBRID_SQUARE_TRACKING_SUBS)
+    if pillar_track_modes is None:
+        pillar_track_modes = _compute_hybrid_track_modes(frames, aliases, PILLAR_HEADING_SUBS)
+    _exempt, _violations, desired_signs, frame_fam_majority, components = _build_parallel_consistency_plan(
+        frames, aliases, hybrid_track_modes, pillar_track_modes, return_components=True
+    )
+    return desired_signs, frame_fam_majority, components
 
 
 def compute_parallel_plan_for_autofix(frames, aliases, hybrid_track_modes=None, pillar_track_modes=None):

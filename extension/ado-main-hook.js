@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const HOOK_VER = '1.0.29';
+  const HOOK_VER = '1.0.31';
   if (window.__CVC_ADO_MAIN_HOOK_VER__ === HOOK_VER) return;
   if (typeof window.__CVC_ADO_MAIN_HOOK_CLEANUP__ === 'function') {
     try { window.__CVC_ADO_MAIN_HOOK_CLEANUP__(); } catch {}
@@ -878,6 +878,20 @@
           const updatedSeq = curSeqName || readHeaderSequenceName();
           if (updatedSeq) lastSeenSeqName = updatedSeq;
 
+          if (tick.sawHistoryClear) {
+            if (document.documentElement.dataset.cvcSmartFocus !== '0') {
+              for (const tile of document.querySelectorAll('main div.touch-none.overflow-hidden')) {
+                const hooks = findCameraTileZoomHooks(tile);
+                if (hooks && hooks.refW) {
+                  hooks.refW.current = null;
+                }
+              }
+            }
+            window.dispatchEvent(new CustomEvent('cvc-frame-switched', {
+              detail: { seqName: updatedSeq },
+            }));
+          }
+
           const keepFocus = document.documentElement.dataset.cvcKeepFocusOnSave !== '0';
           if (
             keepFocus &&
@@ -975,7 +989,41 @@
         annStore.subscribe(() => scheduleEmitSimplifyState());
       }
       if (typeof annStore.subscribeChanges === 'function') {
-        annStore.subscribeChanges(() => scheduleEmitSimplifyState());
+        annStore.subscribeChanges((events) => {
+          scheduleEmitSimplifyState();
+          if (document.documentElement.dataset.cvcSmartFocus === '0' || !isAdoFollowSelectionOn()) return;
+          if (!Array.isArray(events) || events.length === 0) return;
+          const selIds = readSelectedIds(selStore);
+          if (selIds.length !== 1) return;
+          const selId = selIds[0];
+          const movedSel = events.some((ev) => (
+            ev &&
+            ev.type === 'updated' &&
+            !ev.transient &&
+            ev.id === selId &&
+            Array.isArray(ev.changedFields) &&
+            ev.changedFields.includes('points')
+          ));
+          if (!movedSel) return;
+          queueMicrotask(() => {
+            if (document.documentElement.dataset.cvcSmartFocus === '0' || !isAdoFollowSelectionOn()) return;
+            const liveSel = readSelectedIds(selStore);
+            if (liveSel.length !== 1 || liveSel[0] !== selId) return;
+            const item = hasAnnotation(annStore, selId) ? annStore.getById(selId) : null;
+            const livePos = item ? computeCuboidPositionFromPoints(item.points) : null;
+            if (!livePos) return;
+            const fitFn = eng.__cvcOrigFitToBounds || eng.fitToBounds;
+            if (typeof fitFn !== 'function') return;
+            const pose = typeof eng.getViewPose === 'function' ? eng.getViewPose() : null;
+            const curTarget = pose && Array.isArray(pose.target) ? pose.target : null;
+            const dist = curTarget && curTarget.length >= 3
+              ? Math.hypot(livePos[0] - curTarget[0], livePos[1] - curTarget[1], livePos[2] - curTarget[2])
+              : Infinity;
+            if (dist > 0.05) {
+              fitFn.call(eng, { min: livePos, max: livePos });
+            }
+          });
+        });
       }
     }
 
@@ -1031,6 +1079,100 @@
     } catch {
       return null;
     }
+  }
+
+  function computeCuboidPositionFromPoints(pts) {
+    if (!Array.isArray(pts) || pts.length !== 8) return null;
+    for (let i = 0; i < 8; i++) {
+      const p = pts[i];
+      if (!Array.isArray(p) || p.length < 3 || !Number.isFinite(p[0]) || !Number.isFinite(p[1]) || !Number.isFinite(p[2])) {
+        return null;
+      }
+    }
+    const avg2 = (a, b) => [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, (a[2] + b[2]) * 0.5];
+    const backMid = avg2(pts[0], pts[2]);
+    const frontMid = avg2(pts[4], pts[6]);
+    return avg2(backMid, frontMid);
+  }
+
+  function isAdoFollowSelectionOn() {
+    try {
+      const raw = window.localStorage && window.localStorage.getItem('ado-settings');
+      if (!raw) return false;
+      const parsed = JSON.parse(raw);
+      return Boolean(parsed && parsed.state && parsed.state.followSelection === true);
+    } catch {
+      return false;
+    }
+  }
+
+  function resolveLiveBoundsForFitToBounds(eng, bounds) {
+    if (document.documentElement.dataset.cvcSmartFocus === '0') return bounds;
+    if (!bounds || typeof bounds !== 'object') return bounds;
+    const bMin = bounds.min;
+    const bMax = bounds.max;
+    if (!Array.isArray(bMin) || !Array.isArray(bMax) || bMin.length < 3 || bMax.length < 3) return bounds;
+    if (![bMin[0], bMin[1], bMin[2], bMax[0], bMax[1], bMax[2]].every(Number.isFinite)) return bounds;
+
+    const spanX = Math.abs(bMax[0] - bMin[0]);
+    const spanY = Math.abs(bMax[1] - bMin[1]);
+    const spanZ = Math.abs(bMax[2] - bMin[2]);
+    const isPointBound = spanX < 1e-6 && spanY < 1e-6 && spanZ < 1e-6;
+    const isBoxBound = !isPointBound && spanZ < 1e-4 && Math.abs(spanX - spanY) < 1e-4 && spanX > 0;
+    if (!isPointBound && !isBoxBound) return bounds;
+
+    if (!eng || !eng.annotationStore) return bounds;
+    const cx = (bMin[0] + bMax[0]) * 0.5;
+    const cy = (bMin[1] + bMax[1]) * 0.5;
+    const cz = (bMin[2] + bMax[2]) * 0.5;
+
+    const candidates = [];
+    const selIds = eng.selectionStore ? readSelectedIds(eng.selectionStore) : [];
+    if (selIds.length === 1 && typeof eng.annotationStore.getById === 'function') {
+      const selItem = eng.annotationStore.getById(selIds[0]);
+      if (selItem) candidates.push(selItem);
+    }
+    if (typeof eng.annotationStore.getAll === 'function') {
+      const all = eng.annotationStore.getAll();
+      if (Array.isArray(all)) {
+        for (const item of all) {
+          if (item && (!candidates[0] || item.id !== candidates[0].id)) candidates.push(item);
+        }
+      }
+    }
+
+    for (const item of candidates) {
+      const loc = item && item.meta && item.meta.pose_in_lidar && item.meta.pose_in_lidar.location;
+      if (!Array.isArray(loc) || loc.length < 3) continue;
+      if (!Number.isFinite(loc[0]) || !Number.isFinite(loc[1]) || !Number.isFinite(loc[2])) continue;
+
+      let matched = false;
+      if (isPointBound) {
+        matched = Math.hypot(cx - loc[0], cy - loc[1], cz - loc[2]) < 1e-4;
+      } else {
+        const h = Number(item.meta && item.meta.height);
+        const halfH = Number.isFinite(h) ? h * 0.5 : 0;
+        matched = Math.hypot(cx - loc[0], cy - loc[1]) < 1e-4 && Math.abs(cz - (loc[2] + halfH)) < 0.05;
+      }
+      if (!matched) continue;
+
+      const live = computeCuboidPositionFromPoints(item.points);
+      if (!live) continue;
+      const dx = live[0] - loc[0];
+      const dy = live[1] - loc[1];
+      const dz = live[2] - loc[2];
+      if (Math.hypot(dx, dy, dz) <= 1e-4) return bounds;
+
+      if (isPointBound) {
+        return { min: [live[0], live[1], live[2]], max: [live[0], live[1], live[2]] };
+      }
+      return {
+        min: [bMin[0] + dx, bMin[1] + dy, bMin[2] + dz],
+        max: [bMax[0] + dx, bMax[1] + dy, bMax[2] + dz],
+      };
+    }
+
+    return bounds;
   }
 
   function computeCuboidSizeFromPoints(pts) {
@@ -1095,6 +1237,16 @@
     }
 
     ensureSelectionHooks(eng);
+
+    if (!eng.__cvcFitHooked && typeof eng.fitToBounds === 'function') {
+      eng.__cvcFitHooked = true;
+      const origFitToBounds = eng.fitToBounds.bind(eng);
+      eng.__cvcOrigFitToBounds = origFitToBounds;
+      eng.fitToBounds = function (bounds) {
+        const fixed = resolveLiveBoundsForFitToBounds(eng, bounds);
+        return origFitToBounds(fixed);
+      };
+    }
 
     if (!eng.__cvcZHooked) {
       eng.__cvcZHooked = true;
@@ -2221,6 +2373,24 @@
     window.dispatchEvent(new CustomEvent('cvc-sf-restore-camera-zoom-done', {
       detail: { reqId, appliedCount, fallbackLabels },
     }));
+  }, listenOpts(false));
+
+  function resetAllCameraTilesZoom() {
+    const resetState = { scale: 1, pan: { x: 0, y: 0 } };
+    for (const tile of document.querySelectorAll('main div.touch-none.overflow-hidden')) {
+      const hooks = findCameraTileZoomHooks(tile);
+      if (!hooks) continue;
+      const box = measureCameraTileInnerBox(tile);
+      hooks.refW.current = null;
+      if (box) hooks.refT.current = { width: box.width, height: box.height };
+      hooks.refU.current = resetState;
+      hooks.refL.current = resetState;
+      hooks.dispatch(resetState);
+    }
+  }
+
+  window.addEventListener('cvc-sf-reset-camera-zoom', () => {
+    resetAllCameraTilesZoom();
   }, listenOpts(false));
 
   window.__CVC_ADO_MAIN_HOOK_CLEANUP__ = () => {

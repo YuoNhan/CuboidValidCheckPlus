@@ -20,6 +20,7 @@
     sizeUnifyUndo: false,
     sizeWheelAdjust: true,
     marqueeSelect: true,
+    compactToast: true,
   };
 
   const DEFAULT_CAM360 = {
@@ -52,6 +53,7 @@
       sizeUnifyUndo: o.sizeUnifyUndo === true,
       sizeWheelAdjust: o.sizeWheelAdjust !== false,
       marqueeSelect: o.marqueeSelect !== false,
+      compactToast: o.compactToast !== false,
     };
   }
 
@@ -97,6 +99,7 @@
     const unifyUndoEl = $('optSizeUnifyUndo');
     const sizeWheelEl = $('optSizeWheelAdjust');
     const marqueeEl = $('optMarqueeSelect');
+    const compactToastEl = $('optCompactToast');
     if (smartEl) smartEl.checked = betterOpts.smartFocus;
     if (bCreateEl) bCreateEl.checked = betterOpts.bClickCreate;
     if (dblEditEl) dblEditEl.checked = betterOpts.doubleClickEdit;
@@ -110,6 +113,7 @@
     if (unifyUndoEl) unifyUndoEl.checked = betterOpts.sizeUnifyUndo;
     if (sizeWheelEl) sizeWheelEl.checked = betterOpts.sizeWheelAdjust;
     if (marqueeEl) marqueeEl.checked = betterOpts.marqueeSelect;
+    if (compactToastEl) compactToastEl.checked = betterOpts.compactToast;
 
     const activeCount = [
       betterOpts.smartFocus,
@@ -124,10 +128,11 @@
       betterOpts.sizeUnifyUndo,
       betterOpts.sizeWheelAdjust,
       betterOpts.marqueeSelect,
+      betterOpts.compactToast,
     ].filter(Boolean).length;
     const badgeEl = $('betterBadge');
     if (badgeEl) {
-      badgeEl.textContent = activeCount > 0 ? `${activeCount}/12 ON` : 'OFF';
+      badgeEl.textContent = activeCount > 0 ? `${activeCount}/13 ON` : 'OFF';
       badgeEl.classList.toggle('badge-on', activeCount > 0);
       badgeEl.classList.toggle('badge-off', activeCount === 0);
     }
@@ -272,7 +277,7 @@
   document.addEventListener('DOMContentLoaded', () => {
     const verEl = $('extVersionLbl');
     if (verEl && chrome.runtime && chrome.runtime.getManifest) {
-      verEl.textContent = `v${chrome.runtime.getManifest().version || '1.0.29'}`;
+      verEl.textContent = `v${chrome.runtime.getManifest().version || '1.0.31'}`;
     }
 
     wireAccordions();
@@ -376,6 +381,12 @@
 
     $('optMarqueeSelect').addEventListener('change', (e) => {
       betterOpts.marqueeSelect = Boolean(e.target.checked);
+      renderBetter();
+      saveBetterAndApply();
+    });
+
+    $('optCompactToast').addEventListener('change', (e) => {
+      betterOpts.compactToast = Boolean(e.target.checked);
       renderBetter();
       saveBetterAndApply();
     });

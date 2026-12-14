@@ -224,6 +224,115 @@ def natural_sort_key(file_name: str):
     ]
 
 
+def wrap_rad(rad: float) -> float:
+    """Wrap angle in radians into (-pi, pi]."""
+    x = rad % (2.0 * math.pi)
+    if x > math.pi:
+        x -= 2.0 * math.pi
+    elif x <= -math.pi:
+        x += 2.0 * math.pi
+    return x
+
+
+def qmul(a, b):
+    """Multiply two quaternions `[x, y, z, w]`."""
+    ax, ay, az, aw = a
+    bx, by, bz, bw = b
+    return [
+        aw * bx + ax * bw + ay * bz - az * by,
+        aw * by - ax * bz + ay * bw + az * bx,
+        aw * bz + ax * by - ay * bx + az * bw,
+        aw * bw - ax * bx - ay * by - az * bz,
+    ]
+
+
+def qconj(q):
+    """Conjugate (inverse for unit quaternion) `[x, y, z, w]`."""
+    return [-q[0], -q[1], -q[2], q[3]]
+
+
+def qnorm(q):
+    """Normalize a quaternion `[x, y, z, w]` to unit length."""
+    n = math.hypot(q[0], q[1], q[2], q[3])
+    if n < 1e-12:
+        return [0.0, 0.0, 0.0, 1.0]
+    return [q[0] / n, q[1] / n, q[2] / n, q[3] / n]
+
+
+def qz(theta: float):
+    """Quaternion representing rotation by `theta` radians around local Z."""
+    return [0.0, 0.0, math.sin(theta / 2.0), math.cos(theta / 2.0)]
+
+
+def _q_axis(axis_ch: str, angle: float):
+    h = angle * 0.5
+    s, c = math.sin(h), math.cos(h)
+    a = axis_ch.lower()
+    if a == "x":
+        return [s, 0.0, 0.0, c]
+    if a == "y":
+        return [0.0, s, 0.0, c]
+    return [0.0, 0.0, s, c]
+
+
+def quat_to_euler(q, order: str = "EXYZ"):
+    """Convert unit quaternion `[x, y, z, w]` to Euler triplet matching ToolOrg's Euler order."""
+    extrinsic = str(order or "EXYZ")[0].upper() == "E"
+    axes = str(order or "EXYZ")[1:].lower()
+    if len(axes) < 3:
+        axes = "xyz"
+    if not extrinsic:
+        axes = axes[::-1]
+    s = ord(axes[0]) - 120
+    r = ord(axes[1]) - 120
+    o = ord(axes[2]) - 120
+    c = s == o
+    if c:
+        o = 3 - s - r
+    u = int((s - r) * (r - o) * (o - s) // 2)
+    if c:
+        f, p, h, y = q[3], q[s], q[r], q[o] * u
+    else:
+        f, p, h, y = q[3] - q[r], q[s] + q[o] * u, q[r] + q[3], q[o] * u - q[s]
+    g = 0 if extrinsic else 2
+    v = 2 if extrinsic else 0
+    w = [0.0, 0.0, 0.0]
+    w[1] = 2.0 * math.atan2(math.hypot(h, y), math.hypot(f, p))
+    if abs(w[1]) <= 1e-7:
+        state = 1
+    elif abs(w[1] - math.pi) <= 1e-7:
+        state = 2
+    else:
+        state = 0
+    b = math.atan2(p, f)
+    t_ang = math.atan2(y, h)
+    if state == 0:
+        w[g] = b - t_ang
+        w[v] = b + t_ang
+    else:
+        w[2] = 0.0
+        w[0] = (2.0 * b) if state == 1 else (2.0 * t_ang * (-1.0 if extrinsic else 1.0))
+    if not c:
+        w[v] *= u
+        w[1] -= math.pi / 2.0
+    return [wrap_rad(a) for a in w]
+
+
+def euler_to_quat(angles, order: str = "EXYZ"):
+    """Convert Euler triplet `[a0, a1, a2]` to unit quaternion `[x, y, z, w]` (inverse of `quat_to_euler`)."""
+    raw = str(order or "EXYZ").upper()
+    extrinsic = raw[0] != "I"
+    axes = raw[1:4] if (len(raw) >= 4 and raw[0] in ("E", "I")) else raw[:3]
+    if len(axes) < 3:
+        axes = "XYZ"
+    q0 = _q_axis(axes[0], float(angles[0]))
+    q1 = _q_axis(axes[1], float(angles[1]))
+    q2 = _q_axis(axes[2], float(angles[2]))
+    if extrinsic:
+        return qnorm(qmul(q2, qmul(q1, q0)))
+    return qnorm(qmul(q0, qmul(q1, q2)))
+
+
 def qrot(q, v):
     """Rotate 3D vector `v` by quaternion `q = [x, y, z, w]`."""
     tx, ty, tz = q[0], q[1], q[2]

@@ -9,7 +9,7 @@
   const STORAGE_KEY = 'cvc_better_opts';
   const ZFILTER_STORAGE_KEY = 'cvc_saved_zfilter';
   const UNIFY_UNDO_MIGRATION_KEY = 'cvc_unify_undo_default_off_v26';
-  const MAIN_HOOK_VER = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.0.29';
+  const MAIN_HOOK_VER = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.0.31';
   const {
     isIn2DBoxMode,
     normalizeSavedZ,
@@ -31,6 +31,7 @@
     sizeUnifyUndo: false,
     sizeWheelAdjust: true,
     marqueeSelect: true,
+    compactToast: true,
   };
   const ZFILTER_ROW_HINTS = ['height (z) filter', '높이(z) 필터'];
   const ZRANGE_HINTS = ['height range', '높이 범위'];
@@ -51,6 +52,9 @@
   // Smart Focus state
   let heldLabels = null;
   let heldSeqName = '';
+  let heldFrameText = '';
+  let preservedZoomActive = false;
+  let preservedZoomFrameKey = '';
   let holdToken = 0;
   let stripObserver = null;
   let seqCheckTimer = null;
@@ -127,6 +131,8 @@
     document.documentElement.dataset.cvcSizeUnifyUndo = opts.sizeUnifyUndo ? '1' : '0';
     document.documentElement.dataset.cvcSizeWheelAdjust = opts.sizeWheelAdjust ? '1' : '0';
     document.documentElement.dataset.cvcMarqueeSelect = opts.marqueeSelect ? '1' : '0';
+    document.documentElement.dataset.cvcCompactToast = opts.compactToast ? '1' : '0';
+    ensureStyles();
     syncBCreateState();
   }
 
@@ -145,10 +151,9 @@
       sizeUnifyUndo: o.sizeUnifyUndo === true,
       sizeWheelAdjust: o.sizeWheelAdjust !== false,
       marqueeSelect: o.marqueeSelect !== false,
+      compactToast: o.compactToast !== false,
     };
   }
-
-  syncMainHookFlags();
 
   function ensureStyles() {
     if (styleEl && styleEl.isConnected) return;
@@ -450,9 +455,57 @@
         background: rgba(244, 63, 94, 0.75);
         color: #fff;
       }
+      html[data-cvc-compact-toast="1"] [data-sonner-toaster][data-y-position="top"][data-x-position="center"] [data-sonner-toast] {
+        padding: 6px 12px !important;
+        min-height: 30px !important;
+        max-height: 38px !important;
+        align-items: center !important;
+        gap: 6px !important;
+        width: min(560px, calc(100vw - 32px)) !important;
+        pointer-events: auto !important;
+        overflow: hidden !important;
+      }
+      html[data-cvc-compact-toast="1"] [data-sonner-toaster][data-y-position="top"][data-x-position="center"] [data-sonner-toast] [data-icon] {
+        align-self: center !important;
+        flex-shrink: 0 !important;
+      }
+      html[data-cvc-compact-toast="1"] [data-sonner-toaster][data-y-position="top"][data-x-position="center"] [data-sonner-toast] [data-content] {
+        flex: 1 1 auto !important;
+        min-width: 0 !important;
+        max-height: 22px !important;
+        overflow-y: auto !important;
+        overflow-x: hidden !important;
+        overscroll-behavior: contain !important;
+        gap: 2px !important;
+        padding-right: 4px !important;
+        touch-action: pan-y !important;
+        scrollbar-width: thin !important;
+        scrollbar-color: rgba(148, 163, 184, 0.55) transparent !important;
+      }
+      html[data-cvc-compact-toast="1"] [data-sonner-toaster][data-y-position="top"][data-x-position="center"] [data-sonner-toast] [data-content]::-webkit-scrollbar {
+        width: 4px;
+      }
+      html[data-cvc-compact-toast="1"] [data-sonner-toaster][data-y-position="top"][data-x-position="center"] [data-sonner-toast] [data-content]::-webkit-scrollbar-thumb {
+        background: rgba(148, 163, 184, 0.55);
+        border-radius: 999px;
+      }
+      html[data-cvc-compact-toast="1"] [data-sonner-toaster][data-y-position="top"][data-x-position="center"] [data-sonner-toast] [data-title] {
+        font-size: 12px !important;
+        line-height: 1.35 !important;
+        white-space: pre-wrap !important;
+        word-break: break-word !important;
+      }
+      html[data-cvc-compact-toast="1"] [data-sonner-toaster][data-y-position="top"][data-x-position="center"] [data-sonner-toast] [data-description] {
+        font-size: 11.5px !important;
+        line-height: 1.35 !important;
+        white-space: pre-wrap !important;
+        word-break: break-word !important;
+      }
     `;
     (document.head || document.documentElement).appendChild(styleEl);
   }
+
+  syncMainHookFlags();
 
   function ensureMarqueeBox() {
     ensureStyles();
@@ -999,10 +1052,12 @@
       });
     }
 
+    const stNow = D.readAdoState();
     return {
       visibleLabels,
       zoomedViews,
-      seqName: D.readAdoState().sequenceName || '',
+      seqName: stNow.sequenceName || '',
+      frameText: stNow.frameText || '',
     };
   }
 
@@ -1069,15 +1124,40 @@
     stripObserver.observe(strip, { childList: true });
     seqCheckTimer = setInterval(() => {
       if (document.hidden) return;
-      if (!heldLabels) {
+      if (!heldLabels && !preservedZoomActive) {
         stopStripObserver();
         return;
       }
-      const seqNow = D.readAdoState().sequenceName || '';
-      if (heldSeqName && seqNow !== heldSeqName) {
-        releaseHold();
+      handleFrameOrSequenceChange();
+    }, 1000);
+  }
+
+  function currentFrameKey() {
+    const st = D.readAdoState();
+    return `${st.sequenceName || ''}::${st.frameText || ''}`;
+  }
+
+  function handleFrameOrSequenceChange() {
+    if (!heldLabels && !preservedZoomActive) return;
+    const st = D.readAdoState();
+    const seqChanged = Boolean(heldSeqName && st.sequenceName && st.sequenceName !== heldSeqName);
+    const frameChanged = Boolean(heldFrameText && st.frameText && st.frameText !== heldFrameText);
+    if (heldLabels && (seqChanged || frameChanged)) {
+      releaseHold();
+      if (D.readAdoFollowSetting() !== true) {
+        ensureMainHookLoaded();
+        window.dispatchEvent(new CustomEvent('cvc-sf-reset-camera-zoom'));
       }
-    }, 1500);
+      return;
+    }
+    if (preservedZoomActive && preservedZoomFrameKey && currentFrameKey() !== preservedZoomFrameKey) {
+      preservedZoomActive = false;
+      preservedZoomFrameKey = '';
+      if (D.readAdoFollowSetting() !== true) {
+        ensureMainHookLoaded();
+        window.dispatchEvent(new CustomEvent('cvc-sf-reset-camera-zoom'));
+      }
+    }
   }
 
   function releaseHold() {
@@ -1085,6 +1165,9 @@
     stopStripObserver();
     heldLabels = null;
     heldSeqName = '';
+    heldFrameText = '';
+    preservedZoomActive = false;
+    preservedZoomFrameKey = '';
 
     const hiddenEls = document.querySelectorAll('[data-cvc-sf-hidden="1"]');
     const hadHidden = hiddenEls.length > 0;
@@ -1168,6 +1251,9 @@
     const startedAt = Date.now();
     heldLabels = snapshot.visibleLabels.size > 0 ? new Set(snapshot.visibleLabels) : null;
     heldSeqName = snapshot.seqName || '';
+    heldFrameText = snapshot.frameText || D.readAdoState().frameText || '';
+    preservedZoomActive = false;
+    preservedZoomFrameKey = '';
     if (heldLabels) {
       startStripObserver();
       applyHiddenMask();
@@ -1236,6 +1322,10 @@
           }
         }
       }
+      if (myToken === holdToken && D.readAdoFollowSetting() !== true) {
+        preservedZoomActive = true;
+        preservedZoomFrameKey = currentFrameKey();
+      }
     }
 
     // 4. If all cameras were already visible (nothing hidden), release strip lock while keeping restored zoom
@@ -1245,6 +1335,7 @@
         stopStripObserver();
         heldLabels = null;
         heldSeqName = '';
+        heldFrameText = '';
         hidePill();
       }
     }
@@ -1992,6 +2083,10 @@
     }
   });
 
+  window.addEventListener('cvc-frame-switched', () => {
+    window.setTimeout(handleFrameOrSequenceChange, 30);
+  });
+
   window.addEventListener('cvc-lidar-marquee-result', (ev) => {
     const d = (ev && ev.detail) || {};
     marqueeSelectedCount = Number(d.count) || 0;
@@ -2006,6 +2101,7 @@
       marqueeSelectedCount = ev.detail.selectedCount;
       repositionMarqueePill();
     }
+    handleFrameOrSequenceChange();
   });
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
@@ -2115,6 +2211,20 @@
       activeRightPress = null;
     }
   }, true);
+
+  window.addEventListener('wheel', (e) => {
+    if (!opts.compactToast) return;
+    const toast = e.target && e.target.closest
+      ? e.target.closest('[data-sonner-toaster][data-y-position="top"][data-x-position="center"] [data-sonner-toast]')
+      : null;
+    if (!toast) return;
+    const scroller = toast.querySelector('[data-content]') || toast;
+    if (scroller.scrollHeight > scroller.clientHeight + 1 && e.deltaY) {
+      scroller.scrollTop += e.deltaY;
+      e.preventDefault();
+    }
+    e.stopPropagation();
+  }, { capture: true, passive: false });
 
   window.addEventListener('contextmenu', (e) => {
     if (!isLidarOrSectionCanvas(e.target)) return;

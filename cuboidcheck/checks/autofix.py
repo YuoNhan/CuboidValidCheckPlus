@@ -20,10 +20,16 @@ from .common import (
     extract_object_list,
     find_calibration_entries as _find_calibration_entries,
     natural_sort_key,
+    qconj as _qconj,
+    qmul as _qmul,
+    qnorm as _qnorm,
     qrot as _qrot,
+    quat_to_euler as _quat_to_euler,
+    qz as _qz,
     resolve_live_files_map,
     safe_float,
     split_frame_files,
+    wrap_rad as _wrap_rad,
 )
 from .ratio import normalize_sub_class
 from .heading import (
@@ -41,9 +47,11 @@ from .heading import (
     TRACKING_HEADING_SUBS,
     _compute_hybrid_track_modes,
     _euler_z_index,
+    _has_forward_valid_item,
     _is_pillar_near_square,
+    _pick_parallel_majority_side,
     _wrap_deg,
-    compute_parallel_plan_for_autofix,
+    compute_parallel_plan_with_components,
     parallel_heading_family,
     parallel_side_from_yaw,
 )
@@ -52,37 +60,6 @@ _FAE = (math.sqrt(0.5), 0.0, 0.0, math.sqrt(0.5))
 _HAE = (-_FAE[0], -_FAE[1], -_FAE[2], _FAE[3])
 _EPS_ANG = 1e-6
 _EPS_DIM = 1e-6
-
-
-def _wrap_rad(rad: float) -> float:
-    x = rad % (2.0 * math.pi)
-    if x > math.pi:
-        x -= 2.0 * math.pi
-    elif x <= -math.pi:
-        x += 2.0 * math.pi
-    return x
-
-
-def _qmul(a, b):
-    ax, ay, az, aw = a
-    bx, by, bz, bw = b
-    return [
-        aw * bx + ax * bw + ay * bz - az * by,
-        aw * by - ax * bz + ay * bw + az * bx,
-        aw * bz + ax * by - ay * bx + az * bw,
-        aw * bw - ax * bx - ay * by - az * bz,
-    ]
-
-
-def _qconj(q):
-    return [-q[0], -q[1], -q[2], q[3]]
-
-
-def _qnorm(q):
-    n = math.hypot(q[0], q[1], q[2], q[3])
-    if n < 1e-12:
-        return [0.0, 0.0, 0.0, 1.0]
-    return [q[0] / n, q[1] / n, q[2] / n, q[3] / n]
 
 
 def _qdot(a, b):
@@ -99,10 +76,6 @@ def _q_align_sign(q, ref):
 
 def _q_pos_w(q):
     return _qneg(q) if q[3] < 0.0 else list(q)
-
-
-def _qz(theta: float):
-    return [0.0, 0.0, math.sin(theta / 2.0), math.cos(theta / 2.0)]
 
 
 def _flat_mat3(rot, default=(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)):
@@ -141,46 +114,6 @@ def _mat3_mul_vec(rot, v):
         m[3] * v[0] + m[4] * v[1] + m[5] * v[2],
         m[6] * v[0] + m[7] * v[1] + m[8] * v[2],
     ]
-
-
-def _quat_to_euler(q, order="EXYZ"):
-    extrinsic = str(order or "EXYZ")[0].upper() == "E"
-    axes = str(order or "EXYZ")[1:].lower()
-    if not extrinsic:
-        axes = axes[::-1]
-    s = ord(axes[0]) - 120
-    r = ord(axes[1]) - 120
-    o = ord(axes[2]) - 120
-    c = s == o
-    if c:
-        o = 3 - s - r
-    u = int((s - r) * (r - o) * (o - s) // 2)
-    if c:
-        f, p, h, y = q[3], q[s], q[r], q[o] * u
-    else:
-        f, p, h, y = q[3] - q[r], q[s] + q[o] * u, q[r] + q[3], q[o] * u - q[s]
-    g = 0 if extrinsic else 2
-    v = 2 if extrinsic else 0
-    w = [0.0, 0.0, 0.0]
-    w[1] = 2.0 * math.atan2(math.hypot(h, y), math.hypot(f, p))
-    if abs(w[1]) <= 1e-7:
-        state = 1
-    elif abs(w[1] - math.pi) <= 1e-7:
-        state = 2
-    else:
-        state = 0
-    b = math.atan2(p, f)
-    t_ang = math.atan2(y, h)
-    if state == 0:
-        w[g] = b - t_ang
-        w[v] = b + t_ang
-    else:
-        w[2] = 0.0
-        w[0] = (2.0 * b) if state == 1 else (2.0 * t_ang * (-1.0 if extrinsic else 1.0))
-    if not c:
-        w[v] *= u
-        w[1] -= math.pi / 2.0
-    return [_wrap_rad(a) for a in w]
 
 
 def _apply_rt(pose, xform):
@@ -263,35 +196,6 @@ def _align_min_angle_rad(quat, target_cfg) -> float:
                 lo, flo = mid, fmid
             best_th = mid
     return _wrap_rad(best_th)
-
-
-def _best_candidate_yaw(pos, quat, target_cfg, local_pt, candidates):
-    """Exact Python port of ToolOrg `s0`: maximize world/target +X for candidates."""
-    if not target_cfg:
-        target_cfg = {
-            "rotation": [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
-            "translation": [0.0, 0.0, 0.0],
-        }
-    rot = target_cfg["rotation"]
-    trans = target_cfg["translation"]
-    base_rot = target_cfg.get("cuboid_base_rotation")
-
-    def score(u):
-        f = _qmul(quat, _qz(u))
-        p = _qrot(f, local_pt)
-        h = [p[0] + pos[0], p[1] + pos[1], p[2] + pos[2]]
-        y = _mat3_mul_vec(rot, h)
-        g = [y[0] + trans[0], y[1] + trans[1], y[2] + trans[2]]
-        return _mat3_mul_vec(base_rot, g)[0] if base_rot else g[0]
-
-    best_u = candidates[0]
-    best_sc = score(best_u)
-    for u in candidates[1:]:
-        sc = score(u)
-        if sc > best_sc:
-            best_sc = sc
-            best_u = u
-    return _wrap_rad(best_u)
 
 
 def _target_head_vec_and_yaw(quat, delta_rad, target_cfg):
@@ -389,7 +293,14 @@ def _choose_rect_candidate(
             else:
                 chosen = max(valid_items, key=lambda it: (round(it["sc_x"], 9), it["head_vec"][1]))
     else:
-        chosen = max(evals, key=lambda it: (round(it["sc_x"], 9), it["head_vec"][1]))
+        chosen = min(
+            evals,
+            key=lambda it: (
+                round(abs(it["yaw_deg"]), 6),
+                -round(it["sc_x"], 9),
+                0 if abs(it["u"]) <= _EPS_ANG else 1,
+            ),
+        )
 
     return chosen["u"], chosen["head_vec"]
 
@@ -461,7 +372,14 @@ def _choose_pillar_square_candidate(quat, target_cfg, prev_head_vec=None):
             else:
                 chosen = max(valid_items, key=lambda it: (round(it["head_vec"][0], 9), it["head_vec"][1]))
     else:
-        chosen = max(evals, key=lambda it: (round(it["head_vec"][0], 9), it["head_vec"][1]))
+        chosen = min(
+            evals,
+            key=lambda it: (
+                round(abs(it["yaw_deg"]), 6),
+                -round(it["head_vec"][0], 9),
+                0 if abs(it["u"]) <= _EPS_ANG else 1,
+            ),
+        )
 
     needs_swap = abs(abs(chosen["u"]) - math.pi / 2.0) < 0.01
     return chosen["u"], chosen["head_vec"], needs_swap
@@ -621,9 +539,7 @@ def align_object_heading(
     if sub_key in CIRCLE_HEADING_SUBS:
         delta_rad = _align_min_angle_rad(ori, l2t)
     elif sub_key in SQUARE_HEADING_SUBS:
-        delta_rad = _best_candidate_yaw(
-            loc, ori, l2t, [new_L / 2.0, 0.0, 0.0], [0.0, math.pi / 2.0, math.pi, 3.0 * math.pi / 2.0]
-        )
+        delta_rad, _, _ = _choose_pillar_square_candidate(ori, l2t, prev_head_vec=prev_head_vec)
     elif sub_key in PILLAR_HEADING_SUBS or sub_key in HYBRID_SQUARE_TRACKING_SUBS:
         is_near_sq = (
             (force_pillar_mode == "pillar_square")
@@ -671,7 +587,22 @@ def align_object_heading(
             new_L, new_W = target_L, target_W
             size_changed = True
 
-    if abs(delta_rad) <= _EPS_ANG and not size_changed:
+    stale_target = False
+    if l2t and abs(delta_rad) <= _EPS_ANG and not size_changed:
+        t_pose = obj.get("pose_in_lidar_target")
+        t_ori = t_pose.get("orientation") if isinstance(t_pose, dict) else None
+        z_idx = _euler_z_index((t_pose or {}).get("order") or l2t.get("order") or "EXYZ")
+        if z_idx < 0:
+            z_idx = 2
+        if not (isinstance(t_ori, (list, tuple)) and len(t_ori) > z_idx and safe_float(t_ori[z_idx]) is not None):
+            stale_target = True
+        else:
+            _exp_vec, exp_yaw_deg = _target_head_vec_and_yaw(ori, 0.0, l2t)
+            stored_yaw_deg = _wrap_deg(math.degrees(float(safe_float(t_ori[z_idx]))))
+            if abs(_wrap_deg(stored_yaw_deg - exp_yaw_deg)) > 0.1:
+                stale_target = True
+
+    if abs(delta_rad) <= _EPS_ANG and not size_changed and not stale_target:
         return obj, False
 
     updated = copy.deepcopy(obj)
@@ -875,16 +806,20 @@ def _apply_object_transform_across_sequence(
     }
 
 
-def _prepare_track_heading_plans(downloaded, target_tids, calib_data, aliases, allowed_subs):
-    """Compute per-track head continuity seeds, pillar modes, synced sizes, and parallel-family majority."""
+def _compute_seeds_and_sync_sizes(
+    numbered_frames,
+    target_tids,
+    calib_data,
+    aliases,
+    allowed_subs,
+    hybrid_modes,
+    pillar_modes,
+):
+    """Compute per-track continuity seeds and unified near-square sizes across full frames."""
     l2t = (calib_data or {}).get("lidar_to_target")
     track_entries = {}
-    numbered_frames = []
 
-    for frame_num, (entry, frame_data, err) in enumerate(downloaded, start=1):
-        if err is not None or not isinstance(frame_data, dict):
-            continue
-        numbered_frames.append((frame_num, frame_data))
+    for _frame_num, frame_data in numbered_frames:
         for obj in extract_object_list(frame_data) or []:
             sub_raw = str(obj.get("sub_class") or "").strip().lower()
             sub_norm = normalize_sub_class(sub_raw, aliases)
@@ -907,27 +842,19 @@ def _prepare_track_heading_plans(downloaded, target_tids, calib_data, aliases, a
                 continue
             track_entries.setdefault(tid_str, []).append({
                 "sub_key": sub_key,
-                "loc": loc,
                 "ori": ori,
                 "length": length,
                 "width": width,
             })
 
-    hybrid_modes = _compute_hybrid_track_modes(numbered_frames, aliases, HYBRID_SQUARE_TRACKING_SUBS)
-    pillar_modes = _compute_hybrid_track_modes(numbered_frames, aliases, PILLAR_HEADING_SUBS)
-    obj_parallel_signs, frame_fam_majority = compute_parallel_plan_for_autofix(
-        numbered_frames,
-        aliases,
-        hybrid_track_modes=hybrid_modes,
-        pillar_track_modes=pillar_modes,
-    )
-
-    track_modes = {}
-    for tid_str, entries in track_entries.items():
-        if any(e["sub_key"] in HYBRID_HEADING_SUBS for e in entries):
-            med_short = statistics.median(min(e["length"], e["width"]) for e in entries)
-            med_long = statistics.median(max(e["length"], e["width"]) for e in entries)
-            track_modes[tid_str] = "pillar_square" if _is_pillar_near_square(med_short, med_long) else "pillar_rect"
+    def _mode_for(tid_str, sub_key):
+        if not tid_str:
+            return None
+        if sub_key in PILLAR_HEADING_SUBS:
+            return pillar_modes.get(tid_str)
+        if sub_key in HYBRID_SQUARE_TRACKING_SUBS:
+            return hybrid_modes.get(tid_str)
+        return None
 
     seeds = {}
     for tid_str, entries in track_entries.items():
@@ -935,7 +862,7 @@ def _prepare_track_heading_plans(downloaded, target_tids, calib_data, aliases, a
             sub_key = e["sub_key"]
             ori = e["ori"]
             length, width = e["length"], e["width"]
-            if sub_key in HYBRID_HEADING_SUBS and track_modes.get(tid_str) == "pillar_square":
+            if _mode_for(tid_str, sub_key) == "pillar_square":
                 candidates = [0.0, math.pi / 2.0, math.pi, -math.pi / 2.0]
                 yaw_tol = SQUARE_YAW_TOL_DEG
             else:
@@ -953,12 +880,14 @@ def _prepare_track_heading_plans(downloaded, target_tids, calib_data, aliases, a
 
     track_sync_size = {}
     for tid_str, entries in track_entries.items():
-        if track_modes.get(tid_str) != "pillar_square" or len(entries) < 2:
+        if not any(_mode_for(tid_str, e["sub_key"]) == "pillar_square" for e in entries) or len(entries) < 2:
             continue
         prev_vec = seeds.get(tid_str)
         out_ls = []
         out_ws = []
         for e in entries:
+            if _mode_for(tid_str, e["sub_key"]) != "pillar_square":
+                continue
             cand_L, cand_W = e["length"], e["width"]
             delta_rad, _, swap_lw = _choose_pillar_square_candidate(e["ori"], l2t, prev_head_vec=prev_vec)
             if swap_lw and abs(cand_L - cand_W) > _EPS_DIM:
@@ -969,17 +898,132 @@ def _prepare_track_heading_plans(downloaded, target_tids, calib_data, aliases, a
             out_ws.append(cand_W)
 
         sync_tol = HEADING_SIZE_SYNC_TOL_M + 1e-9
-        if (max(out_ls) - min(out_ls) > sync_tol) or (max(out_ws) - min(out_ws) > sync_tol):
+        if out_ls and ((max(out_ls) - min(out_ls) > sync_tol) or (max(out_ws) - min(out_ws) > sync_tol)):
             med_L = statistics.median(out_ls)
             med_W = statistics.median(out_ws)
             side = round((med_L + med_W) / 2.0, 4)
             track_sync_size[tid_str] = (side, side)
 
-    return seeds, track_modes, track_sync_size, obj_parallel_signs, frame_fam_majority
+    return seeds, track_sync_size, _mode_for
+
+
+def _simulate_heading_pass(
+    numbered_frames,
+    target_tids,
+    calib_data,
+    aliases,
+    allowed_subs,
+    seeds,
+    mode_for_fn,
+    track_sync_size,
+    obj_parallel_signs,
+    frame_fam_majority,
+):
+    """Run one non-destructive heading alignment pass over original frames in memory."""
+    l2t = (calib_data or {}).get("lidar_to_target")
+    track_head = dict(seeds)
+    sim_frames = []
+    changed_frames = {}
+
+    for frame_num, frame_data in numbered_frames:
+        objs = extract_object_list(frame_data)
+        if objs is None:
+            sim_frames.append((frame_num, frame_data))
+            continue
+
+        frame_changed = False
+        new_objs = []
+        changed_count = 0
+        for obj_idx, obj in enumerate(objs):
+            tid_str = "" if obj.get("tracking_id") is None else str(obj.get("tracking_id")).strip()
+            if tid_str in target_tids:
+                sub_raw = str(obj.get("sub_class") or "").strip().lower()
+                sub_norm = normalize_sub_class(sub_raw, aliases)
+                sub_key = sub_raw if sub_raw in ALL_HEADING_SUBS else sub_norm.lower()
+                fam = parallel_heading_family(sub_key)
+                pref_par = obj_parallel_signs.get((frame_num, obj_idx))
+                if pref_par is None and fam:
+                    pref_par = frame_fam_majority.get((frame_num, fam))
+
+                transformed, changed = align_object_heading(
+                    obj,
+                    calib_data,
+                    aliases,
+                    allowed_subs=allowed_subs,
+                    prev_head_vec=track_head.get(tid_str),
+                    force_pillar_mode=mode_for_fn(tid_str, sub_key),
+                    sync_size=track_sync_size.get(tid_str),
+                    preferred_parallel_sign=pref_par,
+                )
+                ori_out = (transformed.get("pose_in_lidar") or {}).get("orientation")
+                if ori_out and len(ori_out) >= 4:
+                    hvec, _ = _target_head_vec_and_yaw(ori_out, 0.0, l2t)
+                    track_head[tid_str] = hvec
+                if changed:
+                    frame_changed = True
+                    changed_count += 1
+                    new_objs.append(transformed)
+                    continue
+            new_objs.append(obj)
+
+        if frame_changed:
+            new_frame = dict(frame_data)
+            new_frame["object_list"] = new_objs
+            sim_frames.append((frame_num, new_frame))
+            changed_frames[frame_num] = (new_frame, changed_count)
+        else:
+            sim_frames.append((frame_num, frame_data))
+
+    return sim_frames, changed_frames
+
+
+def _resolve_component_target_sides(components, target_tids):
+    """Decide unified (+1/-1) parallel side per component, honoring untouched non-target peers."""
+    obj_signs = {}
+    fam_majority = {}
+    all_targets_aligned = True
+
+    for comp in components:
+        items = comp["items"]
+        fam = comp["fam"]
+        untouched = [it for it in items if it["tid"] not in target_tids]
+        targeted = [it for it in items if it["tid"] in target_tids]
+
+        comp_side = comp["target_side"]
+        if untouched and targeted:
+            u_left = [it for it in untouched if it["side"] > 0]
+            u_right = [it for it in untouched if it["side"] < 0]
+            if u_left and u_right:
+                u_maj = _pick_parallel_majority_side(u_left, u_right, comp["seq_lr"])
+                u_maj_items = u_left if u_maj > 0 else u_right
+                if _has_forward_valid_item(u_maj_items):
+                    comp_side = u_maj
+                elif _has_forward_valid_item(untouched):
+                    comp_side = -u_maj
+            else:
+                u_side = untouched[0]["side"]
+                can_target_validate_u = any(
+                    (it["side"] == u_side and abs(it["yaw_deg"]) <= RECT_YAW_TOL_DEG)
+                    or (it["side"] != u_side and (180.0 - abs(it["yaw_deg"])) <= RECT_YAW_TOL_DEG)
+                    for it in targeted
+                )
+                if _has_forward_valid_item(untouched) or can_target_validate_u or not any(
+                    abs(it["yaw_deg"]) <= RECT_YAW_TOL_DEG for it in targeted
+                ):
+                    comp_side = u_side
+
+        for it in items:
+            obj_signs[it["obj_key"]] = comp_side
+            fam_majority[(it["frame"], fam)] = comp_side
+        for it in targeted:
+            if it["side"] != comp_side:
+                all_targets_aligned = False
+
+    return obj_signs, fam_majority, all_targets_aligned
 
 
 def fix_heading_across_sequence(client, raw_file_item, tracking_ids, aliases=None, scope="tracking"):
-    """Apply ToolOrg/Pillar heading alignment across all Bridge annotation frames for selected tracking IDs."""
+    """Apply multi-pass ToolOrg/Pillar/Parallel heading alignment across all Bridge annotation frames."""
     from ..bridge import BridgeError
 
     resolved_aliases = {} if aliases is None else aliases
@@ -991,15 +1035,10 @@ def fix_heading_across_sequence(client, raw_file_item, tracking_ids, aliases=Non
     else:
         allowed_subs = TRACKING_HEADING_SUBS
 
-    state = {
-        "calib": None,
-        "track_head": {},
-        "track_mode": {},
-        "track_sync_size": {},
-        "obj_parallel_signs": {},
-        "frame_fam_majority": {},
-        "current_frame_num": 0,
-    }
+    target_tids = {str(t).strip() for t in (tracking_ids or []) if str(t).strip() != ""}
+    if not target_tids:
+        raise ValueError("Please select at least one tracking ID to align.")
+
     seq_info = {"seq_name": "", "seq_id": ""}
     if isinstance(raw_file_item, dict):
         rd = raw_file_item.get("data")
@@ -1015,88 +1054,121 @@ def fix_heading_across_sequence(client, raw_file_item, tracking_ids, aliases=Non
         elif raw_file_item.get("name"):
             seq_info["seq_name"] = str(raw_file_item.get("name")).strip()
 
-    def _build_transform(files):
-        calib_files = _find_calibration_entries(files)
-        if not calib_files:
-            avail = sorted(
-                str(k)
-                for k, v in (files or {}).items()
-                if isinstance(v, list) and len(v) > 0
-            )
-            avail_keys = ", ".join(avail) if avail else "none"
-            s_name = seq_info["seq_name"] or "unknown"
-            s_id = seq_info["seq_id"]
-            seq_label = f"{s_name} ({s_id})" if (s_id and s_id != s_name) else s_name
-            raise ValueError(
-                f"CALIBRATION file is missing on Bridge for sequence {seq_label} "
-                f"(available groups: {avail_keys}); heading auto-fix aborted to avoid "
-                f"desyncing 2D camera bboxes and target poses."
-            )
-        try:
-            calib_data = client.read_json(calib_files[0]["fileId"])
-        except BridgeError as exc:
-            raise ValueError(
-                f"Failed to read CALIBRATION file from Bridge ({exc}); heading auto-fix aborted to avoid desyncing 2D camera bboxes and target poses."
-            ) from exc
-        if not isinstance(calib_data, dict):
-            raise ValueError(
-                "CALIBRATION JSON is invalid on Bridge for this sequence; heading auto-fix aborted."
-            )
-        state["calib"] = calib_data
-        l2t = calib_data.get("lidar_to_target")
-
-        def _transform(obj, obj_idx=0):
-            tid_str = "" if obj.get("tracking_id") is None else str(obj.get("tracking_id")).strip()
-            prev_vec = state["track_head"].get(tid_str) if tid_str else None
-            pref_par = state["obj_parallel_signs"].get((state["current_frame_num"], obj_idx))
-            if pref_par is None:
-                sub_raw = str(obj.get("sub_class") or "").strip().lower()
-                sub_norm = normalize_sub_class(sub_raw, resolved_aliases)
-                sub_key = sub_raw if sub_raw in ALL_HEADING_SUBS else sub_norm.lower()
-                fam = parallel_heading_family(sub_key)
-                if fam:
-                    pref_par = state["frame_fam_majority"].get((state["current_frame_num"], fam))
-            transformed, changed = align_object_heading(
-                obj,
-                calib_data,
-                resolved_aliases,
-                allowed_subs=allowed_subs,
-                prev_head_vec=prev_vec,
-                force_pillar_mode=state["track_mode"].get(tid_str) if tid_str else None,
-                sync_size=state["track_sync_size"].get(tid_str) if tid_str else None,
-                preferred_parallel_sign=pref_par,
-            )
-            if tid_str:
-                ori_out = (transformed.get("pose_in_lidar") or {}).get("orientation")
-                if ori_out and len(ori_out) >= 4:
-                    hvec, _ = _target_head_vec_and_yaw(ori_out, 0.0, l2t)
-                    state["track_head"][tid_str] = hvec
-            return transformed, changed
-
-        return _transform
-
-    def _on_downloaded(downloaded, target_tids):
-        seeds, track_modes, track_sync_size, obj_parallel_signs, frame_fam_majority = _prepare_track_heading_plans(
-            downloaded, target_tids, state["calib"], resolved_aliases, allowed_subs
+    seq_name, files, annotations = _resolve_sequence_annotations(client, raw_file_item)
+    calib_files = _find_calibration_entries(files)
+    if not calib_files:
+        avail = sorted(
+            str(k)
+            for k, v in (files or {}).items()
+            if isinstance(v, list) and len(v) > 0
         )
-        state["track_head"].update(seeds)
-        state["track_mode"].update(track_modes)
-        state["track_sync_size"].update(track_sync_size)
-        state["obj_parallel_signs"].update(obj_parallel_signs)
-        state["frame_fam_majority"].update(frame_fam_majority)
+        avail_keys = ", ".join(avail) if avail else "none"
+        s_name = seq_info["seq_name"] or seq_name or "unknown"
+        s_id = seq_info["seq_id"]
+        seq_label = f"{s_name} ({s_id})" if (s_id and s_id != s_name) else s_name
+        raise ValueError(
+            f"CALIBRATION file is missing on Bridge for sequence {seq_label} "
+            f"(available groups: {avail_keys}); heading auto-fix aborted to avoid "
+            f"desyncing 2D camera bboxes and target poses."
+        )
+    try:
+        calib_data = client.read_json(calib_files[0]["fileId"])
+    except BridgeError as exc:
+        raise ValueError(
+            f"Failed to read CALIBRATION file from Bridge ({exc}); heading auto-fix aborted to avoid desyncing 2D camera bboxes and target poses."
+        ) from exc
+    if not isinstance(calib_data, dict):
+        raise ValueError(
+            "CALIBRATION JSON is invalid on Bridge for this sequence; heading auto-fix aborted."
+        )
 
-    def _on_frame_start(_entry, frame_num):
-        state["current_frame_num"] = frame_num
+    downloaded = client.read_json_files(annotations)
+    failed_frames = []
+    entry_by_fnum = {}
+    numbered_frames = []
+    for frame_num, (entry, frame_data, err) in enumerate(downloaded, start=1):
+        fname = entry.get("fileName") or entry.get("fileId")
+        if err is not None or not isinstance(frame_data, dict):
+            failed_frames.append({"file": fname, "error": str(err or "Invalid frame JSON")})
+            continue
+        entry_by_fnum[frame_num] = entry
+        numbered_frames.append((frame_num, frame_data))
 
-    return _apply_object_transform_across_sequence(
-        client,
-        raw_file_item,
-        tracking_ids,
-        "Please select at least one tracking ID to align.",
-        _build_transform,
-        on_downloaded=_on_downloaded,
-        on_frame_start=_on_frame_start,
+    hybrid_modes = _compute_hybrid_track_modes(numbered_frames, resolved_aliases, HYBRID_SQUARE_TRACKING_SUBS)
+    pillar_modes = _compute_hybrid_track_modes(numbered_frames, resolved_aliases, PILLAR_HEADING_SUBS)
+    seeds, track_sync_size, mode_for_fn = _compute_seeds_and_sync_sizes(
+        numbered_frames,
+        target_tids,
+        calib_data,
+        resolved_aliases,
+        allowed_subs,
+        hybrid_modes,
+        pillar_modes,
     )
+
+    # Pass 1: Resolve all shape/axis swaps (e.g. L>W -> L<=W) in memory so post-swap parallel orientations are known.
+    cur_sim_frames, changed_frames = _simulate_heading_pass(
+        numbered_frames,
+        target_tids,
+        calib_data,
+        resolved_aliases,
+        allowed_subs,
+        seeds,
+        mode_for_fn,
+        track_sync_size,
+        {},
+        {},
+    )
+
+    # Pass 2 (+ convergence check): Plan connected parallel family sides on the post-swap sequence and re-solve from originals.
+    for _pass_idx in range(2):
+        _dsigns, _fmaj, components = compute_parallel_plan_with_components(
+            cur_sim_frames,
+            resolved_aliases,
+            hybrid_track_modes=hybrid_modes,
+            pillar_track_modes=pillar_modes,
+        )
+        obj_signs, fam_maj, converged = _resolve_component_target_sides(components, target_tids)
+        if _pass_idx >= 1 and converged:
+            break
+        cur_sim_frames, changed_frames = _simulate_heading_pass(
+            numbered_frames,
+            target_tids,
+            calib_data,
+            resolved_aliases,
+            allowed_subs,
+            seeds,
+            mode_for_fn,
+            track_sync_size,
+            obj_signs,
+            fam_maj,
+        )
+
+    updated_frames = 0
+    updated_objects = 0
+    count_updates = []
+    for frame_num, (new_frame, obj_cnt) in changed_frames.items():
+        entry = entry_by_fnum[frame_num]
+        fname = entry.get("fileName") or entry.get("fileId")
+        try:
+            client.write_json(entry["fileId"], new_frame)
+            updated_frames += 1
+            updated_objects += obj_cnt
+            count_updates.append({"fileId": entry["fileId"], "objectCount": len(new_frame["object_list"])})
+        except BridgeError as exc:
+            failed_frames.append({"file": fname, "error": str(exc)})
+
+    if count_updates:
+        client.send_object_counts(count_updates)
+
+    return {
+        "ok": len(failed_frames) == 0,
+        "partial": bool(updated_frames and failed_frames),
+        "sequence": seq_name,
+        "updated_frames": updated_frames,
+        "updated_objects": updated_objects,
+        "failed_frames": failed_frames,
+    }
 
 
 def zero_object_null_truncation(obj):

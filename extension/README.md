@@ -1,4 +1,4 @@
-# Cuboid Check+ ADO Bridge (Vivaldi Extension `v1.0.29`)
+# Cuboid Check+ ADO Bridge (Vivaldi Extension `v1.0.31`)
 
 Browser bridge connecting **Cuboid & Ratio Validation Check+** (`http://127.0.0.1:5050`) with **`https://ado.treed.ai/`** tabs inside **Vivaldi** (supports Tab Stacks, Workspaces, multiple windows, and MV3 service-worker sleep persistence via `chrome.storage.session`).
 
@@ -34,13 +34,14 @@ Browser bridge connecting **Cuboid & Ratio Validation Check+** (`http://127.0.0.
 ## Popup Controls (`Make Features Better` & `360° Strip`)
 
 - **Make Features Better** *(enabled by default unless noted)*:
-  - **Smart Focus Selected Object**: One-shot zoom/focus without resetting camera & PCD views on toggle off, and fixes native camera zoom/pan position drift when toggling Follow.
+  - **Smart Focus Selected Object**: One-shot zoom/focus without resetting camera & PCD views on toggle off, fixes native camera zoom/pan position drift, resolves live cuboid coordinates after moves (never snapping back to stale pre-move location), and resets held/zoomed state across frame changes.
   - **B + Left Click Create**: Create a 3D cuboid by holding/tapping `B` + Left Click (unlocks edit immediately).
   - **Double-Click Move / Resize + Reverse Delete**: Requires double-click at the same spot before moving/resizing a cuboid or 2D bbox; supports Left Click + `Shift`/`B` reverse delete when unlocked.
   - **Saved Height Filter**: Remembers and restores Height (`Z`) Range settings across frames.
   - **Smart Frame Selection**: Preserves selection across frames only when the same `tracking_id` exists.
   - **Keep Focus on Save**: Keeps the active cuboid focused after saving a frame.
-  - **Simplify Edit HUD**: Compact floating overlay above the PCD viewport when the right sidebar is collapsed (ID apply, missing-TO badges, Class/SubClass, Size, Camera TC/OC, bottom frame selector with filtered badges, mini Z-range slider, and opacity control).
+  - **Simplify Edit HUD**: Compact floating overlay above the PCD viewport when the sidebar is collapsed (ID apply, missing-TO badges, Class/SubClass, Size, Camera TC/OC, merged top-right frame selector dropdown with filtered marks, mini Z-range slider, and opacity control).
+  - **Compact 1-Line Scrollable Toast**: Constrains top-center notification toasts to 1 compact line with mouse-wheel vertical scrolling for overflow text.
   - **Smart Min Tracking ID**: Allocates the smallest unused `tracking_id` across the sequence on creation.
   - **Double Right-Click Preview (`M`)**: Double right-clicking opens Size Unify preview (`M`).
   - **Wheel & Arrow Size Adjuster (`L`/`W`/`H`)**: Hover & scroll or click `▲`/`▼` on `L`, `W`, `H` with configurable `Step` (default `0.01m`) in both the main right sidebar and Simplify Edit HUD.

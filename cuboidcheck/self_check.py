@@ -933,19 +933,93 @@ def check_audit_regressions():
         + adv_pipe_res["addition"]["error_count"]
     )
 
-    # 10. Extension filtered-frame banner, size adjuster, marquee select, zoom restore & v1.0.29 consistency
+    # 10. Extension filtered-frame banner, size adjuster, marquee select, toast, merged frame nav & v1.0.31 consistency
     simplify_src = (EXT_DIR / "ado-simplify.js").read_text(encoding="utf-8")
     main_hook_src = (EXT_DIR / "ado-main-hook.js").read_text(encoding="utf-8")
     better_src = (EXT_DIR / "ado-better.js").read_text(encoding="utf-8")
     popup_src = (EXT_DIR / "popup.js").read_text(encoding="utf-8")
+    popup_html = (EXT_DIR / "popup.html").read_text(encoding="utf-8")
     assert "cvc-se-filtered-banner" in simplify_src
+    assert "cvc-se-nav-bar" in simplify_src and "cvc-fnav-native-hidden" in simplify_src
+    assert "cvc-se-ftrigger" in simplify_src and "cvc-se-fprev" in simplify_src and "cvc-se-fnext" in simplify_src
+    assert "closeFrameMenu" in simplify_src and "--cvc-fmenu-max-h" in simplify_src
+    assert "fmenuEl.style.maxHeight = `" not in simplify_src
+    assert "cvc-se-frame-bar" not in simplify_src
     assert "cvc-adjust-cuboid-size" in simplify_src and "cvc-adjust-cuboid-size" in main_hook_src
     assert "cvc-lidar-marquee-select" in better_src and "cvc-lidar-marquee-select" in main_hook_src
     assert "cvc-sf-restore-camera-zoom" in better_src and "cvc-sf-restore-camera-zoom" in main_hook_src
+    assert "cvc-sf-reset-camera-zoom" in better_src and "cvc-sf-reset-camera-zoom" in main_hook_src
+    assert "cvc-frame-switched" in better_src and "cvc-frame-switched" in main_hook_src
+    assert "computeCuboidPositionFromPoints" in main_hook_src and "resolveLiveBoundsForFitToBounds" in main_hook_src
+    assert "cvcCompactToast" in better_src and "data-sonner-toast" in better_src
+    assert "compactToast" in popup_src and "optCompactToast" in popup_html
     assert "sizeWheelAdjust" in popup_src and "marqueeSelect" in popup_src
     manifest = json.loads((EXT_DIR / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "1.0.29"
-    assert "HOOK_VER = '1.0.29'" in main_hook_src
+    assert manifest["version"] == "1.0.31"
+    assert "HOOK_VER = '1.0.31'" in main_hook_src
+
+    # 11. Heading / Auto-Fix regressions: Euler<->Quat round-trip, ego-drift parallel exemption,
+    # mixed L>W swap + parallel Auto-Fix, and roll/pitch already-optimal discrete yaw guard
+    for order_name in ("EXYZ", "EZYX", "IXYZ", "IZYX"):
+        ang = [0.12, -0.09, 1.59]
+        q_rt = common.euler_to_quat(ang, order_name)
+        ang2 = common.quat_to_euler(q_rt, order_name)
+        assert max(abs(common.wrap_rad(a - b)) for a, b in zip(ang, ang2)) < 1e-6, (order_name, ang, ang2)
+
+    drift_frames = [
+        (1, {"object_list": [_mk_stopper(1, -89.8), _mk_stopper(2, -91.1), _mk_stopper(3, -94.8)]}),
+        (2, {"object_list": [_mk_stopper(1, -92.9), _mk_stopper(2, -91.8), _mk_stopper(3, -94.6)]}),
+    ]
+    drift_errs = hd.check_heading_errors(drift_frames, "seq_drift", "pkg-d", "PkgD", {})
+    assert drift_errs == [], f"Unexpected ego-drift parallel false errors: {drift_errs}"
+
+    def _mk_tilted_obj(tid, sub, L, W, yaw_deg, roll_deg, pitch_deg):
+        e = [math.radians(roll_deg), math.radians(pitch_deg), math.radians(yaw_deg)]
+        q = common.euler_to_quat(e, "EXYZ")
+        return {
+            "tracking_id": tid,
+            "category": "parking_obstacle",
+            "sub_class": sub,
+            "length": L,
+            "width": W,
+            "height": 0.3,
+            "pose_in_lidar": {"location": [4.0, float(tid), 0.0], "orientation": q},
+            "pose_in_vehicle": {"location": [4.0, float(tid), 0.0], "orientation": q},
+            "pose_in_lidar_target": {"location": [4.0, float(tid), 0.0], "orientation": e, "order": "EXYZ"},
+            "cameras": [],
+        }
+
+    # Tilted square cone & near-square pillar (46.2°) where no Alt+2 rotation enters ±45.5°
+    opt_objs = [
+        _mk_tilted_obj(10, "cone", 0.4, 0.4, 46.2, 12.0, 12.0),
+        _mk_tilted_obj(11, "pillar", 0.5, 0.52, 46.2, 12.0, 12.0),
+    ]
+    assert hd._is_already_optimal_discrete_yaw(opt_objs[0], (0.0, math.pi / 2.0, math.pi, -math.pi / 2.0), hd.SQUARE_YAW_TOL_DEG) is True
+    assert hd._is_already_optimal_discrete_yaw(opt_objs[1], (0.0, math.pi / 2.0, math.pi, -math.pi / 2.0), hd.SQUARE_YAW_TOL_DEG) is True
+    assert hd.check_heading_errors([(1, {"object_list": opt_objs})], "seq_opt", "pkg-o", "PkgO", {}) == []
+    # Flat 93° stopper (180° -> -87°) MUST still be flagged
+    flat_bad = [_mk_stopper(12, 93.0)]
+    assert len(hd.check_heading_errors([(1, {"object_list": flat_bad})], "seq_flat", "pkg-f", "PkgF", {})) == 1
+
+    # Mixed L>W swaps across 3 frames: Auto-Fix swaps axes AND unifies parallel majority with 0 post errors
+    swap_frames = {
+        "a1": {"object_list": [_mk_stopper(1, -6.0, L=0.9, W=0.25), _mk_stopper(2, 174.0, L=0.9, W=0.25), _mk_stopper(3, -88.5)]},
+        "a2": {"object_list": [_mk_stopper(1, -5.0, L=0.9, W=0.25), _mk_stopper(2, 176.0, L=0.9, W=0.25), _mk_stopper(3, -89.0)]},
+        "cal": calib,
+    }
+
+    class _SwapMockClient(_ParMockClient):
+        def __init__(self):
+            self.data = {k: json.loads(json.dumps(v)) for k, v in swap_frames.items()}
+
+    sw_cli = _SwapMockClient()
+    sw_seq = {"name": "seq_swap", "data": {"sequenceId": "seq-sw-1", "sequenceName": "seq_swap"}}
+    sw_pre = hd.check_heading_errors([(1, sw_cli.read_json("a1")), (2, sw_cli.read_json("a2"))], "seq_swap", "pkg-sw", "PkgSw", {})
+    sw_tids = sorted({e["tracking_id"] for e in sw_pre if e["tracking_id"]})
+    sw_res = autofix.fix_heading_across_sequence(sw_cli, sw_seq, sw_tids, aliases={}, scope="all")
+    assert sw_res["ok"] is True, sw_res
+    sw_post = hd.check_heading_errors([(1, sw_cli.read_json("a1")), (2, sw_cli.read_json("a2"))], "seq_swap", "pkg-sw", "PkgSw", {})
+    assert sw_post == [], f"Expected 0 post-swap errors, got: {sw_post}"
 
 
 def main():

@@ -182,7 +182,10 @@
   function findFrameInput() {
     const inputs = Array.from(document.querySelectorAll('div.border-b input'));
     for (const inp of inputs) {
-      if (!isVisible(inp)) continue;
+      if (inp.closest('#cvc-simplify-root')) continue;
+      const bar = inp.closest('div.border-b');
+      if (bar && !isVisible(bar)) continue;
+      if (!isVisible(inp) && !inp.closest('.cvc-fnav-native-hidden')) continue;
       const nextText = normText(inp.nextElementSibling && inp.nextElementSibling.textContent);
       if (/^\/\s*\d+/.test(nextText) || /\/\s*\d+\s*프레임/.test(nextText)) {
         const m = nextText.match(/\d+/);
