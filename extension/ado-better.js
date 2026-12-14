@@ -9,7 +9,7 @@
   const STORAGE_KEY = 'cvc_better_opts';
   const ZFILTER_STORAGE_KEY = 'cvc_saved_zfilter';
   const UNIFY_UNDO_MIGRATION_KEY = 'cvc_unify_undo_default_off_v26';
-  const MAIN_HOOK_VER = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.0.28';
+  const MAIN_HOOK_VER = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.0.29';
   const {
     isIn2DBoxMode,
     normalizeSavedZ,
@@ -29,6 +29,8 @@
     smartMinId: true,
     dblRightClickPreview: true,
     sizeUnifyUndo: false,
+    sizeWheelAdjust: true,
+    marqueeSelect: true,
   };
   const ZFILTER_ROW_HINTS = ['height (z) filter', '높이(z) 필터'];
   const ZRANGE_HINTS = ['height range', '높이 범위'];
@@ -79,6 +81,16 @@
   // Saved Height Filter pill
   let zPillEl = null;
 
+  // Smart Focus manual interaction timestamp
+  let lastUserCameraInteractAt = 0;
+
+  // LiDAR Marquee / Box Select state
+  let marqueeArmed = false;
+  let activeMarqueeDrag = null;
+  let marqueeBoxEl = null;
+  let marqueePillEl = null;
+  let marqueeSelectedCount = 0;
+
   // Double Right-Click Preview (M) state
   let activeRightPress = null;
   let lastRightClick = null;
@@ -107,11 +119,14 @@
   }
 
   function syncMainHookFlags() {
+    document.documentElement.dataset.cvcSmartFocus = opts.smartFocus ? '1' : '0';
     document.documentElement.dataset.cvcBClickCreate = opts.bClickCreate ? '1' : '0';
     document.documentElement.dataset.cvcSmartFrameSelect = opts.smartFrameSelect ? '1' : '0';
     document.documentElement.dataset.cvcKeepFocusOnSave = opts.keepFocusOnSave ? '1' : '0';
     document.documentElement.dataset.cvcSmartMinId = opts.smartMinId ? '1' : '0';
     document.documentElement.dataset.cvcSizeUnifyUndo = opts.sizeUnifyUndo ? '1' : '0';
+    document.documentElement.dataset.cvcSizeWheelAdjust = opts.sizeWheelAdjust ? '1' : '0';
+    document.documentElement.dataset.cvcMarqueeSelect = opts.marqueeSelect ? '1' : '0';
     syncBCreateState();
   }
 
@@ -128,6 +143,8 @@
       smartMinId: o.smartMinId !== false,
       dblRightClickPreview: o.dblRightClickPreview !== false,
       sizeUnifyUndo: o.sizeUnifyUndo === true,
+      sizeWheelAdjust: o.sizeWheelAdjust !== false,
+      marqueeSelect: o.marqueeSelect !== false,
     };
   }
 
@@ -356,8 +373,214 @@
       #cvc-unify-undo-toast[data-visible="true"] {
         display: block;
       }
+      #cvc-marquee-box {
+        position: fixed;
+        display: none;
+        pointer-events: none;
+        z-index: 46;
+        border: 1.5px dashed #38bdf8;
+        background: rgba(56, 189, 248, 0.14);
+        border-radius: 3px;
+        box-shadow: 0 0 0 1px rgba(2, 6, 23, 0.45);
+      }
+      #cvc-marquee-pill {
+        position: fixed;
+        z-index: 44;
+        display: none;
+        align-items: center;
+        gap: 4px;
+        padding: 3px 6px;
+        border-radius: 999px;
+        border: 1px solid rgba(51, 65, 85, 0.9);
+        background: rgba(15, 23, 42, 0.88);
+        backdrop-filter: blur(6px);
+        color: #cbd5e1;
+        font-family: "Segoe UI", system-ui, sans-serif;
+        font-size: 11px;
+        font-weight: 600;
+        box-shadow: 0 3px 10px rgba(0, 0, 0, 0.45);
+        user-select: none;
+      }
+      #cvc-marquee-pill[data-visible="true"] {
+        display: inline-flex;
+      }
+      #cvc-marquee-pill.is-armed {
+        border-color: rgba(56, 189, 248, 0.8);
+        background: rgba(12, 74, 110, 0.92);
+        color: #e0f2fe;
+      }
+      #cvc-marquee-pill.is-multi {
+        border-color: rgba(52, 211, 153, 0.7);
+        background: rgba(6, 78, 59, 0.9);
+        color: #d1fae5;
+      }
+      #cvc-marquee-pill-btn {
+        border: none;
+        background: transparent;
+        color: inherit;
+        font: inherit;
+        cursor: pointer;
+        padding: 1px 4px;
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+      }
+      #cvc-marquee-pill-btn:hover {
+        color: #ffffff;
+      }
+      #cvc-marquee-pill-clear {
+        display: none;
+        border: none;
+        background: rgba(51, 65, 85, 0.65);
+        color: #e2e8f0;
+        width: 16px;
+        height: 16px;
+        border-radius: 999px;
+        font-size: 11px;
+        line-height: 1;
+        cursor: pointer;
+        align-items: center;
+        justify-content: center;
+        padding: 0;
+      }
+      #cvc-marquee-pill.is-multi #cvc-marquee-pill-clear {
+        display: inline-flex;
+      }
+      #cvc-marquee-pill-clear:hover {
+        background: rgba(244, 63, 94, 0.75);
+        color: #fff;
+      }
     `;
     (document.head || document.documentElement).appendChild(styleEl);
+  }
+
+  function ensureMarqueeBox() {
+    ensureStyles();
+    if (marqueeBoxEl && marqueeBoxEl.isConnected) return marqueeBoxEl;
+    marqueeBoxEl = document.getElementById('cvc-marquee-box');
+    if (marqueeBoxEl) return marqueeBoxEl;
+    marqueeBoxEl = document.createElement('div');
+    marqueeBoxEl.id = 'cvc-marquee-box';
+    document.body.appendChild(marqueeBoxEl);
+    return marqueeBoxEl;
+  }
+
+  function updateMarqueeBox(x1, y1, x2, y2) {
+    const box = ensureMarqueeBox();
+    const left = Math.min(x1, x2);
+    const top = Math.min(y1, y2);
+    const width = Math.max(0, Math.abs(x2 - x1));
+    const height = Math.max(0, Math.abs(y2 - y1));
+    box.style.left = `${Math.round(left)}px`;
+    box.style.top = `${Math.round(top)}px`;
+    box.style.width = `${Math.round(width)}px`;
+    box.style.height = `${Math.round(height)}px`;
+    box.style.display = 'block';
+  }
+
+  function hideMarqueeBox() {
+    if (marqueeBoxEl && marqueeBoxEl.isConnected) {
+      marqueeBoxEl.style.display = 'none';
+    }
+  }
+
+  function ensureMarqueePill() {
+    ensureStyles();
+    if (marqueePillEl && marqueePillEl.isConnected) return marqueePillEl;
+    marqueePillEl = document.getElementById('cvc-marquee-pill');
+    if (marqueePillEl) return marqueePillEl;
+
+    marqueePillEl = document.createElement('div');
+    marqueePillEl.id = 'cvc-marquee-pill';
+
+    const btn = document.createElement('button');
+    btn.id = 'cvc-marquee-pill-btn';
+    btn.type = 'button';
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!opts.marqueeSelect || isIn2DBoxMode()) return;
+      marqueeArmed = !marqueeArmed;
+      if (marqueeArmed && (isKeyBDown || bArmed)) {
+        cancelBCreate();
+      }
+      repositionMarqueePill();
+    });
+
+    const clr = document.createElement('button');
+    clr.id = 'cvc-marquee-pill-clear';
+    clr.type = 'button';
+    clr.title = 'Clear multi-selection';
+    clr.textContent = '×';
+    clr.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      ensureMainHookLoaded();
+      window.dispatchEvent(new CustomEvent('cvc-lidar-clear-selection'));
+      marqueeSelectedCount = 0;
+      repositionMarqueePill();
+    });
+
+    marqueePillEl.appendChild(btn);
+    marqueePillEl.appendChild(clr);
+    document.body.appendChild(marqueePillEl);
+    return marqueePillEl;
+  }
+
+  function findActiveLidarCanvas() {
+    const canvases = document.querySelectorAll('main canvas');
+    for (const c of canvases) {
+      if (isLidar3DCanvas(c)) return c;
+    }
+    return null;
+  }
+
+  function repositionMarqueePill() {
+    const canvas = opts.marqueeSelect && !isIn2DBoxMode() ? findActiveLidarCanvas() : null;
+    if (!canvas) {
+      if (marqueePillEl && marqueePillEl.isConnected) {
+        marqueePillEl.removeAttribute('data-visible');
+      }
+      return;
+    }
+    const r = canvas.getBoundingClientRect();
+    if (r.width <= 120 || r.height <= 120) {
+      if (marqueePillEl && marqueePillEl.isConnected) {
+        marqueePillEl.removeAttribute('data-visible');
+      }
+      return;
+    }
+
+    const dsCount = Number(document.documentElement.dataset.cvcSelectedCount || '0');
+    const selCount = Number.isFinite(dsCount) && dsCount > 0 ? dsCount : marqueeSelectedCount;
+    const pill = ensureMarqueePill();
+    const btn = pill.querySelector('#cvc-marquee-pill-btn');
+
+    pill.classList.toggle('is-armed', marqueeArmed);
+    pill.classList.toggle('is-multi', !marqueeArmed && selCount > 1);
+    if (btn) {
+      if (marqueeArmed) {
+        btn.textContent = '▭ Drag box on PCD · Esc';
+        btn.title = 'Drag on 3D LiDAR to select multiple cuboids (Shift keeps existing, Esc cancels)';
+      } else if (selCount > 1) {
+        btn.textContent = `▭ ${selCount} selected · Drag to move`;
+        btn.title = 'Drag any selected cuboid on PCD to move all together · Click to box-select again';
+      } else {
+        btn.textContent = '▭ Box';
+        btn.title = 'Box-select cuboids on 3D LiDAR (or hold Alt + Left Drag)';
+      }
+    }
+
+    pill.style.top = `${Math.max(8, Math.round(r.top + 10))}px`;
+    pill.style.right = `${Math.max(8, Math.round(window.innerWidth - r.right + 10))}px`;
+    pill.setAttribute('data-visible', 'true');
+  }
+
+  function cancelMarqueeDrag() {
+    activeMarqueeDrag = null;
+    marqueeArmed = false;
+    hideMarqueeBox();
+    repositionMarqueePill();
   }
 
   function ensurePill() {
@@ -767,6 +990,10 @@
         cx,
         cy,
         scale: t.transform.scale,
+        panX: t.transform.x,
+        panY: t.transform.y,
+        width: box.width,
+        height: box.height,
         imgW: t.imgW,
         imgH: t.imgH,
       });
@@ -900,11 +1127,45 @@
     return true;
   }
 
+  function restoreCameraZoomViaMain(entries) {
+    if (!Array.isArray(entries) || entries.length === 0) {
+      return Promise.resolve({ appliedCount: 0, fallbackLabels: [] });
+    }
+    ensureMainHookLoaded();
+    const reqId = `sf_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (res) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        window.removeEventListener('cvc-sf-restore-camera-zoom-done', onDone);
+        resolve(res);
+      };
+      const onDone = (ev) => {
+        const d = (ev && ev.detail) || {};
+        if (d.reqId !== reqId) return;
+        finish({
+          appliedCount: Number(d.appliedCount) || 0,
+          fallbackLabels: Array.isArray(d.fallbackLabels) ? d.fallbackLabels : [],
+        });
+      };
+      const timer = setTimeout(() => {
+        finish({ appliedCount: 0, fallbackLabels: entries.map((e) => e.label) });
+      }, 260);
+      window.addEventListener('cvc-sf-restore-camera-zoom-done', onDone);
+      window.dispatchEvent(new CustomEvent('cvc-sf-restore-camera-zoom', {
+        detail: { reqId, entries },
+      }));
+    });
+  }
+
   async function preserveOnManualFollowOff(snapshot) {
     if (!opts.smartFocus || !snapshot) return;
     if (snapshot.visibleLabels.size === 0 && snapshot.zoomedViews.length === 0) return;
 
     const myToken = ++holdToken;
+    const startedAt = Date.now();
     heldLabels = snapshot.visibleLabels.size > 0 ? new Set(snapshot.visibleLabels) : null;
     heldSeqName = snapshot.seqName || '';
     if (heldLabels) {
@@ -926,10 +1187,10 @@
     // 2. Ensure non-held camera tiles remain hidden on the re-rendered 4-view strip
     const maskInfo = heldLabels ? applyHiddenMask() : { hiddenCount: 0 };
 
-    // 3. Preserve zoom & pan natively after ado.treed.ai's `useEffect(() => { u || R() })` reset
+    // 3. Wait 2 animation frames for layout + ResizeObserver to settle, then restore exact React zoom state via MAIN hook
     if (snapshot.zoomedViews.length > 0) {
       const savedLabels = snapshot.zoomedViews.map((v) => v.label);
-      const resetDeadline = Date.now() + 400;
+      const resetDeadline = Date.now() + 300;
       while (Date.now() < resetDeadline) {
         if (myToken !== holdToken || D.readAdoFollowSetting() === true) return;
         const live = findLoadedCameraTiles();
@@ -938,26 +1199,40 @@
           return Boolean(t && t.transform && t.transform.scale <= 1.01);
         });
         if (allReset) break;
-        await D.sleep(25);
+        await D.sleep(20);
       }
 
       await nextFrame();
       await nextFrame();
       if (myToken !== holdToken || D.readAdoFollowSetting() === true) return;
+      if (heldLabels) applyHiddenMask();
 
-      for (const snap of snapshot.zoomedViews) {
-        applyCameraZoomSnapshot(snap);
+      const mainRes = await restoreCameraZoomViaMain(snapshot.zoomedViews);
+      if (myToken !== holdToken || D.readAdoFollowSetting() === true) return;
+
+      if (mainRes.fallbackLabels && mainRes.fallbackLabels.length > 0) {
+        const fbSet = new Set(mainRes.fallbackLabels);
+        for (const snap of snapshot.zoomedViews) {
+          if (fbSet.has(snap.label)) applyCameraZoomSnapshot(snap);
+        }
       }
 
-      for (const retryDelay of [80, 200]) {
-        await D.sleep(retryDelay);
-        if (myToken !== holdToken || D.readAdoFollowSetting() === true) break;
+      // Single delayed verification only if a late React commit reset any tile back to 1x
+      await D.sleep(120);
+      if (myToken === holdToken && D.readAdoFollowSetting() !== true && lastUserCameraInteractAt < startedAt) {
         if (heldLabels) applyHiddenMask();
         const liveNow = findLoadedCameraTiles();
-        for (const snap of snapshot.zoomedViews) {
+        const resetEntries = snapshot.zoomedViews.filter((snap) => {
           const t = liveNow.find((item) => item.label === snap.label);
-          if (t && (!t.transform || t.transform.scale <= 1.01)) {
-            applyCameraZoomSnapshot(snap);
+          return Boolean(t && (!t.transform || t.transform.scale <= 1.005));
+        });
+        if (resetEntries.length > 0) {
+          const retryRes = await restoreCameraZoomViaMain(resetEntries);
+          if (retryRes.fallbackLabels && retryRes.fallbackLabels.length > 0) {
+            const fbSet2 = new Set(retryRes.fallbackLabels);
+            for (const snap of resetEntries) {
+              if (fbSet2.has(snap.label)) applyCameraZoomSnapshot(snap);
+            }
           }
         }
       }
@@ -1041,6 +1316,13 @@
       return;
     }
 
+    if (activeMarqueeDrag && e.code === 'Escape') {
+      cancelMarqueeDrag();
+    } else if (marqueeArmed && e.code === 'Escape') {
+      marqueeArmed = false;
+      repositionMarqueePill();
+    }
+
     if ((bArmed || isKeyBDown) && e.code === 'Escape') {
       cancelBCreate();
     }
@@ -1095,12 +1377,51 @@
     activeLidarLeftPress = null;
     suppressNextBKeyUp = false;
     syncBCreateState();
+    if (activeMarqueeDrag || marqueeArmed) {
+      cancelMarqueeDrag();
+    }
   });
 
   document.addEventListener('pointerdown', (e) => {
     if (isDispatchingCancel) return;
     const target = e.target;
-    if (!target || e.button !== 0) return;
+    if (!target) return;
+
+    if (e.isTrusted) {
+      const strip = findCameraStrip();
+      if (strip && strip.contains(target)) {
+        lastUserCameraInteractAt = Date.now();
+      }
+    }
+
+    if (e.button !== 0) return;
+
+    // Box / Marquee select on 3D LiDAR (Armed pill OR Alt + Left Drag)
+    const isMarqueeTrigger = Boolean(
+      opts.marqueeSelect &&
+      !isIn2DBoxMode() &&
+      isLidar3DCanvas(target) &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      (marqueeArmed || e.altKey)
+    );
+    if (isMarqueeTrigger) {
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      if (bArmed || isKeyBDown) cancelBCreate();
+      activeMarqueeDrag = {
+        pointerId: e.pointerId,
+        canvas: target,
+        startX: e.clientX,
+        startY: e.clientY,
+        curX: e.clientX,
+        curY: e.clientY,
+        additive: e.shiftKey,
+        fromArmed: marqueeArmed,
+      };
+      updateMarqueeBox(e.clientX, e.clientY, e.clientX, e.clientY);
+      return;
+    }
 
     // Auto-unlock Edit after creating a cuboid via B + Left Click or Shift + Left Click
     const isBCreateAttempt = Boolean(
@@ -1176,6 +1497,15 @@
   }, true);
 
   window.addEventListener('pointermove', (e) => {
+    if (activeMarqueeDrag && e.pointerId === activeMarqueeDrag.pointerId) {
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      const cr = activeMarqueeDrag.canvas.getBoundingClientRect();
+      activeMarqueeDrag.curX = Math.max(cr.left, Math.min(cr.right, e.clientX));
+      activeMarqueeDrag.curY = Math.max(cr.top, Math.min(cr.bottom, e.clientY));
+      updateMarqueeBox(activeMarqueeDrag.startX, activeMarqueeDrag.startY, activeMarqueeDrag.curX, activeMarqueeDrag.curY);
+      return;
+    }
     if (!pendingLidarGuard || e.pointerId !== pendingLidarGuard.pointerId) return;
     if (pendingLidarGuard.state === 'panning') return;
     if (pendingLidarGuard.state === 'blocked') {
@@ -1223,6 +1553,34 @@
 
   function handlePointerFinish(e) {
     if (isDispatchingCancel) return;
+
+    if (activeMarqueeDrag && e.pointerId === activeMarqueeDrag.pointerId) {
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      const drag = activeMarqueeDrag;
+      activeMarqueeDrag = null;
+      hideMarqueeBox();
+
+      const dx = drag.curX - drag.startX;
+      const dy = drag.curY - drag.startY;
+      if (e.type === 'pointerup' && Math.hypot(dx, dy) >= 6) {
+        marqueeArmed = false;
+        ensureMainHookLoaded();
+        window.dispatchEvent(new CustomEvent('cvc-lidar-marquee-select', {
+          detail: {
+            left: Math.min(drag.startX, drag.curX),
+            top: Math.min(drag.startY, drag.curY),
+            right: Math.max(drag.startX, drag.curX),
+            bottom: Math.max(drag.startY, drag.curY),
+            additive: drag.additive,
+          },
+        }));
+      } else if (drag.fromArmed) {
+        marqueeArmed = false;
+      }
+      repositionMarqueePill();
+      return;
+    }
 
     if (activeLidarLeftPress && e.pointerId === activeLidarLeftPress.pointerId) {
       activeLidarLeftPress = null;
@@ -1337,9 +1695,19 @@
     }
   }, true);
 
+  window.addEventListener('wheel', (e) => {
+    if (e.isTrusted) {
+      const strip = findCameraStrip();
+      if (strip && e.target && strip.contains(e.target)) {
+        lastUserCameraInteractAt = Date.now();
+      }
+    }
+  }, true);
+
   window.addEventListener('resize', () => {
     if (heldLabels) applyHiddenMask();
     repositionBottomLeftPills();
+    repositionMarqueePill();
   });
 
   function findSizeUnifyAside() {
@@ -1624,6 +1992,22 @@
     }
   });
 
+  window.addEventListener('cvc-lidar-marquee-result', (ev) => {
+    const d = (ev && ev.detail) || {};
+    marqueeSelectedCount = Number(d.count) || 0;
+    if (marqueeSelectedCount >= 1 && opts.doubleClickEdit) {
+      unlockEdit();
+    }
+    repositionMarqueePill();
+  });
+
+  window.addEventListener('cvc-simplify-state', (ev) => {
+    if (ev && ev.detail && typeof ev.detail.selectedCount === 'number') {
+      marqueeSelectedCount = ev.detail.selectedCount;
+      repositionMarqueePill();
+    }
+  });
+
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (!msg || !msg.action) return false;
     if (msg.action === 'better_update_options') {
@@ -1638,6 +2022,11 @@
       }
       if (!opts.doubleClickEdit) {
         lockEdit();
+      }
+      if (!opts.marqueeSelect) {
+        cancelMarqueeDrag();
+      } else {
+        repositionMarqueePill();
       }
       renderUnifyUndoUI();
       sendResponse({ ok: true });
@@ -1751,6 +2140,11 @@
       if (!opts.doubleClickEdit) {
         lockEdit();
       }
+      if (!opts.marqueeSelect) {
+        cancelMarqueeDrag();
+      } else {
+        repositionMarqueePill();
+      }
       renderUnifyUndoUI();
     }
     if (changes[ZFILTER_STORAGE_KEY]) {
@@ -1782,14 +2176,21 @@
     if (!opts.doubleClickEdit) {
       lockEdit();
     }
+    if (!opts.marqueeSelect) {
+      cancelMarqueeDrag();
+    } else {
+      repositionMarqueePill();
+    }
     renderUnifyUndoUI();
     window.dispatchEvent(new CustomEvent('cvc-unify-undo-request-state'));
   });
 
   setInterval(() => {
-    if (!document.hidden && opts.sizeUnifyUndo && unifyUndoState && unifyUndoState.top) {
+    if (document.hidden) return;
+    if (opts.sizeUnifyUndo && unifyUndoState && unifyUndoState.top) {
       renderUnifyUndoUI();
     }
+    repositionMarqueePill();
   }, 700);
 
   window.__CVC_ADO_BETTER__ = {

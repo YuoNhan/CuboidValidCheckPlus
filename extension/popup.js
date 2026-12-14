@@ -18,6 +18,8 @@
     smartMinId: true,
     dblRightClickPreview: true,
     sizeUnifyUndo: false,
+    sizeWheelAdjust: true,
+    marqueeSelect: true,
   };
 
   const DEFAULT_CAM360 = {
@@ -48,6 +50,8 @@
       smartMinId: o.smartMinId !== false,
       dblRightClickPreview: o.dblRightClickPreview !== false,
       sizeUnifyUndo: o.sizeUnifyUndo === true,
+      sizeWheelAdjust: o.sizeWheelAdjust !== false,
+      marqueeSelect: o.marqueeSelect !== false,
     };
   }
 
@@ -91,6 +95,8 @@
     const smartMinEl = $('optSmartMinId');
     const dblPreviewEl = $('optDblRightClickPreview');
     const unifyUndoEl = $('optSizeUnifyUndo');
+    const sizeWheelEl = $('optSizeWheelAdjust');
+    const marqueeEl = $('optMarqueeSelect');
     if (smartEl) smartEl.checked = betterOpts.smartFocus;
     if (bCreateEl) bCreateEl.checked = betterOpts.bClickCreate;
     if (dblEditEl) dblEditEl.checked = betterOpts.doubleClickEdit;
@@ -102,6 +108,8 @@
     if (smartMinEl) smartMinEl.checked = betterOpts.smartMinId;
     if (dblPreviewEl) dblPreviewEl.checked = betterOpts.dblRightClickPreview;
     if (unifyUndoEl) unifyUndoEl.checked = betterOpts.sizeUnifyUndo;
+    if (sizeWheelEl) sizeWheelEl.checked = betterOpts.sizeWheelAdjust;
+    if (marqueeEl) marqueeEl.checked = betterOpts.marqueeSelect;
 
     const activeCount = [
       betterOpts.smartFocus,
@@ -114,10 +122,12 @@
       betterOpts.smartMinId,
       betterOpts.dblRightClickPreview,
       betterOpts.sizeUnifyUndo,
+      betterOpts.sizeWheelAdjust,
+      betterOpts.marqueeSelect,
     ].filter(Boolean).length;
     const badgeEl = $('betterBadge');
     if (badgeEl) {
-      badgeEl.textContent = activeCount > 0 ? `${activeCount}/10 ON` : 'OFF';
+      badgeEl.textContent = activeCount > 0 ? `${activeCount}/12 ON` : 'OFF';
       badgeEl.classList.toggle('badge-on', activeCount > 0);
       badgeEl.classList.toggle('badge-off', activeCount === 0);
     }
@@ -262,7 +272,7 @@
   document.addEventListener('DOMContentLoaded', () => {
     const verEl = $('extVersionLbl');
     if (verEl && chrome.runtime && chrome.runtime.getManifest) {
-      verEl.textContent = `v${chrome.runtime.getManifest().version || '1.0.28'}`;
+      verEl.textContent = `v${chrome.runtime.getManifest().version || '1.0.29'}`;
     }
 
     wireAccordions();
@@ -354,6 +364,18 @@
 
     $('optSizeUnifyUndo').addEventListener('change', (e) => {
       betterOpts.sizeUnifyUndo = Boolean(e.target.checked);
+      renderBetter();
+      saveBetterAndApply();
+    });
+
+    $('optSizeWheelAdjust').addEventListener('change', (e) => {
+      betterOpts.sizeWheelAdjust = Boolean(e.target.checked);
+      renderBetter();
+      saveBetterAndApply();
+    });
+
+    $('optMarqueeSelect').addEventListener('change', (e) => {
+      betterOpts.marqueeSelect = Boolean(e.target.checked);
       renderBetter();
       saveBetterAndApply();
     });

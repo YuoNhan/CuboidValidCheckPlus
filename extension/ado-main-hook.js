@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const HOOK_VER = '1.0.28';
+  const HOOK_VER = '1.0.29';
   if (window.__CVC_ADO_MAIN_HOOK_VER__ === HOOK_VER) return;
   if (typeof window.__CVC_ADO_MAIN_HOOK_CLEANUP__ === 'function') {
     try { window.__CVC_ADO_MAIN_HOOK_CLEANUP__(); } catch {}
@@ -942,6 +942,18 @@
       };
     }
 
+    for (const mName of ['addToSelection', 'removeFromSelection', 'toggleSelection', 'deselect']) {
+      if (typeof selStore[mName] === 'function' && !selStore[`__cvcHook_${mName}`]) {
+        selStore[`__cvcHook_${mName}`] = true;
+        const origMethod = selStore[mName];
+        selStore[mName] = function () {
+          const res = origMethod.apply(this, arguments);
+          queueMicrotask(scheduleEmitSimplifyState);
+          return res;
+        };
+      }
+    }
+
     if (!eng.__cvcMinIdHooked && typeof eng.generateAnnotationIdHook === 'function') {
       eng.__cvcMinIdHooked = true;
       const origGenId = eng.generateAnnotationIdHook;
@@ -1021,6 +1033,29 @@
     }
   }
 
+  function computeCuboidSizeFromPoints(pts) {
+    if (!Array.isArray(pts) || pts.length !== 8) return null;
+    for (let i = 0; i < 8; i++) {
+      const p = pts[i];
+      if (!Array.isArray(p) || p.length < 3 || !Number.isFinite(p[0]) || !Number.isFinite(p[1]) || !Number.isFinite(p[2])) {
+        return null;
+      }
+    }
+    const avg2 = (a, b) => [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, (a[2] + b[2]) * 0.5];
+    const dist3 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+    const backMid = avg2(pts[0], pts[2]);
+    const frontMid = avg2(pts[4], pts[6]);
+    const leftMid = avg2(pts[0], pts[4]);
+    const rightMid = avg2(pts[2], pts[6]);
+    const botMid = avg2(backMid, frontMid);
+    const topMid = avg2(avg2(pts[1], pts[3]), avg2(pts[5], pts[7]));
+    const length = dist3(frontMid, backMid);
+    const width = dist3(leftMid, rightMid);
+    const height = dist3(topMid, botMid);
+    if (!(length > 0 && width > 0 && height > 0)) return null;
+    return { length, width, height };
+  }
+
   function flushSimplifyEmit() {
     if (document.documentElement.dataset.cvcJumpInProgress === '1') return;
     lastSimplifyEmitAt = Date.now();
@@ -1029,8 +1064,9 @@
 
   function scheduleEmitSimplifyState() {
     if (hookedEngine && hookedEngine.selectionStore) {
-      document.documentElement.dataset.cvcHasSelection =
-        readSelectedIds(hookedEngine.selectionStore).length > 0 ? '1' : '0';
+      const selCount = readSelectedIds(hookedEngine.selectionStore).length;
+      document.documentElement.dataset.cvcHasSelection = selCount > 0 ? '1' : '0';
+      document.documentElement.dataset.cvcSelectedCount = String(selCount);
     }
     if (document.documentElement.dataset.cvcJumpInProgress === '1') return;
     const elapsed = Date.now() - lastSimplifyEmitAt;
@@ -1195,6 +1231,8 @@
 
     const objects = [];
     const selectedTrackingIds = [];
+    let selectedCount = 0;
+    let selectedSize = null;
     const eng = hookedEngine;
     if (eng && eng.state !== 'disposed' && eng.annotationStore && eng.selectionStore) {
       try {
@@ -1217,10 +1255,27 @@
           objects.sort((a, b) => Number(a.trackingId) - Number(b.trackingId));
         }
         const selIds = readSelectedIds(eng.selectionStore);
+        selectedCount = selIds.length;
+        document.documentElement.dataset.cvcHasSelection = selectedCount > 0 ? '1' : '0';
+        document.documentElement.dataset.cvcSelectedCount = String(selectedCount);
         for (const sid of selIds) {
           const item = typeof eng.annotationStore.getById === 'function' ? eng.annotationStore.getById(sid) : null;
           if (item && item.meta && item.meta.tracking_id != null) {
             selectedTrackingIds.push(item.meta.tracking_id);
+          }
+        }
+        if (selIds.length === 1) {
+          const selItem = typeof eng.annotationStore.getById === 'function' ? eng.annotationStore.getById(selIds[0]) : null;
+          if (selItem) {
+            selectedSize = computeCuboidSizeFromPoints(selItem.points);
+            if (!selectedSize && selItem.meta) {
+              const ml = Number(selItem.meta.length);
+              const mw = Number(selItem.meta.width);
+              const mh = Number(selItem.meta.height);
+              if (Number.isFinite(ml) && Number.isFinite(mw) && Number.isFinite(mh) && ml > 0 && mw > 0 && mh > 0) {
+                selectedSize = { length: ml, width: mw, height: mh };
+              }
+            }
           }
         }
       } catch {
@@ -1287,6 +1342,8 @@
       frames,
       objects,
       selectedTrackingIds,
+      selectedCount,
+      selectedSize,
       pcdZBounds,
       nativeZFilterOn,
     };
@@ -1786,6 +1843,385 @@
 
   window.addEventListener('pointerup', clearCreatingFlag, listenOpts(true));
   window.addEventListener('pointercancel', clearCreatingFlag, listenOpts(true));
+
+  // Feature 1: Adjust selected cuboid L/W/H via native engine transformCuboid (undoable, syncs 2D & constraints)
+  window.addEventListener('cvc-adjust-cuboid-size', (ev) => {
+    const detail = (ev && ev.detail) || {};
+    const axis = detail.axis;
+    const delta = Number(detail.delta);
+    if (axis !== 'length' && axis !== 'width' && axis !== 'height') return;
+    if (!Number.isFinite(delta) || delta === 0) return;
+
+    let eng = hookedEngine;
+    if (!eng || eng.state === 'disposed') {
+      eng = findLidarEngine();
+      if (eng && eng.state !== 'disposed') hookedEngine = eng;
+    }
+    if (!eng || eng.state === 'disposed' || !eng.annotationStore || !eng.selectionStore) return;
+    if (typeof eng.transformCuboid !== 'function') return;
+
+    try {
+      const selIds = readSelectedIds(eng.selectionStore);
+      if (selIds.length !== 1) return;
+      const item = typeof eng.annotationStore.getById === 'function' ? eng.annotationStore.getById(selIds[0]) : null;
+      if (!item) return;
+
+      let cur = computeCuboidSizeFromPoints(item.points);
+      if (!cur && item.meta) {
+        const ml = Number(item.meta.length);
+        const mw = Number(item.meta.width);
+        const mh = Number(item.meta.height);
+        if (Number.isFinite(ml) && Number.isFinite(mw) && Number.isFinite(mh) && ml > 0 && mw > 0 && mh > 0) {
+          cur = { length: ml, width: mw, height: mh };
+        }
+      }
+      if (!cur) return;
+
+      const nextVal = Math.max(0.1, Math.round((cur[axis] + delta) * 10000) / 10000);
+      const nextSize = {
+        length: cur.length,
+        width: cur.width,
+        height: cur.height,
+        [axis]: nextVal,
+      };
+      const ok = eng.transformCuboid(item.id, { kind: 'setSize', size: nextSize });
+      if (ok) {
+        flushSimplifyEmit();
+      }
+    } catch {
+      // ignore transient edit errors
+    }
+  }, listenOpts(false));
+
+  // Feature 2: 3D LiDAR Marquee / Box Selection
+  window.addEventListener('cvc-lidar-marquee-select', (ev) => {
+    const d = (ev && ev.detail) || {};
+    const left = Number(d.left);
+    const top = Number(d.top);
+    const right = Number(d.right);
+    const bottom = Number(d.bottom);
+    const additive = Boolean(d.additive);
+    const reply = (count, matchedCount) => {
+      window.dispatchEvent(new CustomEvent('cvc-lidar-marquee-result', {
+        detail: { count, matchedCount },
+      }));
+    };
+    if (![left, top, right, bottom].every(Number.isFinite)) {
+      reply(0, 0);
+      return;
+    }
+
+    let eng = hookedEngine;
+    if (!eng || eng.state === 'disposed') {
+      eng = findLidarEngine();
+      if (eng && eng.state !== 'disposed') hookedEngine = eng;
+    }
+    if (!eng || eng.state === 'disposed' || !eng.annotationStore || !eng.selectionStore || typeof eng.worldToScreen !== 'function') {
+      reply(0, 0);
+      return;
+    }
+
+    try {
+      const all = typeof eng.annotationStore.getAll === 'function' ? eng.annotationStore.getAll() : [];
+      const matchedIds = [];
+      for (const item of all) {
+        if (!item || item.id == null || item.hidden === true) continue;
+        if (typeof eng.isAnnotationVisible === 'function' && !eng.isAnnotationVisible(item)) continue;
+        if (!Array.isArray(item.points) || item.points.length === 0) continue;
+
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+        let validPts = 0;
+        for (const pt of item.points) {
+          const sc = eng.worldToScreen(pt);
+          if (!Array.isArray(sc) || sc.length < 2) continue;
+          const sx = Number(sc[0]);
+          const sy = Number(sc[1]);
+          if (!Number.isFinite(sx) || !Number.isFinite(sy)) continue;
+          if (sx < minX) minX = sx;
+          if (sx > maxX) maxX = sx;
+          if (sy < minY) minY = sy;
+          if (sy > maxY) maxY = sy;
+          validPts += 1;
+        }
+        if (validPts === 0) continue;
+        if (!(maxX < left || minX > right || maxY < top || minY > bottom)) {
+          matchedIds.push(item.id);
+        }
+      }
+
+      const selStore = eng.selectionStore;
+      if (additive) {
+        if (matchedIds.length > 0) {
+          if (typeof selStore.addToSelection === 'function') {
+            selStore.addToSelection(matchedIds);
+          } else if (typeof selStore.replaceWith === 'function') {
+            const merged = Array.from(new Set([...readSelectedIds(selStore), ...matchedIds]));
+            selStore.replaceWith(merged);
+          } else {
+            for (const mid of matchedIds) selStore.select(mid, true);
+          }
+        }
+      } else if (matchedIds.length > 0) {
+        if (typeof selStore.replaceWith === 'function') {
+          selStore.replaceWith(matchedIds);
+        } else {
+          if (typeof selStore.clearSelection === 'function') selStore.clearSelection();
+          if (typeof selStore.addToSelection === 'function') {
+            selStore.addToSelection(matchedIds);
+          } else {
+            selStore.select(matchedIds[0]);
+          }
+        }
+      } else if (typeof selStore.clearSelection === 'function') {
+        selStore.clearSelection();
+      }
+
+      const finalSel = readSelectedIds(selStore);
+      document.documentElement.dataset.cvcHasSelection = finalSel.length > 0 ? '1' : '0';
+      document.documentElement.dataset.cvcSelectedCount = String(finalSel.length);
+      scheduleEmitSimplifyState();
+      reply(finalSel.length, matchedIds.length);
+    } catch {
+      reply(0, 0);
+    }
+  }, listenOpts(false));
+
+  window.addEventListener('cvc-lidar-clear-selection', () => {
+    let eng = hookedEngine;
+    if (!eng || eng.state === 'disposed') {
+      eng = findLidarEngine();
+      if (eng && eng.state !== 'disposed') hookedEngine = eng;
+    }
+    if (!eng || eng.state === 'disposed' || !eng.selectionStore) return;
+    try {
+      if (typeof eng.selectionStore.clearSelection === 'function') {
+        eng.selectionStore.clearSelection();
+      }
+      document.documentElement.dataset.cvcHasSelection = '0';
+      document.documentElement.dataset.cvcSelectedCount = '0';
+      scheduleEmitSimplifyState();
+    } catch {
+      // ignore clear selection errors
+    }
+  }, listenOpts(false));
+
+  // Feature 3: Native YF camera zoom drift guard & Smart Focus exact React state restore
+  function isZoomStateObj(v) {
+    return Boolean(
+      v &&
+      typeof v === 'object' &&
+      typeof v.scale === 'number' &&
+      Number.isFinite(v.scale) &&
+      v.pan &&
+      typeof v.pan.x === 'number' &&
+      Number.isFinite(v.pan.x) &&
+      typeof v.pan.y === 'number' &&
+      Number.isFinite(v.pan.y)
+    );
+  }
+
+  function isRefCarrier(v) {
+    return Boolean(v && typeof v === 'object' && Object.prototype.hasOwnProperty.call(v, 'current'));
+  }
+
+  function measureCameraTileInnerBox(el) {
+    if (!el || !el.isConnected) return null;
+    const r = el.getBoundingClientRect();
+    const cl = el.clientLeft || 0;
+    const ct = el.clientTop || 0;
+    const width = Math.max(0, r.width - 2 * cl);
+    const height = Math.max(0, r.height - 2 * ct);
+    if (width <= 0 || height <= 0) return null;
+    return { width, height, left: r.left + cl, top: r.top + ct };
+  }
+
+  function findCameraTileContainerFromTarget(target) {
+    if (!target || typeof target.closest !== 'function') return null;
+    const tile = target.closest('div.touch-none.overflow-hidden');
+    if (!tile || !tile.closest('main')) return null;
+    if (!tile.querySelector('svg[role="img"][aria-label]') && !tile.querySelector('img[alt]')) return null;
+    return tile;
+  }
+
+  function findCameraTileZoomHooks(containerEl) {
+    if (!containerEl) return null;
+    let fib = getReactFiber(containerEl);
+    for (let up = 0; fib && up < 8; up++) {
+      const hooks = [];
+      let h = fib.memoizedState;
+      for (let i = 0; h && i < 42; i++, h = h.next) {
+        hooks.push(h);
+      }
+      for (let idx = 0; idx + 14 < hooks.length; idx++) {
+        const hState = hooks[idx];
+        if (!hState || !hState.queue || typeof hState.queue.dispatch !== 'function') continue;
+        if (!isZoomStateObj(hState.memoizedState)) continue;
+
+        const refL = hooks[idx + 1] && hooks[idx + 1].memoizedState;
+        const refU = hooks[idx + 3] && hooks[idx + 3].memoizedState;
+        const refW = hooks[idx + 9] && hooks[idx + 9].memoizedState;
+        const refT = hooks[idx + 13] && hooks[idx + 13].memoizedState;
+        const hDim = hooks[idx + 14];
+        if (!isRefCarrier(refL) || !isZoomStateObj(refL.current)) continue;
+        if (!isRefCarrier(refU) || !isZoomStateObj(refU.current)) continue;
+        if (!isRefCarrier(refW)) continue;
+        if (refW.current !== null && (typeof refW.current !== 'object' || !Array.isArray(refW.current.rect) || typeof refW.current.imageWidth !== 'number')) {
+          continue;
+        }
+        if (!isRefCarrier(refT)) continue;
+        if (refT.current !== null && (typeof refT.current !== 'object' || typeof refT.current.width !== 'number' || typeof refT.current.height !== 'number')) {
+          continue;
+        }
+        if (!hDim || !hDim.queue || typeof hDim.queue.dispatch !== 'function') continue;
+
+        return {
+          dispatch: hState.queue.dispatch,
+          refL,
+          refU,
+          refW,
+          refT,
+        };
+      }
+      fib = fib.return;
+    }
+    return null;
+  }
+
+  function syncCameraZoomHooksBeforeInteract(target) {
+    if (document.documentElement.dataset.cvcSmartFocus === '0') return;
+    const tile = findCameraTileContainerFromTarget(target);
+    if (!tile) return;
+    const hooks = findCameraTileZoomHooks(tile);
+    if (!hooks) return;
+
+    if (isZoomStateObj(hooks.refU.current)) {
+      hooks.refL.current = hooks.refU.current;
+    }
+    hooks.refW.current = null;
+    const box = measureCameraTileInnerBox(tile);
+    if (box && (!hooks.refT.current || (hooks.refU.current.scale <= 1.001 && (
+      Math.abs(hooks.refT.current.width - box.width) > 1 || Math.abs(hooks.refT.current.height - box.height) > 1
+    )))) {
+      hooks.refT.current = { width: box.width, height: box.height };
+    }
+  }
+
+  window.addEventListener('wheel', (e) => {
+    syncCameraZoomHooksBeforeInteract(e.target);
+  }, listenOpts(true));
+
+  window.addEventListener('pointerdown', (e) => {
+    if (e.button === 0) {
+      syncCameraZoomHooksBeforeInteract(e.target);
+    }
+  }, listenOpts(true));
+
+  function readTileNaturalImageSize(tile) {
+    const svg = tile.querySelector('svg[role="img"][aria-label]');
+    if (svg) {
+      try {
+        const bv = svg.viewBox && svg.viewBox.baseVal;
+        if (bv && Number.isFinite(bv.width) && Number.isFinite(bv.height) && bv.width > 0 && bv.height > 0) {
+          return { width: bv.width, height: bv.height };
+        }
+      } catch {}
+      const rawVb = svg.getAttribute('viewBox') || svg.getAttribute('viewbox') || '';
+      const parts = String(rawVb).trim().split(/\s+/);
+      if (parts.length >= 4) {
+        const w = parseFloat(parts[2]);
+        const h = parseFloat(parts[3]);
+        if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
+          return { width: w, height: h };
+        }
+      }
+    }
+    const img = tile.querySelector('img[alt]');
+    if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
+      return { width: img.naturalWidth, height: img.naturalHeight };
+    }
+    return null;
+  }
+
+  window.addEventListener('cvc-sf-restore-camera-zoom', (ev) => {
+    const detail = (ev && ev.detail) || {};
+    const reqId = detail.reqId || '';
+    const entries = Array.isArray(detail.entries) ? detail.entries : [];
+    const fallbackLabels = [];
+    let appliedCount = 0;
+
+    const tileByLabel = new Map();
+    for (const tile of document.querySelectorAll('main div.touch-none.overflow-hidden')) {
+      const svg = tile.querySelector('svg[role="img"][aria-label]');
+      const img = !svg ? tile.querySelector('img[alt]') : null;
+      const rawLbl = svg ? svg.getAttribute('aria-label') : (img ? img.getAttribute('alt') : '');
+      const lbl = String(rawLbl || '').trim().toUpperCase();
+      if (lbl && !tileByLabel.has(lbl)) {
+        tileByLabel.set(lbl, tile);
+      }
+    }
+
+    for (const entry of entries) {
+      const lbl = String((entry && entry.label) || '').trim().toUpperCase();
+      if (!lbl) continue;
+      const tile = tileByLabel.get(lbl);
+      if (!tile) {
+        fallbackLabels.push(lbl);
+        continue;
+      }
+      const box2 = measureCameraTileInnerBox(tile);
+      const hooks = findCameraTileZoomHooks(tile);
+      if (!box2 || !hooks) {
+        fallbackLabels.push(lbl);
+        continue;
+      }
+
+      const scale2 = Math.min(8, Math.max(1, Number(entry.scale) || 1));
+      const imgDims = readTileNaturalImageSize(tile) || (entry.imgW > 0 && entry.imgH > 0 ? { width: entry.imgW, height: entry.imgH } : null);
+      let px2 = 0;
+      let py2 = 0;
+      if (imgDims && entry.width > 0 && entry.height > 0 && Number.isFinite(entry.panX) && Number.isFinite(entry.panY)) {
+        const fit1 = Math.min(entry.width / imgDims.width, entry.height / imgDims.height);
+        const fit2 = Math.min(box2.width / imgDims.width, box2.height / imgDims.height);
+        if (fit1 > 0 && fit2 > 0) {
+          const offX1 = (entry.width - imgDims.width * fit1) * 0.5;
+          const offY1 = (entry.height - imgDims.height * fit1) * 0.5;
+          const offX2 = (box2.width - imgDims.width * fit2) * 0.5;
+          const offY2 = (box2.height - imgDims.height * fit2) * 0.5;
+          const cx = ((entry.width * 0.5 - entry.panX) / scale2 - offX1) / fit1;
+          const cy = ((entry.height * 0.5 - entry.panY) / scale2 - offY1) / fit1;
+          px2 = box2.width * 0.5 - scale2 * (offX2 + cx * fit2);
+          py2 = box2.height * 0.5 - scale2 * (offY2 + cy * fit2);
+        } else {
+          px2 = Number(entry.panX) || 0;
+          py2 = Number(entry.panY) || 0;
+        }
+      } else if (Number.isFinite(entry.cx) && Number.isFinite(entry.cy) && imgDims) {
+        const fit2 = Math.min(box2.width / imgDims.width, box2.height / imgDims.height);
+        const offX2 = (box2.width - imgDims.width * fit2) * 0.5;
+        const offY2 = (box2.height - imgDims.height * fit2) * 0.5;
+        px2 = box2.width * 0.5 - scale2 * (offX2 + entry.cx * fit2);
+        py2 = box2.height * 0.5 - scale2 * (offY2 + entry.cy * fit2);
+      }
+
+      px2 = Math.min(0, Math.max(box2.width * (1 - scale2), px2));
+      py2 = Math.min(0, Math.max(box2.height * (1 - scale2), py2));
+
+      const nextState = { scale: scale2, pan: { x: px2, y: py2 } };
+      hooks.refW.current = null;
+      hooks.refT.current = { width: box2.width, height: box2.height };
+      hooks.refU.current = nextState;
+      hooks.refL.current = nextState;
+      hooks.dispatch(nextState);
+      appliedCount += 1;
+    }
+
+    window.dispatchEvent(new CustomEvent('cvc-sf-restore-camera-zoom-done', {
+      detail: { reqId, appliedCount, fallbackLabels },
+    }));
+  }, listenOpts(false));
 
   window.__CVC_ADO_MAIN_HOOK_CLEANUP__ = () => {
     clearInterval(mainInterval);

@@ -933,11 +933,19 @@ def check_audit_regressions():
         + adv_pipe_res["addition"]["error_count"]
     )
 
-    # 10. Extension filtered-frame banner and v1.0.28 version consistency
+    # 10. Extension filtered-frame banner, size adjuster, marquee select, zoom restore & v1.0.29 consistency
     simplify_src = (EXT_DIR / "ado-simplify.js").read_text(encoding="utf-8")
+    main_hook_src = (EXT_DIR / "ado-main-hook.js").read_text(encoding="utf-8")
+    better_src = (EXT_DIR / "ado-better.js").read_text(encoding="utf-8")
+    popup_src = (EXT_DIR / "popup.js").read_text(encoding="utf-8")
     assert "cvc-se-filtered-banner" in simplify_src
+    assert "cvc-adjust-cuboid-size" in simplify_src and "cvc-adjust-cuboid-size" in main_hook_src
+    assert "cvc-lidar-marquee-select" in better_src and "cvc-lidar-marquee-select" in main_hook_src
+    assert "cvc-sf-restore-camera-zoom" in better_src and "cvc-sf-restore-camera-zoom" in main_hook_src
+    assert "sizeWheelAdjust" in popup_src and "marqueeSelect" in popup_src
     manifest = json.loads((EXT_DIR / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "1.0.28"
+    assert manifest["version"] == "1.0.29"
+    assert "HOOK_VER = '1.0.29'" in main_hook_src
 
 
 def main():

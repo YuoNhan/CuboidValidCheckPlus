@@ -365,7 +365,7 @@
         <span>Cuboid Check+ Bridge</span>
       </div>
       <div class="badges">
-        <span class="badge badge-ver" id="extVersionLbl">v1.0.28</span>
+        <span class="badge badge-ver" id="extVersionLbl">v1.0.29</span>
       </div>
     </div>
 
@@ -387,7 +387,7 @@
             <label class="master-row" for="optSmartFocus">
               <div>
                 <div class="master-title">Smart Focus Selected Object</div>
-                <div class="master-sub">Keep focused camera view(s) &amp; zoom when turning Follow OFF (no camera/view reset, no auto-zoom when picking other objects).</div>
+                <div class="master-sub">Keep focused camera view(s) &amp; zoom when turning Follow OFF (no reset, and fixes native zoom position drift).</div>
               </div>
               <span class="switch">
                 <input type="checkbox" id="optSmartFocus" />
@@ -502,6 +502,28 @@
               </div>
               <span class="switch">
                 <input type="checkbox" id="optSizeUnifyUndo" />
+                <span class="slider"></span>
+              </span>
+            </label>
+
+            <label class="master-row" for="optSizeWheelAdjust">
+              <div>
+                <div class="master-title">Wheel &amp; Arrow Size Adjuster (L/W/H)</div>
+                <div class="master-sub">Hover &amp; scroll or click ▲/▼ on L/W/H with configurable Step (default 0.01m) in both main menu and Simplify HUD.</div>
+              </div>
+              <span class="switch">
+                <input type="checkbox" id="optSizeWheelAdjust" />
+                <span class="slider"></span>
+              </span>
+            </label>
+
+            <label class="master-row" for="optMarqueeSelect">
+              <div>
+                <div class="master-title">Box Select &amp; Group Drag (LiDAR)</div>
+                <div class="master-sub">Click ▭ Box pill (or hold Alt + Left Drag) on 3D LiDAR to select multiple cuboids and drag them together.</div>
+              </div>
+              <span class="switch">
+                <input type="checkbox" id="optMarqueeSelect" />
                 <span class="slider"></span>
               </span>
             </label>

@@ -1,4 +1,4 @@
-# Cuboid Check+ ADO Bridge (Vivaldi Extension `v1.0.28`)
+# Cuboid Check+ ADO Bridge (Vivaldi Extension `v1.0.29`)
 
 Browser bridge connecting **Cuboid & Ratio Validation Check+** (`http://127.0.0.1:5050`) with **`https://ado.treed.ai/`** tabs inside **Vivaldi** (supports Tab Stacks, Workspaces, multiple windows, and MV3 service-worker sleep persistence via `chrome.storage.session`).
 
@@ -34,7 +34,7 @@ Browser bridge connecting **Cuboid & Ratio Validation Check+** (`http://127.0.0.
 ## Popup Controls (`Make Features Better` & `360° Strip`)
 
 - **Make Features Better** *(enabled by default unless noted)*:
-  - **Smart Focus Selected Object**: One-shot zoom/focus without resetting camera & PCD views on toggle off.
+  - **Smart Focus Selected Object**: One-shot zoom/focus without resetting camera & PCD views on toggle off, and fixes native camera zoom/pan position drift when toggling Follow.
   - **B + Left Click Create**: Create a 3D cuboid by holding/tapping `B` + Left Click (unlocks edit immediately).
   - **Double-Click Move / Resize + Reverse Delete**: Requires double-click at the same spot before moving/resizing a cuboid or 2D bbox; supports Left Click + `Shift`/`B` reverse delete when unlocked.
   - **Saved Height Filter**: Remembers and restores Height (`Z`) Range settings across frames.
@@ -43,6 +43,8 @@ Browser bridge connecting **Cuboid & Ratio Validation Check+** (`http://127.0.0.
   - **Simplify Edit HUD**: Compact floating overlay above the PCD viewport when the right sidebar is collapsed (ID apply, missing-TO badges, Class/SubClass, Size, Camera TC/OC, bottom frame selector with filtered badges, mini Z-range slider, and opacity control).
   - **Smart Min Tracking ID**: Allocates the smallest unused `tracking_id` across the sequence on creation.
   - **Double Right-Click Preview (`M`)**: Double right-clicking opens Size Unify preview (`M`).
+  - **Wheel & Arrow Size Adjuster (`L`/`W`/`H`)**: Hover & scroll or click `▲`/`▼` on `L`, `W`, `H` with configurable `Step` (default `0.01m`) in both the main right sidebar and Simplify Edit HUD.
+  - **Box Select & Group Drag (LiDAR)**: Click the top-right `▭ Box` pill (or hold `Alt + Left Drag`) on 3D LiDAR to draw a marquee box, select multiple cuboids at once, and drag them together as a group.
   - **Size Unify (`M`) Undo** *(OFF by default)*: Opt-in batch rollback for multi-frame Size Unify (`M`) applies; captures snapshots strictly while active.
 - **360° Camera Strip (Experimental)** *(OFF by default)*: Optional horizontal loop/strip camera layout toggleable from the popup.
 

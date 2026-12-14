@@ -19,6 +19,7 @@
   const ZFILTER_STORAGE_KEY = 'cvc_saved_zfilter';
   const OPACITY_STORAGE_KEY = 'cvc_simplify_opacity';
   const FRAME_FILTERS_STORAGE_KEY = 'cvc_applied_frame_filters';
+  const SIZE_STEP_STORAGE_KEY = 'cvc_size_step';
   const STYLE_ID = 'cvc-simplify-style';
   const ROOT_ID = 'cvc-simplify-root';
   const CAM_ORDER = { FRONT: 0, REAR: 1, LEFT: 2, RIGHT: 3 };
@@ -28,6 +29,9 @@
 
   let enabled = true;
   let savedZFilterOpt = true;
+  let sizeWheelAdjustOpt = true;
+  let sizeStep = 0.01;
+  let isEnhancingAsideSize = false;
   let savedZ = { enabled: false, minZ: null, maxZ: null };
   let hudOpacity = 0.94;
   let appliedFiltersMap = {};
@@ -40,6 +44,8 @@
     frames: [],
     objects: [],
     selectedTrackingIds: [],
+    selectedCount: 0,
+    selectedSize: null,
     pcdZBounds: null,
     nativeZFilterOn: false,
   };
@@ -69,6 +75,71 @@
     const num = Number(v);
     if (!Number.isFinite(num)) return 0.94;
     return Math.min(1, Math.max(0.25, num));
+  }
+
+  function clampSizeStep(v) {
+    const num = Number(v);
+    if (!Number.isFinite(num) || num <= 0) return 0.01;
+    const clamped = Math.min(2, Math.max(0.001, num));
+    return Math.round(clamped * 10000) / 10000;
+  }
+
+  function formatSizeStep(v) {
+    return String(clampSizeStep(v));
+  }
+
+  function axisLabelToKey(axisLbl) {
+    const u = String(axisLbl || '').trim().toUpperCase();
+    if (u === 'L') return 'length';
+    if (u === 'W') return 'width';
+    if (u === 'H') return 'height';
+    return '';
+  }
+
+  function syncSizeStepUi() {
+    const stepStr = formatSizeStep(sizeStep);
+    const hudInp = document.getElementById('cvc-se-size-step');
+    if (hudInp && document.activeElement !== hudInp) {
+      hudInp.value = stepStr;
+    }
+    const aside = document.querySelector('aside');
+    if (aside) {
+      const asideInp = aside.querySelector('.cvc-ns-step-inp');
+      if (asideInp && document.activeElement !== asideInp) {
+        asideInp.value = stepStr;
+      }
+      aside.querySelectorAll('.cvc-ns-preset').forEach((btn) => {
+        const pv = clampSizeStep(btn.dataset.stepVal);
+        btn.classList.toggle('is-active', Math.abs(pv - sizeStep) < 1e-6);
+      });
+    }
+  }
+
+  function setSizeStep(nextVal, persist = true) {
+    sizeStep = clampSizeStep(nextVal);
+    syncSizeStepUi();
+    if (persist) {
+      try {
+        chrome.storage.local.set({ [SIZE_STEP_STORAGE_KEY]: sizeStep }, () => {
+          void chrome.runtime.lastError;
+        });
+      } catch {
+        // ignore storage error
+      }
+    }
+  }
+
+  function triggerSizeAdjust(axisLbl, sign) {
+    if (!sizeWheelAdjustOpt) return;
+    const axis = axisLabelToKey(axisLbl);
+    if (!axis) return;
+    const step = clampSizeStep(sizeStep);
+    const delta = (sign >= 0 ? 1 : -1) * step;
+    window.dispatchEvent(new CustomEvent('cvc-adjust-cuboid-size', {
+      detail: { axis, delta },
+    }));
+    scheduleSnapshotRequest();
+    scheduleRender();
   }
 
   function setNativeInputValue(inpEl, val, triggerChange = true) {
@@ -909,6 +980,162 @@
         background: rgba(100, 116, 139, 0.25);
         color: #94a3b8;
       }
+
+      /* Interactive Size Chips (Simplify HUD + Native Sidebar) */
+      .cvc-se-size-chip.is-interactive {
+        padding: 1px 4px 1px 6px;
+        align-items: center;
+        cursor: ns-resize;
+        transition: border-color 0.12s ease, background-color 0.12s ease;
+      }
+      .cvc-se-size-chip.is-interactive:hover {
+        border-color: rgba(56, 189, 248, 0.72);
+        background: rgba(14, 116, 144, 0.22);
+      }
+      .cvc-se-size-arrows {
+        display: inline-flex;
+        flex-direction: column;
+        gap: 1px;
+        margin-left: 2px;
+      }
+      .cvc-se-size-arrow-btn {
+        width: 13px;
+        height: 9px;
+        padding: 0;
+        border: 1px solid rgba(51, 65, 85, 0.9);
+        border-radius: 2px;
+        background: rgba(15, 23, 42, 0.92);
+        color: #94a3b8;
+        font-size: 7px;
+        line-height: 1;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+      }
+      .cvc-se-size-arrow-btn:hover {
+        border-color: #38bdf8;
+        background: rgba(14, 116, 144, 0.55);
+        color: #f8fafc;
+      }
+      .cvc-se-size-step-wrap {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        padding: 1px 5px;
+        border-radius: 5px;
+        border: 1px solid #1e293b;
+        background: rgba(15, 23, 42, 0.85);
+        color: #94a3b8;
+        font-size: 10px;
+      }
+      .cvc-se-size-step-inp {
+        width: 48px;
+        height: 18px;
+        border: none;
+        background: transparent;
+        color: #7dd3fc;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 10.5px;
+        font-weight: 600;
+        text-align: center;
+        outline: none;
+        padding: 0;
+      }
+      .cvc-se-size-step-inp::-webkit-inner-spin-button,
+      .cvc-se-size-step-inp::-webkit-outer-spin-button {
+        -webkit-appearance: none;
+        margin: 0;
+      }
+
+      /* Native aside Size enhancements */
+      .cvc-ns-chip {
+        align-items: center !important;
+        cursor: ns-resize;
+        transition: border-color 0.12s ease, background-color 0.12s ease;
+      }
+      .cvc-ns-chip:hover {
+        border-color: rgba(56, 189, 248, 0.75) !important;
+        background: rgba(14, 116, 144, 0.18) !important;
+      }
+      .cvc-ns-arrows {
+        display: inline-flex;
+        flex-direction: column;
+        gap: 1px;
+        margin-left: auto;
+        flex-shrink: 0;
+      }
+      .cvc-ns-arrow-btn {
+        width: 14px;
+        height: 9px;
+        padding: 0;
+        border: 1px solid rgba(51, 65, 85, 0.9);
+        border-radius: 2px;
+        background: rgba(15, 23, 42, 0.92);
+        color: #94a3b8;
+        font-size: 7px;
+        line-height: 1;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+      }
+      .cvc-ns-arrow-btn:hover {
+        border-color: #38bdf8;
+        background: rgba(14, 116, 144, 0.55);
+        color: #f8fafc;
+      }
+      .cvc-ns-step-row {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        padding: 3px 4px 1px;
+        font-size: 10.5px;
+        color: #94a3b8;
+        font-family: "Segoe UI", system-ui, sans-serif;
+      }
+      .cvc-ns-step-lbl {
+        font-size: 10px;
+        font-weight: 600;
+        color: #64748b;
+      }
+      .cvc-ns-step-inp {
+        width: 54px;
+        height: 20px;
+        border-radius: 4px;
+        border: 1px solid #334155;
+        background: rgba(2, 6, 23, 0.9);
+        color: #7dd3fc;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 10.5px;
+        font-weight: 600;
+        text-align: center;
+        outline: none;
+        padding: 0 3px;
+      }
+      .cvc-ns-step-inp:focus {
+        border-color: #38bdf8;
+      }
+      .cvc-ns-preset {
+        height: 18px;
+        padding: 0 5px;
+        border-radius: 4px;
+        border: 1px solid #1e293b;
+        background: rgba(15, 23, 42, 0.85);
+        color: #94a3b8;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 9.5px;
+        cursor: pointer;
+      }
+      .cvc-ns-preset:hover {
+        border-color: #475569;
+        color: #e2e8f0;
+      }
+      .cvc-ns-preset.is-active {
+        border-color: rgba(56, 189, 248, 0.65);
+        background: rgba(14, 116, 144, 0.35);
+        color: #e0f2fe;
+      }
     `;
     (document.head || document.documentElement).appendChild(st);
   }
@@ -1163,8 +1390,9 @@
 
     const spans = Array.from(aside.querySelectorAll('span'));
     const lAnchor = spans.find((sp) => {
+      if (sp.closest('#cvc-simplify-root')) return false;
       const ch = sp.children;
-      return ch && ch.length === 2 && ch[0].textContent.trim() === 'L';
+      return ch && ch.length >= 2 && ch[0].textContent.trim() === 'L';
     });
     if (lAnchor && lAnchor.parentElement) {
       const dimRow = lAnchor.parentElement;
@@ -1837,16 +2065,31 @@
     idApplyEl.disabled = dom.idDisabled;
 
     // SIZE at right of Row 2 (next to Opacity)
-    const sizeSig = JSON.stringify({
-      dims: dom.sizeDims,
+    const snapSize = latestSnapshot && latestSnapshot.selectedSize;
+    const resolveDimDisplay = (d) => {
+      if (snapSize) {
+        const key = axisLabelToKey(d.axis);
+        if (key && typeof snapSize[key] === 'number' && Number.isFinite(snapSize[key])) {
+          return snapSize[key].toFixed(2);
+        }
+      }
+      return String(d.value ?? '');
+    };
+    const sizeRowEl = root.querySelector('#cvc-se-size-row');
+    const sizeStructSig = JSON.stringify({
+      dims: dom.sizeDims.map((d) => ({
+        axis: d.axis,
+        violated: d.violated,
+        exempt: d.exempt,
+        linked: d.linked,
+      })),
       ex: Boolean(dom.exemptCheckboxEl),
       ec: dom.exemptChecked,
       ed: dom.exemptDisabled,
-      t: dom.sizeTitle,
+      wheel: sizeWheelAdjustOpt,
     });
-    if (sizeSig !== lastSizeSig) {
-      lastSizeSig = sizeSig;
-      const sizeRowEl = root.querySelector('#cvc-se-size-row');
+    if (sizeStructSig !== lastSizeSig) {
+      lastSizeSig = sizeStructSig;
       sizeRowEl.innerHTML = '';
       const lbl = document.createElement('span');
       lbl.className = 'cvc-se-sec-lbl';
@@ -1857,15 +2100,90 @@
         const chip = document.createElement('span');
         chip.className =
           'cvc-se-size-chip' +
+          (sizeWheelAdjustOpt ? ' is-interactive' : '') +
           (d.violated ? ' is-violated' : d.exempt ? ' is-exempt' : d.linked ? ' is-linked' : '');
-        if (d.title) chip.title = d.title;
+        chip.dataset.cvcAxis = String(d.axis ?? '');
+        const baseTitle = d.title || '';
+        chip.title = sizeWheelAdjustOpt
+          ? `${baseTitle ? baseTitle + ' · ' : ''}Scroll wheel or ▲/▼ (±${formatSizeStep(sizeStep)} m)`
+          : baseTitle;
+
         const axisEl = document.createElement('b');
         axisEl.textContent = String(d.axis ?? '');
         const valSpan = document.createElement('span');
-        valSpan.textContent = String(d.value ?? '');
+        valSpan.dataset.cvcDimVal = String(d.axis ?? '');
+        valSpan.textContent = resolveDimDisplay(d);
         chip.appendChild(axisEl);
         chip.appendChild(valSpan);
+
+        if (sizeWheelAdjustOpt) {
+          chip.addEventListener('wheel', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!e.deltaY) return;
+            triggerSizeAdjust(d.axis, e.deltaY < 0 ? 1 : -1);
+          }, { passive: false });
+
+          const arrows = document.createElement('span');
+          arrows.className = 'cvc-se-size-arrows';
+          const upBtn = document.createElement('button');
+          upBtn.type = 'button';
+          upBtn.className = 'cvc-se-size-arrow-btn';
+          upBtn.textContent = '▲';
+          upBtn.title = `Increase ${d.axis} (+step)`;
+          upBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            triggerSizeAdjust(d.axis, 1);
+          });
+          const dnBtn = document.createElement('button');
+          dnBtn.type = 'button';
+          dnBtn.className = 'cvc-se-size-arrow-btn';
+          dnBtn.textContent = '▼';
+          dnBtn.title = `Decrease ${d.axis} (-step)`;
+          dnBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            triggerSizeAdjust(d.axis, -1);
+          });
+          arrows.appendChild(upBtn);
+          arrows.appendChild(dnBtn);
+          chip.appendChild(arrows);
+        }
+
         sizeRowEl.appendChild(chip);
+      }
+
+      if (sizeWheelAdjustOpt && dom.sizeDims.length > 0) {
+        const stepWrap = document.createElement('label');
+        stepWrap.className = 'cvc-se-size-step-wrap';
+        stepWrap.title = 'Size adjustment step (m) for wheel scroll & ▲/▼ arrows';
+        const pm = document.createElement('span');
+        pm.textContent = '±';
+        const stepInp = document.createElement('input');
+        stepInp.type = 'number';
+        stepInp.id = 'cvc-se-size-step';
+        stepInp.className = 'cvc-se-size-step-inp';
+        stepInp.step = '0.01';
+        stepInp.min = '0.001';
+        stepInp.max = '2';
+        stepInp.value = formatSizeStep(sizeStep);
+        stepInp.addEventListener('change', () => {
+          setSizeStep(stepInp.value, true);
+        });
+        stepInp.addEventListener('blur', () => {
+          setSizeStep(stepInp.value, true);
+        });
+        stepInp.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            setSizeStep(stepInp.value, true);
+            stepInp.blur();
+          }
+        });
+        stepWrap.appendChild(pm);
+        stepWrap.appendChild(stepInp);
+        sizeRowEl.appendChild(stepWrap);
       }
 
       if (dom.exemptCheckboxEl) {
@@ -1889,6 +2207,12 @@
         exLbl.appendChild(sp);
         sizeRowEl.appendChild(exLbl);
       }
+    } else {
+      for (const d of dom.sizeDims) {
+        const valEl = sizeRowEl.querySelector(`[data-cvc-dim-val="${String(d.axis ?? '')}"]`);
+        if (valEl) valEl.textContent = resolveDimDisplay(d);
+      }
+      syncSizeStepUi();
     }
 
     // Camera Attributes 2x2 grid (FRONT | REAR on row 1, LEFT | RIGHT on row 2)
@@ -2275,12 +2599,176 @@
     }
   }
 
+  function isSelfAsideSizeMutation(mutations) {
+    if (isEnhancingAsideSize) return true;
+    if (!Array.isArray(mutations) || mutations.length === 0) return false;
+    for (const m of mutations) {
+      const tgt = m && m.target;
+      const tgtEl = tgt && tgt.nodeType === 1 ? tgt : (tgt && tgt.parentElement);
+      if (tgtEl && tgtEl.closest && tgtEl.closest('[data-cvc-injected="1"]')) continue;
+      const changed = [
+        ...(m.addedNodes ? Array.from(m.addedNodes) : []),
+        ...(m.removedNodes ? Array.from(m.removedNodes) : []),
+      ];
+      if (
+        changed.length > 0 &&
+        changed.every((n) => n && n.dataset && n.dataset.cvcInjected === '1')
+      ) {
+        continue;
+      }
+      return false;
+    }
+    return true;
+  }
+
+  function enhanceNativeAsideSize() {
+    const aside = document.querySelector('aside');
+    if (!aside) return;
+
+    if (!sizeWheelAdjustOpt) {
+      isEnhancingAsideSize = true;
+      try {
+        aside.querySelectorAll('[data-cvc-injected="1"]').forEach((el) => el.remove());
+        aside.querySelectorAll('.cvc-ns-chip').forEach((el) => el.classList.remove('cvc-ns-chip'));
+      } finally {
+        isEnhancingAsideSize = false;
+      }
+      return;
+    }
+
+    injectStyle();
+    const spans = Array.from(aside.querySelectorAll('span'));
+    const lAnchor = spans.find((sp) => {
+      if (sp.closest('#cvc-simplify-root') || sp.closest('[data-cvc-injected="1"]')) return false;
+      const ch = sp.children;
+      return ch && ch.length >= 2 && ch[0].textContent.trim() === 'L';
+    });
+    if (!lAnchor || !lAnchor.parentElement) return;
+
+    const dimRow = lAnchor.parentElement;
+    const sizeBox = dimRow.parentElement;
+    if (!sizeBox) return;
+
+    isEnhancingAsideSize = true;
+    try {
+      for (const chip of Array.from(dimRow.children)) {
+        if (!chip.children || chip.children.length < 2) continue;
+        const axis = chip.children[0].textContent.trim().toUpperCase();
+        if (axis !== 'L' && axis !== 'W' && axis !== 'H') continue;
+
+        if (!chip.classList.contains('cvc-ns-chip')) chip.classList.add('cvc-ns-chip');
+        chip.dataset.cvcSizeAxis = axis;
+        if (chip.dataset.cvcSizeBound !== '1') {
+          chip.dataset.cvcSizeBound = '1';
+          chip.addEventListener('wheel', (e) => {
+            if (!sizeWheelAdjustOpt) return;
+            e.preventDefault();
+            e.stopPropagation();
+            if (!e.deltaY) return;
+            triggerSizeAdjust(chip.dataset.cvcSizeAxis, e.deltaY < 0 ? 1 : -1);
+          }, { passive: false });
+        }
+
+        if (!chip.querySelector('.cvc-ns-arrows')) {
+          const arrows = document.createElement('span');
+          arrows.className = 'cvc-ns-arrows';
+          arrows.dataset.cvcInjected = '1';
+
+          const upBtn = document.createElement('button');
+          upBtn.type = 'button';
+          upBtn.className = 'cvc-ns-arrow-btn';
+          upBtn.textContent = '▲';
+          upBtn.title = `Increase ${axis} (+step)`;
+          upBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            triggerSizeAdjust(chip.dataset.cvcSizeAxis, 1);
+          });
+
+          const dnBtn = document.createElement('button');
+          dnBtn.type = 'button';
+          dnBtn.className = 'cvc-ns-arrow-btn';
+          dnBtn.textContent = '▼';
+          dnBtn.title = `Decrease ${axis} (-step)`;
+          dnBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            triggerSizeAdjust(chip.dataset.cvcSizeAxis, -1);
+          });
+
+          arrows.appendChild(upBtn);
+          arrows.appendChild(dnBtn);
+          chip.appendChild(arrows);
+        }
+      }
+
+      if (!sizeBox.querySelector('.cvc-ns-step-row')) {
+        const stepRow = document.createElement('div');
+        stepRow.className = 'cvc-ns-step-row';
+        stepRow.dataset.cvcInjected = '1';
+
+        const lbl = document.createElement('span');
+        lbl.className = 'cvc-ns-step-lbl';
+        lbl.textContent = 'Step';
+
+        const inp = document.createElement('input');
+        inp.type = 'number';
+        inp.className = 'cvc-ns-step-inp';
+        inp.step = '0.01';
+        inp.min = '0.001';
+        inp.max = '2';
+        inp.value = formatSizeStep(sizeStep);
+        inp.title = 'Adjustment step in meters (hover L/W/H & scroll, or click ▲/▼)';
+        inp.addEventListener('change', () => setSizeStep(inp.value, true));
+        inp.addEventListener('blur', () => setSizeStep(inp.value, true));
+        inp.addEventListener('keydown', (e) => {
+          e.stopPropagation();
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            setSizeStep(inp.value, true);
+            inp.blur();
+          }
+        });
+
+        stepRow.appendChild(lbl);
+        stepRow.appendChild(inp);
+
+        for (const pVal of [0.01, 0.05, 0.1]) {
+          const pBtn = document.createElement('button');
+          pBtn.type = 'button';
+          pBtn.className = 'cvc-ns-preset';
+          pBtn.dataset.stepVal = String(pVal);
+          pBtn.textContent = String(pVal);
+          pBtn.title = `Set step = ${pVal}m`;
+          pBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setSizeStep(pVal, true);
+          });
+          stepRow.appendChild(pBtn);
+        }
+
+        const unit = document.createElement('span');
+        unit.className = 'cvc-ns-step-lbl';
+        unit.textContent = 'm';
+        stepRow.appendChild(unit);
+
+        sizeBox.appendChild(stepRow);
+      }
+
+      syncSizeStepUi();
+    } finally {
+      isEnhancingAsideSize = false;
+    }
+  }
+
   function renderAll() {
+    if (isJumpLocked()) return;
+    enhanceNativeAsideSize();
     if (!enabled) {
       hideSimplifyUi();
       return;
     }
-    if (isJumpLocked()) return;
     const root = ensureRootDom();
     const pcdEl = findPcdViewportEl();
     const pcdRect = pcdEl ? pcdEl.getBoundingClientRect() : null;
@@ -2289,7 +2777,7 @@
   }
 
   function scheduleRender() {
-    if (!enabled || isJumpLocked() || renderRafId) return;
+    if ((!enabled && !sizeWheelAdjustOpt) || isJumpLocked() || renderRafId) return;
     renderRafId = window.requestAnimationFrame(() => {
       renderRafId = 0;
       renderAll();
@@ -2330,8 +2818,9 @@
       }
       obsAsideEl = aside || null;
       if (aside) {
-        obsAside = new MutationObserver(() => {
-          if (enabled && !isJumpLocked()) scheduleRender();
+        obsAside = new MutationObserver((mutations) => {
+          if (isSelfAsideSizeMutation(mutations)) return;
+          if ((enabled || sizeWheelAdjustOpt) && !isJumpLocked()) scheduleRender();
         });
         obsAside.observe(aside, {
           childList: true,
@@ -2341,7 +2830,7 @@
           attributeFilter: ['aria-hidden', 'style', 'class', 'disabled', 'aria-pressed'],
         });
         aside.addEventListener('transitionend', () => {
-          if (enabled && !isJumpLocked()) scheduleRender();
+          if ((enabled || sizeWheelAdjustOpt) && !isJumpLocked()) scheduleRender();
         });
       }
     }
@@ -2410,6 +2899,8 @@
     if (msg.action === 'better_update_options' && msg.options) {
       enabled = msg.options.simplifyEdit !== false;
       savedZFilterOpt = msg.options.savedZFilter !== false;
+      sizeWheelAdjustOpt = msg.options.sizeWheelAdjust !== false;
+      enhanceNativeAsideSize();
       if (!enabled) {
         hideSimplifyUi();
       } else {
@@ -2431,6 +2922,8 @@
       const next = changes[BETTER_STORAGE_KEY].newValue || {};
       enabled = next.simplifyEdit !== false;
       savedZFilterOpt = next.savedZFilter !== false;
+      sizeWheelAdjustOpt = next.sizeWheelAdjust !== false;
+      enhanceNativeAsideSize();
       if (!enabled) {
         hideSimplifyUi();
       } else {
@@ -2446,6 +2939,12 @@
       hudOpacity = clampOpacity(changes[OPACITY_STORAGE_KEY].newValue);
       scheduleRender();
     }
+    if (changes[SIZE_STEP_STORAGE_KEY]) {
+      sizeStep = clampSizeStep(changes[SIZE_STEP_STORAGE_KEY].newValue);
+      lastSizeSig = '';
+      syncSizeStepUi();
+      scheduleRender();
+    }
     if (changes[FRAME_FILTERS_STORAGE_KEY]) {
       appliedFiltersMap = changes[FRAME_FILTERS_STORAGE_KEY].newValue || {};
       scheduleRender();
@@ -2453,22 +2952,27 @@
   });
 
   chrome.storage.local.get(
-    [BETTER_STORAGE_KEY, ZFILTER_STORAGE_KEY, OPACITY_STORAGE_KEY, FRAME_FILTERS_STORAGE_KEY],
+    [BETTER_STORAGE_KEY, ZFILTER_STORAGE_KEY, OPACITY_STORAGE_KEY, SIZE_STEP_STORAGE_KEY, FRAME_FILTERS_STORAGE_KEY],
     (data) => {
       const o = data && data[BETTER_STORAGE_KEY];
       enabled = !o || o.simplifyEdit !== false;
       savedZFilterOpt = !o || o.savedZFilter !== false;
+      sizeWheelAdjustOpt = !o || o.sizeWheelAdjust !== false;
       if (data && data[ZFILTER_STORAGE_KEY]) {
         savedZ = normalizeSavedZ(data[ZFILTER_STORAGE_KEY]);
       }
       if (data && data[OPACITY_STORAGE_KEY] !== undefined) {
         hudOpacity = clampOpacity(data[OPACITY_STORAGE_KEY]);
       }
+      if (data && data[SIZE_STEP_STORAGE_KEY] !== undefined) {
+        sizeStep = clampSizeStep(data[SIZE_STEP_STORAGE_KEY]);
+      }
       if (data && data[FRAME_FILTERS_STORAGE_KEY] && typeof data[FRAME_FILTERS_STORAGE_KEY] === 'object') {
         appliedFiltersMap = data[FRAME_FILTERS_STORAGE_KEY];
       }
       ensureRootDom();
       setupObservers();
+      enhanceNativeAsideSize();
       if (!enabled) {
         hideSimplifyUi();
       } else {
@@ -2483,8 +2987,8 @@
     if (!obsAsideEl || !obsAsideEl.isConnected || !obsMainEl || !obsMainEl.isConnected || !obsTbEl || !obsTbEl.isConnected) {
       setupObservers();
     }
-    if (enabled && !isJumpLocked()) {
-      scheduleSnapshotRequest();
+    if ((enabled || sizeWheelAdjustOpt) && !isJumpLocked()) {
+      if (enabled) scheduleSnapshotRequest();
       scheduleRender();
     }
   }, 1500);
