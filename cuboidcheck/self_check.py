@@ -1021,6 +1021,113 @@ def check_audit_regressions():
     sw_post = hd.check_heading_errors([(1, sw_cli.read_json("a1")), (2, sw_cli.read_json("a2"))], "seq_swap", "pkg-sw", "PkgSw", {})
     assert sw_post == [], f"Expected 0 post-swap errors, got: {sw_post}"
 
+    # 12. 2D Rigid Ego-Motion & Vehicle Yaw-Flip hardening:
+    # (a) Gradual ego turn (12 deg/frame * 8 frames = 96 deg total): 0 vehicle false flips & split parallel turns
+    def _rot_xy(x, y, deg):
+        r = math.radians(deg)
+        c, s = math.cos(r), math.sin(r)
+        return (c * x - s * y, s * x + c * y)
+
+    def _mk_world_veh(tid, x, y, yaw_deg):
+        q = _qz_deg(yaw_deg)
+        return {
+            "tracking_id": tid,
+            "category": "vehicle",
+            "sub_class": "sedan",
+            "length": 4.5,
+            "width": 1.85,
+            "height": 1.5,
+            "pose_in_lidar": {"location": [x, y, 0.0], "orientation": q},
+            "pose_in_vehicle": {"location": [x, y, 0.0], "orientation": q},
+            "pose_in_lidar_target": {"location": [x, y, 0.0], "orientation": [0.0, 0.0, math.radians(yaw_deg)], "order": "EXYZ"},
+            "cameras": [],
+        }
+
+    def _mk_world_stopper(tid, x, y, yaw_deg):
+        obj = _mk_stopper(tid, yaw_deg)
+        obj["pose_in_lidar"]["location"] = [x, y, 0.0]
+        obj["pose_in_vehicle"]["location"] = [x, y, 0.0]
+        obj["pose_in_lidar_target"]["location"] = [x, y, 0.0]
+        return obj
+
+    turn_frames = []
+    for fi in range(8):
+        ego_deg = 12.0 * fi  # world landmarks rotate by -ego_deg in lidar frame
+        px, py = _rot_xy(10.0, 4.0, -ego_deg)
+        vx, vy = _rot_xy(12.0, -3.0, -ego_deg)
+        l1x, l1y = _rot_xy(6.0, 3.0, -ego_deg)
+        l2x, l2y = _rot_xy(14.0, 5.0, -ego_deg)
+        l3x, l3y = _rot_xy(15.0, -4.0, -ego_deg)
+        v_yaw = hd._wrap_deg(0.0 - ego_deg)
+        # Parallel stopper rotates naturally with world; after turning past -90 deg it keeps forward-valid +88..+82 deg
+        s_raw = hd._wrap_deg(-78.0 - 0.5 * ego_deg)
+        # Keep physical orientation consistent inside +-90 deg via Alt+3 when crossing 90 deg
+        s_yaw = s_raw if abs(s_raw) <= 90.0 else hd._wrap_deg(s_raw + 180.0)
+        turn_frames.append((
+            fi + 1,
+            {
+                "pcd_filename": f"{fi:04d}_Lidar_20261216_090000_000001_{fi * 5:06d}.pcd",
+                "object_list": [
+                    _mk_world_veh(1, vx, vy, v_yaw),
+                    _mk_world_veh(2, px, py, v_yaw),
+                    _mk_world_stopper(10, l1x, l1y, s_yaw),
+                    _mk_world_stopper(11, l2x, l2y, s_yaw),
+                    _mk_world_stopper(12, l3x, l3y, s_yaw),
+                ],
+            },
+        ))
+    turn_errs = hd.check_heading_errors(turn_frames, "seq_turn", "pkg-t", "PkgT", {})
+    assert not any(r["error_type"] == "vehicle_yaw_flip" for r in turn_errs), turn_errs
+    assert turn_errs == [], f"Gradual ego turn should not false-flag parallel split: {turn_errs}"
+
+    # (b) Alt+2/3 180° flip of 4 stoppers on Fr2 must NEVER trick ego-motion into flagging a stationary Vehicle
+    alt_frames = []
+    for fi, sy in enumerate((-88.0, 92.0, -88.0), start=1):
+        alt_frames.append((
+            fi,
+            {
+                "object_list": [
+                    _mk_world_veh(1, 10.0, 0.0, 0.0),
+                    _mk_world_stopper(10, 4.0, 2.0, sy),
+                    _mk_world_stopper(11, 7.0, 2.0, sy),
+                    _mk_world_stopper(12, 4.0, -2.0, sy),
+                    _mk_world_stopper(13, 7.0, -2.0, sy),
+                ]
+            },
+        ))
+    alt_vflips = [r for r in hd.check_heading_errors(alt_frames, "seq_alt", "pkg-a", "PkgA", {}) if r["error_type"] == "vehicle_yaw_flip"]
+    assert alt_vflips == [], f"Obstacle 180° flip caused false vehicle_yaw_flip: {alt_vflips}"
+
+    # (c) Multi-frame flipped segment (Fr4~Fr7 in Fr1~Fr10) uses nearest boundaries (Fr3 / Fr8), NEVER distant Fr1
+    seg_frames = []
+    for fi in range(1, 11):
+        vy = 180.0 if 4 <= fi <= 7 else 0.0
+        seg_frames.append((
+            fi,
+            {
+                "object_list": [
+                    _mk_world_veh(1, 10.0, 0.0, vy),
+                    _mk_world_stopper(10, 5.0, 2.0, 88.0),
+                    _mk_world_stopper(11, 9.0, -2.0, 88.0),
+                ]
+            },
+        ))
+    seg_vflips = [r for r in hd.check_heading_errors(seg_frames, "seq_seg", "pkg-s", "PkgS", {}) if r["error_type"] == "vehicle_yaw_flip"]
+    assert sorted(r["frame"] for r in seg_vflips) == [4, 5, 6, 7], seg_vflips
+    for r in seg_vflips:
+        assert "vs Fr1" not in r["message"], r
+        assert ("vs Fr3" in r["message"]) or ("vs Fr8" in r["message"]), r
+
+    # (d) Scene/tick timestamp jump breaks run cleanly with 0 false vehicle_yaw_flip
+    jump_frames = [
+        (1, {"pcd_filename": "0000_Lidar_20261216_000010.pcd", "object_list": [_mk_world_veh(1, 10.0, 0.0, 0.0), _mk_world_stopper(10, 5.0, 2.0, 88.0)]}),
+        (2, {"pcd_filename": "0001_Lidar_20261216_000020.pcd", "object_list": [_mk_world_veh(1, 10.0, 0.0, 0.0), _mk_world_stopper(10, 5.0, 2.0, 88.0)]}),
+        (3, {"pcd_filename": "0002_Lidar_20261216_000030.pcd", "object_list": [_mk_world_veh(1, 10.0, 0.0, 0.0), _mk_world_stopper(10, 5.0, 2.0, 88.0)]}),
+        (4, {"pcd_filename": "0003_Lidar_20261216_000500.pcd", "object_list": [_mk_world_veh(1, 10.0, 0.0, 180.0), _mk_world_stopper(10, 5.0, 2.0, -88.0)]}),
+    ]
+    jump_vflips = [r for r in hd.check_heading_errors(jump_frames, "seq_jmp", "pkg-j", "PkgJ", {}) if r["error_type"] == "vehicle_yaw_flip"]
+    assert jump_vflips == [], f"Tick jump should break run without false flip: {jump_vflips}"
+
 
 def main():
     n_py = check_py_compile()

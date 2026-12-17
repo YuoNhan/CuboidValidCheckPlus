@@ -4,6 +4,7 @@ Derived directly from ToolOrg (`index-web-tool.js`) and project QC heading stand
 """
 
 import math
+import re
 import statistics
 
 from .common import (
@@ -78,10 +79,22 @@ PARALLEL_YAW_MIN_DEG = 75.0
 PARALLEL_YAW_MAX_DEG = 105.0
 DISCRETE_TILT_MARGIN_DEG = 3.0
 
-# Vehicle sudden ~180° yaw flip detection (for Heading Rule Check Errors)
+# Vehicle sudden ~180° yaw flip & 2D rigid ego-motion detection
 VEHICLE_FLIP_TOL_DEG = 25.0
+VEHICLE_FLIP_STRICT_TOL_DEG = 15.0
 VEHICLE_FLIP_MAX_FRAME_GAP = 2
 VEHICLE_EGO_ROT_INLIER_TOL_DEG = 20.0
+VEHICLE_FLIP_STATIONARY_POS_M = 0.5
+
+EGO_MIN_PAIR_DIST_M = 1.0
+EGO_PAIR_DIST_TOL_M = 0.35
+EGO_PAIR_ANGLE_INLIER_DEG = 10.0
+EGO_MAX_STEP_TRANS_M = 12.0
+EGO_MAX_STEP_YAW_DEG = 60.0
+PARALLEL_MAX_STEP_EGO_YAW_DEG = 25.0
+PARALLEL_MAX_CUM_EGO_YAW_DEG = 30.0
+
+_TICK_SUFFIX_RE = re.compile(r"^.+_(\d+)$")
 
 
 def parallel_heading_family(sub_key: str):
@@ -427,6 +440,39 @@ def _check_pillar_heading_obj(
     }
 
 
+def _extract_xy(obj):
+    """Return `(x, y)` floats from `pose_in_lidar.location`, or None."""
+    loc = (obj.get("pose_in_lidar") or {}).get("location")
+    if isinstance(loc, (list, tuple)) and len(loc) >= 2:
+        x = safe_float(loc[0])
+        y = safe_float(loc[1])
+        if x is not None and y is not None:
+            return (x, y)
+    return None
+
+
+def _extract_frame_tick(data):
+    """Extract trailing numeric tick/timestamp from `pcd_filename` or `img_filenames[0]` when present."""
+    if not isinstance(data, dict):
+        return None
+    candidates = []
+    if data.get("pcd_filename"):
+        candidates.append(str(data.get("pcd_filename")))
+    imgs = data.get("img_filenames")
+    if isinstance(imgs, (list, tuple)) and imgs:
+        candidates.append(str(imgs[0]))
+    for raw in candidates:
+        stem = re.sub(r"\.gz$", "", raw.strip(), flags=re.IGNORECASE)
+        stem = re.sub(r"\.[^/.]+$", "", stem)
+        m = _TICK_SUFFIX_RE.match(stem)
+        if m:
+            try:
+                return int(m.group(1))
+            except ValueError:
+                continue
+    return None
+
+
 def _estimate_scene_dyaw(prev_f, cur_f, frame_rigid_yaws, exclude_tid):
     """Estimate circular-median rigid scene yaw delta (deg) between two frames for ego-turn compensation."""
     prev_map = frame_rigid_yaws.get(prev_f) or {}
@@ -453,16 +499,240 @@ def _estimate_scene_dyaw(prev_f, cur_f, frame_rigid_yaws, exclude_tid):
     return 0.0
 
 
-def _check_vehicle_yaw_flips(frames, seq_name, package_id, package, aliases):
-    """Detect Vehicle cuboids whose yaw suddenly flips ~180° between nearby frames."""
-    frame_rigid_yaws = {}
+def _estimate_step_ego_motion(pos_map_a, pos_map_b, veh_yaw_a=None, veh_yaw_b=None, tick_jump=False):
+    """Estimate 2D rigid ego-motion (`frame_a -> frame_b`) using `(x, y)` landmark pair geometry.
+
+    Using `(x, y)` locations instead of obstacle yaws makes ego-turn estimation completely
+    immune to discrete Alt+2/Alt+3 90°/180° flips of Parking Obstacles.
+    """
+    if tick_jump:
+        return {"dyaw_deg": 0.0, "tx": 0.0, "ty": 0.0, "reliable": False, "status": "jump", "inliers": 0}
+
+    common_tids = sorted(
+        (set(pos_map_a) & set(pos_map_b)),
+        key=lambda t: (0 if pos_map_a[t][2] else 1, int(t) if t.isdigit() else 10 ** 9, t),
+    )
+    if len(common_tids) < 2:
+        return {"dyaw_deg": 0.0, "tx": 0.0, "ty": 0.0, "reliable": False, "status": "sparse", "inliers": 0}
+
+    cand_tids = common_tids[:30]
+    pairs = []
+    had_non_rigid_pair = False
+    n_cand = len(cand_tids)
+    for i in range(n_cand):
+        t1 = cand_tids[i]
+        x1a, y1a, _ = pos_map_a[t1]
+        x1b, y1b, _ = pos_map_b[t1]
+        for j in range(i + 1, n_cand):
+            t2 = cand_tids[j]
+            x2a, y2a, _ = pos_map_a[t2]
+            x2b, y2b, _ = pos_map_b[t2]
+            dxa, dya = x2a - x1a, y2a - y1a
+            dxb, dyb = x2b - x1b, y2b - y1b
+            da = math.hypot(dxa, dya)
+            db = math.hypot(dxb, dyb)
+            if min(da, db) < EGO_MIN_PAIR_DIST_M:
+                continue
+            d_err = abs(db - da)
+            if d_err > EGO_PAIR_DIST_TOL_M:
+                had_non_rigid_pair = True
+                continue
+            d_ang = _wrap_deg(math.degrees(math.atan2(dyb, dxb) - math.atan2(dya, dxa)))
+            pairs.append((t1, t2, d_ang, max(da, db), d_err))
+
+    if not pairs:
+        # Degenerate zero-baseline fallback (only when landmarks had zero baseline, never when distances broke)
+        if not had_non_rigid_pair and veh_yaw_a and veh_yaw_b:
+            vdiffs = [
+                _wrap_deg(veh_yaw_b[tid] - vy)
+                for tid, vy in veh_yaw_a.items()
+                if tid in veh_yaw_b
+            ]
+            if len(vdiffs) >= 3:
+                s_sin = sum(math.sin(math.radians(d)) for d in vdiffs)
+                s_cos = sum(math.cos(math.radians(d)) for d in vdiffs)
+                if abs(s_sin) >= 1e-9 or abs(s_cos) >= 1e-9:
+                    ref_deg = math.degrees(math.atan2(s_sin, s_cos))
+                    shifted = [_wrap_deg(d - ref_deg) for d in vdiffs]
+                    med_deg = _wrap_deg(ref_deg + statistics.median(shifted))
+                    inliers = sum(1 for d in vdiffs if abs(_wrap_deg(d - med_deg)) <= VEHICLE_EGO_ROT_INLIER_TOL_DEG)
+                    if inliers >= 3 and inliers >= len(vdiffs) * 0.5 and abs(med_deg) <= EGO_MAX_STEP_YAW_DEG:
+                        return {
+                            "dyaw_deg": med_deg,
+                            "tx": 0.0,
+                            "ty": 0.0,
+                            "reliable": True,
+                            "status": "ok",
+                            "inliers": inliers,
+                        }
+        return {"dyaw_deg": 0.0, "tx": 0.0, "ty": 0.0, "reliable": False, "status": "jump", "inliers": 0}
+
+    # Find angular cluster with highest count & longest baseline support
+    best_inliers = []
+    best_score = (-1, -1.0)
+    for _, _, center, _, _ in pairs:
+        cluster = [p for p in pairs if abs(_wrap_deg(p[2] - center)) <= EGO_PAIR_ANGLE_INLIER_DEG]
+        sc = (len(cluster), sum(p[3] for p in cluster))
+        if sc > best_score:
+            best_score = sc
+            best_inliers = cluster
+
+    s_sin = sum(math.sin(math.radians(p[2])) for p in best_inliers)
+    s_cos = sum(math.cos(math.radians(p[2])) for p in best_inliers)
+    if abs(s_sin) < 1e-9 and abs(s_cos) < 1e-9:
+        return {"dyaw_deg": 0.0, "tx": 0.0, "ty": 0.0, "reliable": False, "status": "jump", "inliers": 0}
+    ref_deg = math.degrees(math.atan2(s_sin, s_cos))
+    shifted = [_wrap_deg(p[2] - ref_deg) for p in best_inliers]
+    med_deg = _wrap_deg(ref_deg + statistics.median(shifted))
+    if abs(med_deg) > EGO_MAX_STEP_YAW_DEG:
+        return {"dyaw_deg": 0.0, "tx": 0.0, "ty": 0.0, "reliable": False, "status": "jump", "inliers": 0}
+
+    inlier_tids = set()
+    for t1, t2, _, _, _ in best_inliers:
+        inlier_tids.add(t1)
+        inlier_tids.add(t2)
+
+    th = math.radians(med_deg)
+    c_th, s_th = math.cos(th), math.sin(th)
+    txs, tys = [], []
+    for tid in inlier_tids:
+        xa, ya, _ = pos_map_a[tid]
+        xb, yb, _ = pos_map_b[tid]
+        txs.append(xb - (c_th * xa - s_th * ya))
+        tys.append(yb - (s_th * xa + c_th * ya))
+    tx = statistics.median(txs)
+    ty = statistics.median(tys)
+    trans_m = math.hypot(tx, ty)
+    if trans_m > EGO_MAX_STEP_TRANS_M:
+        return {"dyaw_deg": 0.0, "tx": 0.0, "ty": 0.0, "reliable": False, "status": "jump", "inliers": 0}
+
+    rigid_pts = 0
+    for tid in cand_tids:
+        xa, ya, _ = pos_map_a[tid]
+        xb, yb, _ = pos_map_b[tid]
+        px = c_th * xa - s_th * ya + tx
+        py = s_th * xa + c_th * ya + ty
+        if math.hypot(xb - px, yb - py) <= 0.45:
+            rigid_pts += 1
+
+    max_base = max(p[3] for p in best_inliers)
+    min_derr = min(p[4] for p in best_inliers)
+    reliable = (
+        (rigid_pts >= 3 and len(best_inliers) >= max(2, int(len(pairs) * 0.4)))
+        or (rigid_pts == 2 and max_base >= 1.5 and min_derr <= 0.25 and trans_m <= 8.0)
+    )
+    return {
+        "dyaw_deg": med_deg if reliable else 0.0,
+        "tx": tx if reliable else 0.0,
+        "ty": ty if reliable else 0.0,
+        "reliable": reliable,
+        "status": "ok" if reliable else "jump",
+        "inliers": rigid_pts,
+    }
+
+
+def _build_sequence_ego_steps(frames):
+    """Precompute step-wise 2D rigid ego-motion across ordered sequence frames."""
+    pos_maps = {}
+    veh_yaw_maps = {}
+    ticks = {}
+
+    for set_num, data in frames:
+        if isinstance(data, dict) and data.get("_missing_frame"):
+            continue
+        f_num = int(set_num)
+        pmap = pos_maps.setdefault(f_num, {})
+        vmap = veh_yaw_maps.setdefault(f_num, {})
+        ticks[f_num] = _extract_frame_tick(data)
+        for obj in extract_object_list(data) or []:
+            tid_raw = obj.get("tracking_id")
+            tid_str = "" if tid_raw is None else str(tid_raw).strip()
+            if not tid_str or tid_str == "-1":
+                continue
+            cat = obj.get("category") or ""
+            sub_raw = str(obj.get("sub_class") or "").strip().lower()
+            obj_cls = resolve_class(cat, sub_raw)
+            if obj_cls not in ("Vehicle", "Parking Obstacle"):
+                continue
+            xy = _extract_xy(obj)
+            if xy is not None and tid_str not in pmap:
+                pmap[tid_str] = (xy[0], xy[1], obj_cls == "Parking Obstacle")
+            if obj_cls == "Vehicle" and tid_str not in vmap:
+                vmap[tid_str] = _wrap_deg(math.degrees(_extract_yaw_rad(obj)))
+
+    sorted_fnums = sorted(pos_maps)
+    fnum_to_idx = {f: i for i, f in enumerate(sorted_fnums)}
+
+    pos_dts = []
+    for k in range(1, len(sorted_fnums)):
+        t_prev = ticks.get(sorted_fnums[k - 1])
+        t_cur = ticks.get(sorted_fnums[k])
+        if t_prev is not None and t_cur is not None and t_cur > t_prev:
+            pos_dts.append(t_cur - t_prev)
+    med_dt = statistics.median(pos_dts) if len(pos_dts) >= 2 else None
+    jump_limit = max(6.0 * med_dt, med_dt + 150.0) if med_dt is not None else None
+
+    step_motion = {}
+    for k in range(1, len(sorted_fnums)):
+        fa = sorted_fnums[k - 1]
+        fb = sorted_fnums[k]
+        ta, tb = ticks.get(fa), ticks.get(fb)
+        tick_jump = False
+        if ta is not None and tb is not None:
+            dt = tb - ta
+            if dt <= 0 or (jump_limit is not None and dt > jump_limit):
+                tick_jump = True
+        step_motion[(fa, fb)] = _estimate_step_ego_motion(
+            pos_maps[fa],
+            pos_maps[fb],
+            veh_yaw_a=veh_yaw_maps[fa],
+            veh_yaw_b=veh_yaw_maps[fb],
+            tick_jump=tick_jump,
+        )
+
+    return sorted_fnums, fnum_to_idx, pos_maps, step_motion
+
+
+def _accumulated_ego_dyaw(f_a, f_b, sorted_fnums, fnum_to_idx, step_motion):
+    """Integrate adjacent ego-yaw deltas over `f_a -> f_b`.
+
+    Returns `(total_dyaw_deg, all_reliable, has_jump, max_step_abs_dyaw)`.
+    """
+    ia = fnum_to_idx.get(f_a)
+    ib = fnum_to_idx.get(f_b)
+    if ia is None or ib is None or ib <= ia:
+        return 0.0, False, True, 0.0
+
+    tot_dyaw = 0.0
+    all_reliable = True
+    has_jump = False
+    max_step = 0.0
+    for idx in range(ia, ib):
+        st = step_motion.get((sorted_fnums[idx], sorted_fnums[idx + 1]))
+        if not st:
+            return 0.0, False, True, max_step
+        if st["status"] == "jump":
+            has_jump = True
+        if not st["reliable"]:
+            all_reliable = False
+        dy = st["dyaw_deg"]
+        tot_dyaw += dy
+        max_step = max(max_step, abs(dy))
+
+    return _wrap_deg(tot_dyaw), all_reliable, has_jump, max_step
+
+
+def _check_vehicle_yaw_flips(frames, seq_name, package_id, package, aliases, ego_data=None):
+    """Detect Vehicle cuboids whose yaw suddenly flips ~180° between adjacent valid frames."""
+    if ego_data is None:
+        ego_data = _build_sequence_ego_steps(frames)
+    sorted_fnums, fnum_to_idx, pos_maps, step_motion = ego_data
     veh_tracks = {}
 
     for set_num, data in frames:
         if isinstance(data, dict) and data.get("_missing_frame"):
             continue
         f_num = int(set_num)
-        rigid_map = frame_rigid_yaws.setdefault(f_num, {})
         seen_veh = set()
         for obj in extract_object_list(data) or []:
             tid_raw = obj.get("tracking_id")
@@ -473,53 +743,85 @@ def _check_vehicle_yaw_flips(frames, seq_name, package_id, package, aliases):
             cat = obj.get("category") or ""
             sub_raw = str(obj.get("sub_class") or "").strip().lower()
             obj_cls = resolve_class(cat, sub_raw)
+            if obj_cls != "Vehicle" or tid_str in seen_veh:
+                continue
+
+            seen_veh.add(tid_str)
             sub_norm = normalize_sub_class(sub_raw, aliases)
-            sub_key = sub_raw if sub_raw in ALL_HEADING_SUBS else sub_norm.lower()
             yaw_deg = _wrap_deg(math.degrees(_extract_yaw_rad(obj)))
-
-            if obj_cls == "Vehicle" or (obj_cls == "Parking Obstacle" and sub_key not in CIRCLE_HEADING_SUBS):
-                rigid_map[tid_str] = yaw_deg
-
-            if obj_cls == "Vehicle" and tid_str not in seen_veh:
-                seen_veh.add(tid_str)
-                veh_tracks.setdefault(tid_str, []).append({
-                    "frame": f_num,
-                    "yaw_deg": yaw_deg,
-                    "category": cat,
-                    "class": obj_cls,
-                    "sub_lower": sub_raw,
-                    "sub_norm": sub_norm or "VEHICLE",
-                    "camera": visible_cameras_str(obj),
-                })
+            veh_tracks.setdefault(tid_str, []).append({
+                "frame": f_num,
+                "yaw_deg": yaw_deg,
+                "xy": _extract_xy(obj),
+                "category": cat,
+                "class": obj_cls,
+                "sub_lower": sub_raw,
+                "sub_norm": sub_norm or "VEHICLE",
+                "camera": visible_cameras_str(obj),
+            })
 
     rows = []
     flip_threshold = 180.0 - VEHICLE_FLIP_TOL_DEG
+    strict_flip_threshold = 180.0 - VEHICLE_FLIP_STRICT_TOL_DEG
 
     for tid_str, records in veh_tracks.items():
         records.sort(key=lambda r: r["frame"])
         if len(records) < 2:
             continue
 
-        # Split into continuous frame runs so sparse disappearances (> max gap) don't false-flag
+        # Partition into physically continuous runs (break on frame gap, scene/tick jump, or uncertain multi-frame turns)
         runs = [[records[0]]]
+        run_edges = [[]]
         for rec in records[1:]:
-            if rec["frame"] - runs[-1][-1]["frame"] <= VEHICLE_FLIP_MAX_FRAME_GAP:
+            prev = runs[-1][-1]
+            frame_gap = rec["frame"] - prev["frame"]
+            ego_dyaw, all_rel, has_jump, max_step = _accumulated_ego_dyaw(
+                prev["frame"], rec["frame"], sorted_fnums, fnum_to_idx, step_motion
+            )
+            pos_disp = (
+                math.hypot(rec["xy"][0] - prev["xy"][0], rec["xy"][1] - prev["xy"][1])
+                if (rec["xy"] is not None and prev["xy"] is not None)
+                else float("inf")
+            )
+            can_link = False
+            if 0 < frame_gap <= VEHICLE_FLIP_MAX_FRAME_GAP and not has_jump:
+                if frame_gap == 1:
+                    if all_rel:
+                        can_link = True
+                    else:
+                        step_st = step_motion.get((prev["frame"], rec["frame"]))
+                        if step_st and step_st["status"] == "sparse" and pos_disp <= VEHICLE_FLIP_STATIONARY_POS_M:
+                            can_link = True
+                elif all_rel and max_step < 35.0:
+                    can_link = True
+
+            if can_link:
                 runs[-1].append(rec)
+                run_edges[-1].append((ego_dyaw, all_rel))
             else:
                 runs.append([rec])
+                run_edges.append([])
 
-        for run in runs:
+        for run, edges in zip(runs, run_edges):
             if len(run) < 2:
                 continue
             flips = []
+            step_rel = [None]
             parity = [0]
             cur_p = 0
             for k in range(1, len(run)):
                 prev_r, cur_r = run[k - 1], run[k]
+                ego_dyaw, all_rel = edges[k - 1]
                 raw_dyaw = _wrap_deg(cur_r["yaw_deg"] - prev_r["yaw_deg"])
-                scene_dyaw = _estimate_scene_dyaw(prev_r["frame"], cur_r["frame"], frame_rigid_yaws, tid_str)
-                rel_dyaw = _wrap_deg(raw_dyaw - scene_dyaw)
-                if abs(rel_dyaw) >= flip_threshold:
+                rel_dyaw = _wrap_deg(raw_dyaw - ego_dyaw)
+                step_rel.append(rel_dyaw)
+                if not all_rel:
+                    thr = strict_flip_threshold
+                elif abs(ego_dyaw) >= 20.0:
+                    thr = 162.0
+                else:
+                    thr = flip_threshold
+                if abs(rel_dyaw) >= thr:
                     cur_p ^= 1
                     flips.append((k, rel_dyaw))
                 parity.append(cur_p)
@@ -530,7 +832,11 @@ def _check_vehicle_yaw_flips(frames, seq_name, package_id, package, aliases):
             p0_idx = [idx for idx, p in enumerate(parity) if p == 0]
             p1_idx = [idx for idx, p in enumerate(parity) if p == 1]
 
-            def _emit_flip_row(rec_bad, rec_ref, delta_val):
+            def _emit_flip_row(rec_bad, rec_ref, delta_val, custom_msg=None):
+                msg = custom_msg or (
+                    f"[{rec_bad['sub_norm']}] ~180° flip vs Fr{rec_ref['frame']} "
+                    f"({rec_bad['yaw_deg']:.1f}° vs {rec_ref['yaw_deg']:.1f}°, Δ{delta_val:.1f}°)"
+                )
                 rows.append({
                     "package_id": package_id,
                     "package": package,
@@ -541,26 +847,46 @@ def _check_vehicle_yaw_flips(frames, seq_name, package_id, package, aliases):
                     "sub_class": rec_bad["sub_lower"],
                     "class_subclass": format_class_subclass(rec_bad["category"], rec_bad["sub_lower"]),
                     "error_type": "vehicle_yaw_flip",
-                    "message": (
-                        f"[{rec_bad['sub_norm']}] ~180° flip vs Fr{rec_ref['frame']} "
-                        f"({rec_bad['yaw_deg']:.1f}° vs {rec_ref['yaw_deg']:.1f}°, Δ{delta_val:.1f}°)"
-                    ),
+                    "message": msg,
                     "camera": rec_bad["camera"],
                 })
 
             if len(flips) >= 2 and len(p0_idx) != len(p1_idx):
                 maj_p = 0 if len(p0_idx) > len(p1_idx) else 1
                 bad_indices = p1_idx if maj_p == 0 else p0_idx
-                for idx in bad_indices:
-                    if idx > 0 and parity[idx - 1] == maj_p:
-                        ref_rec = run[idx - 1]
-                    elif idx + 1 < len(run) and parity[idx + 1] == maj_p:
-                        ref_rec = run[idx + 1]
+                # Group bad indices into contiguous segments and compare only against their nearest adjacent majority boundary
+                segments = [[bad_indices[0]]]
+                for bi in bad_indices[1:]:
+                    if bi == segments[-1][-1] + 1:
+                        segments[-1].append(bi)
                     else:
-                        ref_rec = run[p0_idx[0] if maj_p == 0 else p1_idx[0]]
-                    raw_d = _wrap_deg(run[idx]["yaw_deg"] - ref_rec["yaw_deg"])
-                    sc_d = _estimate_scene_dyaw(ref_rec["frame"], run[idx]["frame"], frame_rigid_yaws, tid_str)
-                    _emit_flip_row(run[idx], ref_rec, abs(_wrap_deg(raw_d - sc_d)))
+                        segments.append([bi])
+
+                for seg in segments:
+                    s_i, e_i = seg[0], seg[-1]
+                    has_left = s_i > 0 and parity[s_i - 1] == maj_p
+                    has_right = e_i + 1 < len(run) and parity[e_i + 1] == maj_p
+                    left_ref = s_i - 1 if has_left else None
+                    right_ref = e_i + 1 if has_right else None
+                    left_delta = abs(step_rel[s_i]) if (has_left and step_rel[s_i] is not None) else 0.0
+                    right_delta = abs(step_rel[e_i + 1]) if (has_right and step_rel[e_i + 1] is not None) else 0.0
+                    seg_f0, seg_f1 = run[s_i]["frame"], run[e_i]["frame"]
+
+                    for idx in seg:
+                        if idx == s_i and left_ref is not None:
+                            _emit_flip_row(run[idx], run[left_ref], left_delta)
+                        elif idx == e_i and right_ref is not None:
+                            _emit_flip_row(run[idx], run[right_ref], right_delta)
+                        else:
+                            if left_ref is not None and (right_ref is None or (idx - left_ref) <= (right_ref - idx)):
+                                ref_idx, edge_d = left_ref, left_delta
+                            else:
+                                ref_idx, edge_d = right_ref, right_delta
+                            seg_msg = (
+                                f"[{run[idx]['sub_norm']}] ~180° flip segment Fr{seg_f0}~{seg_f1} "
+                                f"vs Fr{run[ref_idx]['frame']} (edge Δ{edge_d:.1f}°)"
+                            )
+                            _emit_flip_row(run[idx], run[ref_idx], edge_d, custom_msg=seg_msg)
             elif len(flips) == 1 and flips[0][0] == 1 and len(run) >= 3:
                 _emit_flip_row(run[0], run[1], abs(flips[0][1]))
             else:
@@ -598,23 +924,25 @@ def _build_parallel_consistency_plan(
     hybrid_track_modes,
     pillar_track_modes,
     return_components: bool = False,
+    ego_data=None,
 ):
     """Analyze parallel-to-ego (±75°..105°) Parking Obstacles across connected spatiotemporal components.
 
-    Grouping same-family observations across shared frames and continuous tracks ensures:
-    - Slight ego yaw drift across frames does not break unanimous-side exemption when any peer
-      in the connected component has a forward-valid orientation (|yaw| <= 90.5°).
-    - Mixed splits decide ONE coherent majority side per connected spatiotemporal component.
+    Grouping same-family observations across shared frames and continuous straight/near-straight tracks
+    ensures slight ego yaw drift does not break unanimous-side exemption, while gradual/sharp ego
+    turns (>25°/step or >30° cumulative rotation) cleanly split pre-turn and post-turn segments.
     """
+    if ego_data is None:
+        ego_data = _build_sequence_ego_steps(frames)
+    sorted_fnums, fnum_to_idx, _pos_maps, step_motion = ego_data
+
     seq_counts = {}
-    frame_rigid_yaws = {}
     fam_items = {}
 
     for set_num, data in frames:
         if isinstance(data, dict) and data.get("_missing_frame"):
             continue
         f_num = int(set_num)
-        rigid_map = frame_rigid_yaws.setdefault(f_num, {})
         for obj_idx, obj in enumerate(extract_object_list(data) or []):
             tid_raw = obj.get("tracking_id")
             tid_str = "" if tid_raw is None else str(tid_raw).strip()
@@ -626,9 +954,6 @@ def _build_parallel_consistency_plan(
             sub_norm = normalize_sub_class(sub_raw, aliases)
             sub_key = sub_raw if sub_raw in ALL_HEADING_SUBS else sub_norm.lower()
             yaw_deg = _wrap_deg(math.degrees(_extract_yaw_rad(obj)))
-
-            if valid_tid and obj_cls == "Vehicle":
-                rigid_map[valid_tid] = yaw_deg
 
             if obj_cls != "Parking Obstacle":
                 continue
@@ -663,9 +988,6 @@ def _build_parallel_consistency_plan(
             elif length > width + RECT_AXIS_TOL_M:
                 continue
 
-            if valid_tid and abs(yaw_deg) <= PARALLEL_YAW_MAX_DEG:
-                rigid_map[valid_tid] = yaw_deg
-
             side = parallel_side_from_yaw(yaw_deg)
             if side == 0:
                 continue
@@ -682,6 +1004,7 @@ def _build_parallel_consistency_plan(
                 "sub_norm": sub_norm,
                 "fam": fam,
                 "yaw_deg": yaw_deg,
+                "xy": _extract_xy(obj),
                 "side": side,
                 "camera": visible_cameras_str(obj),
                 "err_type": "pillar_heading" if fam == "PILLAR" else "heading_rule",
@@ -723,20 +1046,44 @@ def _build_parallel_consistency_plan(
             for j in idxs[1:]:
                 union(first, j)
 
-        for valid_tid, idxs in by_track.items():
+        for _valid_tid, idxs in by_track.items():
             if len(idxs) < 2:
                 continue
             idxs_sorted = sorted(idxs, key=lambda k: (items[k]["frame"], items[k]["obj_idx"]))
+            cum_ego_dyaw = 0.0
             for pos in range(1, len(idxs_sorted)):
                 ia = idxs_sorted[pos - 1]
                 ib = idxs_sorted[pos]
                 fa = items[ia]["frame"]
                 fb = items[ib]["frame"]
                 frame_gap = fb - fa
-                if 0 < frame_gap <= 3:
-                    scene_dyaw = abs(_estimate_scene_dyaw(fa, fb, frame_rigid_yaws, valid_tid))
-                    if scene_dyaw < 45.0:
-                        union(ia, ib)
+                if not (0 < frame_gap <= 3):
+                    cum_ego_dyaw = 0.0
+                    continue
+                step_dyaw, all_rel, has_jump, max_step = _accumulated_ego_dyaw(
+                    fa, fb, sorted_fnums, fnum_to_idx, step_motion
+                )
+                if has_jump:
+                    cum_ego_dyaw = 0.0
+                    continue
+                if all_rel:
+                    next_cum = cum_ego_dyaw + step_dyaw
+                    if (
+                        abs(step_dyaw) >= PARALLEL_MAX_STEP_EGO_YAW_DEG
+                        or max_step >= PARALLEL_MAX_STEP_EGO_YAW_DEG
+                        or abs(next_cum) >= PARALLEL_MAX_CUM_EGO_YAW_DEG
+                    ):
+                        cum_ego_dyaw = 0.0
+                        continue
+                    cum_ego_dyaw = next_cum
+                else:
+                    # Sparse landmarks (<2): allow linking stationary/slow tracks, break on large jump
+                    xy_a, xy_b = items[ia]["xy"], items[ib]["xy"]
+                    if xy_a is not None and xy_b is not None:
+                        if math.hypot(xy_b[0] - xy_a[0], xy_b[1] - xy_a[1]) > 6.0 * frame_gap:
+                            cum_ego_dyaw = 0.0
+                            continue
+                union(ia, ib)
 
         comp_buckets = {}
         for idx in range(n_items):
@@ -862,10 +1209,11 @@ def check_heading_errors(frames, seq_name, package_id, package, aliases):
     - Pillar heading rules (`pillar`, `pillar_unknown`, `unknown_pillar`)
     - Vehicle sudden ~180° yaw flip anomaly (`vehicle_yaw_flip`)
     """
+    ego_data = _build_sequence_ego_steps(frames)
     hybrid_track_modes = _compute_hybrid_track_modes(frames, aliases, HYBRID_SQUARE_TRACKING_SUBS)
     pillar_track_modes = _compute_hybrid_track_modes(frames, aliases, PILLAR_HEADING_SUBS)
     exempt_parallel_keys, parallel_violations, _desired_signs, _frame_fam_majority = _build_parallel_consistency_plan(
-        frames, aliases, hybrid_track_modes, pillar_track_modes
+        frames, aliases, hybrid_track_modes, pillar_track_modes, ego_data=ego_data
     )
 
     rows = []
@@ -927,7 +1275,7 @@ def check_heading_errors(frames, seq_name, package_id, package, aliases):
             rows.append(new_row)
             row_by_obj_type[rk] = new_row
 
-    rows.extend(_check_vehicle_yaw_flips(frames, seq_name, package_id, package, aliases))
+    rows.extend(_check_vehicle_yaw_flips(frames, seq_name, package_id, package, aliases, ego_data=ego_data))
 
     rows.sort(
         key=lambda r: (
