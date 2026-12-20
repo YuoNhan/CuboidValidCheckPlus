@@ -21,6 +21,12 @@
     sizeWheelAdjust: true,
     marqueeSelect: true,
     compactToast: true,
+    oneMouseMode: true,
+    oneMouseOpacity: 0.9,
+    cameraLoupe: true,
+    loupeZoom: 3.0,
+    loupeRadius: 110,
+    pcdObjectIds: true,
   };
 
   const DEFAULT_CAM360 = {
@@ -54,7 +60,32 @@
       sizeWheelAdjust: o.sizeWheelAdjust !== false,
       marqueeSelect: o.marqueeSelect !== false,
       compactToast: o.compactToast !== false,
+      oneMouseMode: o.oneMouseMode !== false,
+      oneMouseOpacity: clampOneMouseOpacity(o.oneMouseOpacity),
+      cameraLoupe: o.cameraLoupe !== false,
+      loupeZoom: clampLoupeZoom(o.loupeZoom),
+      loupeRadius: clampLoupeRadius(o.loupeRadius),
+      pcdObjectIds: o.pcdObjectIds !== false,
     };
+  }
+
+  function clampOneMouseOpacity(v) {
+    const num = Number(v);
+    if (!Number.isFinite(num)) return 0.9;
+    return Math.round(Math.min(1, Math.max(0.25, num)) * 100) / 100;
+  }
+
+  function clampLoupeZoom(v) {
+    const num = Number(v);
+    if (!Number.isFinite(num)) return 3.0;
+    const clamped = Math.min(20, Math.max(1.5, num));
+    return Math.round(clamped * 2) / 2;
+  }
+
+  function clampLoupeRadius(v) {
+    const num = Number(v);
+    if (!Number.isFinite(num)) return 110;
+    return Math.round(Math.min(220, Math.max(70, num)));
   }
 
   function normalizeSavedZ(raw) {
@@ -100,6 +131,17 @@
     const sizeWheelEl = $('optSizeWheelAdjust');
     const marqueeEl = $('optMarqueeSelect');
     const compactToastEl = $('optCompactToast');
+    const pcdIdsEl = $('optPcdObjectIds');
+    const oneMouseEl = $('optOneMouseMode');
+    const oneMouseBoxEl = $('oneMouseControls');
+    const oneMouseOpRangeEl = $('oneMouseOpacityRange');
+    const oneMouseOpValEl = $('oneMouseOpacityVal');
+    const loupeEl = $('optCameraLoupe');
+    const loupeBoxEl = $('loupeControls');
+    const loupeRangeEl = $('loupeZoomRange');
+    const loupeValEl = $('loupeZoomVal');
+    const loupeRadRangeEl = $('loupeRadiusRange');
+    const loupeRadValEl = $('loupeRadiusVal');
     if (smartEl) smartEl.checked = betterOpts.smartFocus;
     if (bCreateEl) bCreateEl.checked = betterOpts.bClickCreate;
     if (dblEditEl) dblEditEl.checked = betterOpts.doubleClickEdit;
@@ -114,6 +156,29 @@
     if (sizeWheelEl) sizeWheelEl.checked = betterOpts.sizeWheelAdjust;
     if (marqueeEl) marqueeEl.checked = betterOpts.marqueeSelect;
     if (compactToastEl) compactToastEl.checked = betterOpts.compactToast;
+    if (pcdIdsEl) pcdIdsEl.checked = betterOpts.pcdObjectIds;
+    if (oneMouseEl) oneMouseEl.checked = betterOpts.oneMouseMode;
+    if (oneMouseBoxEl) oneMouseBoxEl.classList.toggle('is-disabled', !betterOpts.oneMouseMode);
+    if (oneMouseOpRangeEl && document.activeElement !== oneMouseOpRangeEl) {
+      oneMouseOpRangeEl.value = String(Math.round(clampOneMouseOpacity(betterOpts.oneMouseOpacity) * 100));
+    }
+    if (oneMouseOpValEl) {
+      oneMouseOpValEl.textContent = `${Math.round(clampOneMouseOpacity(betterOpts.oneMouseOpacity) * 100)}%`;
+    }
+    if (loupeEl) loupeEl.checked = betterOpts.cameraLoupe;
+    if (loupeBoxEl) loupeBoxEl.classList.toggle('is-disabled', !betterOpts.cameraLoupe);
+    if (loupeRangeEl && document.activeElement !== loupeRangeEl) {
+      loupeRangeEl.value = String(clampLoupeZoom(betterOpts.loupeZoom));
+    }
+    if (loupeValEl) {
+      loupeValEl.textContent = `${clampLoupeZoom(betterOpts.loupeZoom).toFixed(1)}\u00d7`;
+    }
+    if (loupeRadRangeEl && document.activeElement !== loupeRadRangeEl) {
+      loupeRadRangeEl.value = String(clampLoupeRadius(betterOpts.loupeRadius));
+    }
+    if (loupeRadValEl) {
+      loupeRadValEl.textContent = `${clampLoupeRadius(betterOpts.loupeRadius)}px`;
+    }
 
     const activeCount = [
       betterOpts.smartFocus,
@@ -129,10 +194,13 @@
       betterOpts.sizeWheelAdjust,
       betterOpts.marqueeSelect,
       betterOpts.compactToast,
+      betterOpts.pcdObjectIds,
+      betterOpts.oneMouseMode,
+      betterOpts.cameraLoupe,
     ].filter(Boolean).length;
     const badgeEl = $('betterBadge');
     if (badgeEl) {
-      badgeEl.textContent = activeCount > 0 ? `${activeCount}/13 ON` : 'OFF';
+      badgeEl.textContent = activeCount > 0 ? `${activeCount}/16 ON` : 'OFF';
       badgeEl.classList.toggle('badge-on', activeCount > 0);
       badgeEl.classList.toggle('badge-off', activeCount === 0);
     }
@@ -277,7 +345,7 @@
   document.addEventListener('DOMContentLoaded', () => {
     const verEl = $('extVersionLbl');
     if (verEl && chrome.runtime && chrome.runtime.getManifest) {
-      verEl.textContent = `v${chrome.runtime.getManifest().version || '1.0.33'}`;
+      verEl.textContent = `v${chrome.runtime.getManifest().version || '1.0.39'}`;
     }
 
     wireAccordions();
@@ -388,6 +456,45 @@
     $('optCompactToast').addEventListener('change', (e) => {
       betterOpts.compactToast = Boolean(e.target.checked);
       renderBetter();
+      saveBetterAndApply();
+    });
+
+    $('optPcdObjectIds').addEventListener('change', (e) => {
+      betterOpts.pcdObjectIds = Boolean(e.target.checked);
+      renderBetter();
+      saveBetterAndApply();
+    });
+
+    $('optOneMouseMode').addEventListener('change', (e) => {
+      betterOpts.oneMouseMode = Boolean(e.target.checked);
+      renderBetter();
+      saveBetterAndApply();
+    });
+
+    $('oneMouseOpacityRange').addEventListener('input', (e) => {
+      betterOpts.oneMouseOpacity = clampOneMouseOpacity(Number(e.target.value) / 100);
+      const valEl = $('oneMouseOpacityVal');
+      if (valEl) valEl.textContent = `${Math.round(betterOpts.oneMouseOpacity * 100)}%`;
+      saveBetterAndApply();
+    });
+
+    $('optCameraLoupe').addEventListener('change', (e) => {
+      betterOpts.cameraLoupe = Boolean(e.target.checked);
+      renderBetter();
+      saveBetterAndApply();
+    });
+
+    $('loupeZoomRange').addEventListener('input', (e) => {
+      betterOpts.loupeZoom = clampLoupeZoom(e.target.value);
+      const valEl = $('loupeZoomVal');
+      if (valEl) valEl.textContent = `${betterOpts.loupeZoom.toFixed(1)}\u00d7`;
+      saveBetterAndApply();
+    });
+
+    $('loupeRadiusRange').addEventListener('input', (e) => {
+      betterOpts.loupeRadius = clampLoupeRadius(e.target.value);
+      const valEl = $('loupeRadiusVal');
+      if (valEl) valEl.textContent = `${betterOpts.loupeRadius}px`;
       saveBetterAndApply();
     });
 

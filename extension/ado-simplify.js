@@ -18,6 +18,7 @@
   const BETTER_STORAGE_KEY = 'cvc_better_opts';
   const ZFILTER_STORAGE_KEY = 'cvc_saved_zfilter';
   const OPACITY_STORAGE_KEY = 'cvc_simplify_opacity';
+  const HUD_LAYOUT_STORAGE_KEY = 'cvc_simplify_hud_layout';
   const FRAME_FILTERS_STORAGE_KEY = 'cvc_applied_frame_filters';
   const SIZE_STEP_STORAGE_KEY = 'cvc_size_step';
   const STYLE_ID = 'cvc-simplify-style';
@@ -35,6 +36,8 @@
   let isInjectingNav = false;
   let savedZ = { enabled: false, minZ: null, maxZ: null };
   let hudOpacity = 0.94;
+  let hudLayout = { useCustomPos: false, locked: false, x: null, y: null, updatedAt: 0 };
+  let activeHudDrag = null;
   let appliedFiltersMap = {};
   let latestSnapshot = {
     sequenceName: '',
@@ -81,6 +84,56 @@
     const num = Number(v);
     if (!Number.isFinite(num)) return 0.94;
     return Math.min(1, Math.max(0.25, num));
+  }
+
+  function normalizeHudLayout(raw) {
+    const o = raw && typeof raw === 'object' ? raw : {};
+    let useCustomPos = Boolean(o.useCustomPos);
+    const locked = Boolean(o.locked);
+    let x = null;
+    let y = null;
+    if (useCustomPos) {
+      const rx = Number(o.x);
+      const ry = Number(o.y);
+      if (Number.isFinite(rx) && Number.isFinite(ry)) {
+        x = Math.round(Math.max(0, Math.min(10000, rx)) * 10) / 10;
+        y = Math.round(Math.max(0, Math.min(10000, ry)) * 10) / 10;
+      } else {
+        useCustomPos = false;
+      }
+    }
+    const updatedAt = Number.isFinite(Number(o.updatedAt)) ? Math.max(0, Math.trunc(Number(o.updatedAt))) : 0;
+    return { useCustomPos, locked, x, y, updatedAt };
+  }
+
+  function clampHudToViewport(hudEl, rawX, rawY) {
+    const r = hudEl ? hudEl.getBoundingClientRect() : null;
+    const hw = Math.max(180, Math.min(window.innerWidth - 12, (r && r.width) || 320));
+    const hh = Math.max(36, Math.min(window.innerHeight - 12, (r && r.height) || 44));
+    const maxX = Math.max(6, Math.round(window.innerWidth - hw - 6));
+    const maxY = Math.max(6, Math.round(window.innerHeight - hh - 6));
+    return {
+      x: Math.max(6, Math.min(maxX, Math.round(rawX))),
+      y: Math.max(6, Math.min(maxY, Math.round(rawY))),
+    };
+  }
+
+  function persistHudLayout(next) {
+    hudLayout = normalizeHudLayout(Object.assign({}, next, { updatedAt: Date.now() }));
+    try {
+      chrome.storage.local.set({ [HUD_LAYOUT_STORAGE_KEY]: hudLayout }, () => {
+        void chrome.runtime.lastError;
+      });
+    } catch {
+      // ignore storage error
+    }
+    try {
+      chrome.runtime.sendMessage({ action: 'save_hud_layout', layout: hudLayout }, () => {
+        void chrome.runtime.lastError;
+      });
+    } catch {
+      // ignore runtime error
+    }
   }
 
   function clampSizeStep(v) {
@@ -194,6 +247,72 @@
       }
       .cvc-se-hud.is-visible {
         display: flex;
+      }
+      .cvc-se-hud.is-dragging {
+        user-select: none;
+        border-color: rgba(56, 189, 248, 0.85);
+        box-shadow: 0 18px 40px rgba(0, 0, 0, 0.72);
+      }
+      .cvc-se-pos-controls {
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+        margin-right: 1px;
+        padding-right: 4px;
+        border-right: 1px solid rgba(51, 65, 85, 0.75);
+      }
+      .cvc-se-drag-handle {
+        width: 18px;
+        height: 23px;
+        padding: 0;
+        border: 0;
+        border-radius: 4px;
+        background: transparent;
+        color: #94a3b8;
+        font-size: 12px;
+        line-height: 1;
+        letter-spacing: -1px;
+        cursor: grab;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        touch-action: none;
+      }
+      .cvc-se-drag-handle:hover {
+        background: rgba(30, 41, 59, 0.85);
+        color: #f8fafc;
+      }
+      .cvc-se-drag-handle:active {
+        cursor: grabbing;
+      }
+      .cvc-se-drag-handle.is-locked {
+        opacity: 0.4;
+        cursor: not-allowed;
+      }
+      .cvc-se-pos-btn {
+        width: 21px;
+        height: 22px;
+        padding: 0;
+        border: 1px solid transparent;
+        border-radius: 4px;
+        background: transparent;
+        color: #94a3b8;
+        font-size: 11px;
+        line-height: 1;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .cvc-se-pos-btn:hover {
+        background: rgba(30, 41, 59, 0.85);
+        border-color: rgba(51, 65, 85, 0.85);
+        color: #f8fafc;
+      }
+      .cvc-se-pos-btn.is-locked {
+        border-color: rgba(251, 191, 36, 0.55);
+        background: rgba(180, 83, 9, 0.25);
+        color: #fde68a;
       }
       .cvc-se-row1, .cvc-se-row2 {
         display: flex;
@@ -1749,6 +1868,11 @@
     root.innerHTML = `
       <div class="cvc-se-hud" id="cvc-se-hud">
         <div class="cvc-se-row1">
+          <div class="cvc-se-pos-controls" id="cvc-se-pos-controls">
+            <button type="button" class="cvc-se-drag-handle" id="cvc-se-drag-handle" title="Drag Simplify Edit HUD anywhere inside page">&#8942;&#8942;</button>
+            <button type="button" class="cvc-se-pos-btn" id="cvc-se-pos-lock" title="Lock / Unlock HUD position">&#128275;</button>
+            <button type="button" class="cvc-se-pos-btn" id="cvc-se-pos-reset" title="Reset HUD to default position">&#8634;</button>
+          </div>
           <div class="cvc-se-search-wrap" id="cvc-se-search-wrap">
             <input type="text" class="cvc-se-input cvc-se-search" id="cvc-se-search" placeholder="Search ID..." autocomplete="off" spellcheck="false" />
             <button type="button" class="cvc-se-search-clear" id="cvc-se-search-clear" title="Clear search">&times;</button>
@@ -3084,9 +3208,34 @@
       return;
     }
 
-    hudEl.style.left = `${Math.round(pcdRect.left + 8)}px`;
-    hudEl.style.top = `${Math.round(pcdRect.top + 8)}px`;
-    hudEl.style.maxWidth = `${Math.round(Math.min(760, Math.max(240, pcdRect.width - 16)))}px`;
+    const dragHandleEl = root.querySelector('#cvc-se-drag-handle');
+    const posLockEl = root.querySelector('#cvc-se-pos-lock');
+    if (dragHandleEl) {
+      dragHandleEl.classList.toggle('is-locked', hudLayout.locked);
+      dragHandleEl.title = hudLayout.locked
+        ? 'HUD position locked — click lock icon to drag'
+        : 'Drag Simplify Edit HUD anywhere inside page';
+    }
+    if (posLockEl) {
+      posLockEl.classList.toggle('is-locked', hudLayout.locked);
+      posLockEl.textContent = hudLayout.locked ? '\uD83D\uDD12' : '\uD83D\uDD13';
+      posLockEl.title = hudLayout.locked
+        ? 'HUD position locked (click to unlock)'
+        : 'Lock HUD position';
+    }
+
+    if (!activeHudDrag) {
+      if (hudLayout.useCustomPos && hudLayout.x != null && hudLayout.y != null) {
+        hudEl.style.maxWidth = `${Math.round(Math.min(760, Math.max(240, window.innerWidth - 16)))}px`;
+        const clamped = clampHudToViewport(hudEl, hudLayout.x, hudLayout.y);
+        hudEl.style.left = `${clamped.x}px`;
+        hudEl.style.top = `${clamped.y}px`;
+      } else {
+        hudEl.style.left = `${Math.round(pcdRect.left + 8)}px`;
+        hudEl.style.top = `${Math.round(pcdRect.top + 8)}px`;
+        hudEl.style.maxWidth = `${Math.round(Math.min(760, Math.max(240, pcdRect.width - 16)))}px`;
+      }
+    }
     hudEl.style.opacity = String(hudOpacity);
 
     ensureAsideObjectsTabActive();
@@ -3839,6 +3988,89 @@
   });
 
   function wireHudEvents(root) {
+    const hudEl = root.querySelector('#cvc-se-hud');
+    const dragHandleEl = root.querySelector('#cvc-se-drag-handle');
+    const posLockEl = root.querySelector('#cvc-se-pos-lock');
+    const posResetEl = root.querySelector('#cvc-se-pos-reset');
+
+    if (dragHandleEl && hudEl) {
+      dragHandleEl.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 || hudLayout.locked) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const r = hudEl.getBoundingClientRect();
+        activeHudDrag = {
+          pointerId: e.pointerId,
+          offsetX: e.clientX - r.left,
+          offsetY: e.clientY - r.top,
+          lastX: r.left,
+          lastY: r.top,
+        };
+        hudEl.classList.add('is-dragging');
+        if (typeof dragHandleEl.setPointerCapture === 'function') {
+          try { dragHandleEl.setPointerCapture(e.pointerId); } catch {}
+        }
+      });
+
+      const onDragMove = (e) => {
+        if (!activeHudDrag || e.pointerId !== activeHudDrag.pointerId) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const clamped = clampHudToViewport(
+          hudEl,
+          e.clientX - activeHudDrag.offsetX,
+          e.clientY - activeHudDrag.offsetY
+        );
+        activeHudDrag.lastX = clamped.x;
+        activeHudDrag.lastY = clamped.y;
+        hudEl.style.left = `${clamped.x}px`;
+        hudEl.style.top = `${clamped.y}px`;
+      };
+
+      const onDragEnd = (e) => {
+        if (!activeHudDrag || e.pointerId !== activeHudDrag.pointerId) return;
+        const done = activeHudDrag;
+        activeHudDrag = null;
+        hudEl.classList.remove('is-dragging');
+        const clamped = clampHudToViewport(hudEl, done.lastX, done.lastY);
+        hudEl.style.left = `${clamped.x}px`;
+        hudEl.style.top = `${clamped.y}px`;
+        persistHudLayout({
+          useCustomPos: true,
+          locked: hudLayout.locked,
+          x: clamped.x,
+          y: clamped.y,
+        });
+      };
+
+      window.addEventListener('pointermove', onDragMove, true);
+      window.addEventListener('pointerup', onDragEnd, true);
+      window.addEventListener('pointercancel', onDragEnd, true);
+    }
+
+    if (posLockEl) {
+      posLockEl.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!hudLayout.locked && !hudLayout.useCustomPos && hudEl) {
+          const r = hudEl.getBoundingClientRect();
+          persistHudLayout({ useCustomPos: true, locked: true, x: r.left, y: r.top });
+        } else {
+          persistHudLayout({ ...hudLayout, locked: !hudLayout.locked });
+        }
+        scheduleRender();
+      });
+    }
+
+    if (posResetEl) {
+      posResetEl.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        persistHudLayout({ useCustomPos: false, locked: false, x: null, y: null });
+        scheduleRender();
+      });
+    }
+
     const revToggleBtn = root.querySelector('#cvc-se-rev-toggle');
     const revVisBtn = root.querySelector('#cvc-se-rev-vis');
     if (revToggleBtn) {
@@ -4441,6 +4673,9 @@
     } else if (msg.action === 'frame_filters_updated') {
       appliedFiltersMap = msg.filters && typeof msg.filters === 'object' ? msg.filters : {};
       scheduleRender();
+    } else if (msg.action === 'hud_layout_updated' && msg.layout && typeof msg.layout === 'object') {
+      hudLayout = normalizeHudLayout(msg.layout);
+      scheduleRender();
     }
   });
 
@@ -4467,6 +4702,10 @@
       hudOpacity = clampOpacity(changes[OPACITY_STORAGE_KEY].newValue);
       scheduleRender();
     }
+    if (changes[HUD_LAYOUT_STORAGE_KEY]) {
+      hudLayout = normalizeHudLayout(changes[HUD_LAYOUT_STORAGE_KEY].newValue);
+      scheduleRender();
+    }
     if (changes[SIZE_STEP_STORAGE_KEY]) {
       sizeStep = clampSizeStep(changes[SIZE_STEP_STORAGE_KEY].newValue);
       lastSizeSig = '';
@@ -4480,7 +4719,7 @@
   });
 
   chrome.storage.local.get(
-    [BETTER_STORAGE_KEY, ZFILTER_STORAGE_KEY, OPACITY_STORAGE_KEY, SIZE_STEP_STORAGE_KEY, FRAME_FILTERS_STORAGE_KEY],
+    [BETTER_STORAGE_KEY, ZFILTER_STORAGE_KEY, OPACITY_STORAGE_KEY, HUD_LAYOUT_STORAGE_KEY, SIZE_STEP_STORAGE_KEY, FRAME_FILTERS_STORAGE_KEY],
     (data) => {
       const o = data && data[BETTER_STORAGE_KEY];
       enabled = !o || o.simplifyEdit !== false;
@@ -4491,6 +4730,9 @@
       }
       if (data && data[OPACITY_STORAGE_KEY] !== undefined) {
         hudOpacity = clampOpacity(data[OPACITY_STORAGE_KEY]);
+      }
+      if (data && data[HUD_LAYOUT_STORAGE_KEY] && typeof data[HUD_LAYOUT_STORAGE_KEY] === 'object') {
+        hudLayout = normalizeHudLayout(data[HUD_LAYOUT_STORAGE_KEY]);
       }
       if (data && data[SIZE_STEP_STORAGE_KEY] !== undefined) {
         sizeStep = clampSizeStep(data[SIZE_STEP_STORAGE_KEY]);

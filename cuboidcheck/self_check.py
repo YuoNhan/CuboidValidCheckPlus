@@ -933,7 +933,7 @@ def check_audit_regressions():
         + adv_pipe_res["addition"]["error_count"]
     )
 
-    # 10. Extension filtered-frame banner, size adjuster, marquee select, toast, merged frame nav, Review HUD & v1.0.33 consistency
+    # 10. Extension filtered-frame banner, size adjuster, marquee select, toast, merged frame nav, Review HUD & v1.0.39 consistency
     simplify_src = (EXT_DIR / "ado-simplify.js").read_text(encoding="utf-8")
     main_hook_src = (EXT_DIR / "ado-main-hook.js").read_text(encoding="utf-8")
     better_src = (EXT_DIR / "ado-better.js").read_text(encoding="utf-8")
@@ -971,16 +971,53 @@ def check_audit_regressions():
         "cvc-review-remove",
         "cvc-select-camera-2d-bbox",
         "claimDeleteKey",
+        "cvc-cuboid-transform",
+        "cvc-one-mouse-query-rect",
+        "computeSelectedCuboidScreenRect",
+        "frontLeft",
+        "frontRight",
+    ):
+        assert tok in main_hook_src, f"Missing {tok} in ado-main-hook.js"
+    for tok in (
+        "cvc-pcd-id-layer",
+        "subscribeAfterRender",
+        "cvc-pcd-ids-refresh",
+        "cvcPcdObjectIds",
+        "cvcFocusGuardHooked",
+        "curSel.length === 1 && curSel[0] === id",
     ):
         assert tok in main_hook_src, f"Missing {tok} in ado-main-hook.js"
     for tok in (
         "cvc-focus-review-bbox",
-        "Edit Cuboid/BBox/Review: ON",
+        "Edit Cuboid/BBox/Review: ",
+        "cvc-edit-pill-on",
         "cvc-edit-pill-close",
+        "cvc-edit-pill-sep",
         "cvc-review-add-box",
         "cvc-select-camera-2d-bbox",
         "data-cvc-rev-editor",
         "cvc-rev-draw-preview",
+        "cvc-onemouse-pad",
+        "cvc-onemouse-handles",
+        "cvc-om-handle",
+        "cvc-cam-loupe",
+        "cvc-loupe-fab",
+        "cvc-cam-loupe-lens",
+        "cvc-cam-loupe-close",
+        "#cvc-cam-loupe-svg-host *",
+        "pointer-events: none !important",
+        "getRimResizeCursor",
+        "findCameraTileAtPoint",
+        "loupeZoom",
+        "loupeRadius",
+        "oneMouseMode",
+        "oneMouseOpacity",
+        "cameraLoupe",
+        "pcdObjectIds",
+        "cvc-pcd-ids-refresh",
+        "bHeld",
+        "loupeCloneDirty",
+        "Hold B + Click: Create Cuboid",
     ):
         assert tok in better_src, f"Missing {tok} in ado-better.js"
     for tok in (
@@ -991,12 +1028,54 @@ def check_audit_regressions():
         "cvc-focus-review-bbox",
         "B + Drag on camera",
         "cvc-review-box-created",
+        "cvc-se-drag-handle",
+        "cvc-se-pos-lock",
+        "cvc-se-pos-reset",
+        "save_hud_layout",
     ):
         assert tok in simplify_src, f"Missing {tok} in ado-simplify.js"
     assert "cvc-review-disarm" not in simplify_src
+    assert "sync_hud_layout" in bridge_js_src and "hud_layout_changed" in bridge_js_src
+    assert "sync_hud_layout" in bg_src and "hud_layout_changed" in bg_src
+    for tok in ("optOneMouseMode", "oneMouseOpacityRange", "optCameraLoupe", "loupeZoomRange", "loupeRadiusRange", "optPcdObjectIds"):
+        assert tok in popup_html and tok in popup_src, f"Missing {tok} in popup"
+    assert "oneMouseOpacity" in popup_src and "loupeRadius" in popup_src and "pcdObjectIds" in popup_src
+    assert "Floating Camera Magnifier" in popup_html
+
+    # /api/hud_layout persistence + cross-origin guard (restoring original file)
+    hud_path = srv.HUD_LAYOUT_PATH
+    had_hud_file = hud_path.is_file()
+    prev_hud_bytes = hud_path.read_bytes() if had_hud_file else None
+    try:
+        r_get0 = app_cli.get("/api/hud_layout")
+        assert r_get0.status_code == 200 and r_get0.get_json()["ok"] is True
+        r_xorig = app_cli.post(
+            "/api/hud_layout",
+            json={"useCustomPos": True, "locked": True, "x": 120, "y": 80},
+            headers={"Origin": "http://127.0.0.1:9999"},
+        )
+        assert r_xorig.status_code == 403
+        r_post = app_cli.post(
+            "/api/hud_layout",
+            json={"useCustomPos": True, "locked": True, "x": 123.4, "y": 88.6, "updatedAt": 1234},
+            headers={"Origin": f"http://127.0.0.1:{srv.settings.SERVER_PORT}"},
+        )
+        assert r_post.status_code == 200
+        saved_l = r_post.get_json()["layout"]
+        assert saved_l["useCustomPos"] is True and saved_l["locked"] is True and saved_l["x"] == 123.4 and saved_l["y"] == 88.6
+        r_get1 = app_cli.get("/api/hud_layout")
+        assert r_get1.get_json()["layout"]["x"] == 123.4
+        r_del = app_cli.delete("/api/hud_layout", headers={"Origin": f"http://127.0.0.1:{srv.settings.SERVER_PORT}"})
+        assert r_del.status_code == 200 and r_del.get_json()["layout"]["useCustomPos"] is False
+    finally:
+        if had_hud_file and prev_hud_bytes is not None:
+            hud_path.write_bytes(prev_hud_bytes)
+        elif not had_hud_file and hud_path.exists():
+            hud_path.unlink()
+
     manifest = json.loads((EXT_DIR / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "1.0.33"
-    assert "HOOK_VER = '1.0.33'" in main_hook_src
+    assert manifest["version"] == "1.0.39"
+    assert "HOOK_VER = '1.0.39'" in main_hook_src
 
     # 11. Heading / Auto-Fix regressions: Euler<->Quat round-trip, ego-drift parallel exemption,
     # mixed L>W swap + parallel Auto-Fix, and roll/pitch already-optimal discrete yaw guard

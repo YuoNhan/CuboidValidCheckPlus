@@ -4,8 +4,8 @@
   if (window.__CVC_WEB_BRIDGE_LOADED__) return;
   window.__CVC_WEB_BRIDGE_LOADED__ = true;
 
-  const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.0.33';
-  const ALLOWED_ACTIONS = new Set(['list_ado_tabs', 'open_sequence', 'focus_ado_tab', 'jump_to_object', 'sync_frame_filters']);
+  const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.0.39';
+  const ALLOWED_ACTIONS = new Set(['list_ado_tabs', 'open_sequence', 'focus_ado_tab', 'jump_to_object', 'sync_frame_filters', 'sync_hud_layout']);
   document.documentElement.dataset.cvcAdoBridge = EXT_VERSION;
 
   function postToPage(payload) {
@@ -60,10 +60,17 @@
   });
 
   chrome.runtime.onMessage.addListener((msg) => {
-    if (!msg || msg.type !== 'ado_tabs_state') return;
-    postToPage({
-      type: 'ado_tabs_state',
-      tabs: Array.isArray(msg.tabs) ? msg.tabs : [],
-    });
+    if (!msg) return;
+    if (msg.type === 'ado_tabs_state') {
+      postToPage({
+        type: 'ado_tabs_state',
+        tabs: Array.isArray(msg.tabs) ? msg.tabs : [],
+      });
+    } else if (msg.type === 'hud_layout_changed' && msg.layout && typeof msg.layout === 'object') {
+      postToPage({
+        type: 'hud_layout_changed',
+        layout: msg.layout,
+      });
+    }
   });
 })();

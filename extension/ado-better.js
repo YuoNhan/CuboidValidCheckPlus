@@ -9,7 +9,7 @@
   const STORAGE_KEY = 'cvc_better_opts';
   const ZFILTER_STORAGE_KEY = 'cvc_saved_zfilter';
   const UNIFY_UNDO_MIGRATION_KEY = 'cvc_unify_undo_default_off_v26';
-  const MAIN_HOOK_VER = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.0.33';
+  const MAIN_HOOK_VER = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.0.39';
   const {
     isIn2DBoxMode,
     normalizeSavedZ,
@@ -18,6 +18,8 @@
     readCameraTileLabel,
     findCameraStrip,
   } = D;
+  const ONE_MOUSE_STEP_KEY = 'cvc_onemouse_step';
+  const LOUPE_POS_KEY = 'cvc_loupe_pos';
   const DEFAULT_OPTS = {
     smartFocus: true,
     bClickCreate: true,
@@ -32,6 +34,12 @@
     sizeWheelAdjust: true,
     marqueeSelect: true,
     compactToast: true,
+    oneMouseMode: true,
+    oneMouseOpacity: 0.9,
+    cameraLoupe: true,
+    loupeZoom: 3.0,
+    loupeRadius: 110,
+    pcdObjectIds: true,
   };
   const ZFILTER_ROW_HINTS = ['height (z) filter', '높이(z) 필터'];
   const ZRANGE_HINTS = ['height range', '높이 범위'];
@@ -61,10 +69,8 @@
   let styleEl = null;
   let pillEl = null;
 
-  // B + Left Click create cuboid state (actual shiftKey hook runs in ado-main-hook.js MAIN world)
-  let isKeyBDown = false;
-  let bArmed = false;
-  let bUsedWhileHeld = false;
+  // B Hold state (Hold B/b + Left Click on LiDAR cuboid / Hold B/b + Left Drag on Camera review bbox)
+  let bHeld = false;
   let bPillEl = null;
 
   // Double-click to Move / Resize & Reverse Delete & Auto-unlock state
@@ -75,7 +81,6 @@
   let pendingLidarGuard = null;
   let pendingCreateUnlockPointerId = null;
   let activeLidarLeftPress = null;
-  let suppressNextBKeyUp = false;
   let suppressNextCamDblClickUntil = 0;
   let isDispatchingCancel = false;
   let editPillEl = null;
@@ -85,6 +90,35 @@
   let hoveredSurface = '';
   let activeReviewDraw = null;
   let activeReviewEdit = null;
+  let lastPointerClient = { x: 0, y: 0, target: null };
+
+  // One-Mouse precision cuboid controls (4 edge arrows + 2 front-corner rotate handles + slim micro-pad)
+  let oneMousePadEl = null;
+  let oneMouseHandlesEl = null;
+  let oneMouseHandleBtns = null;
+  let oneMouseStep = 0.05;
+  let oneMouseYawDeg = 1;
+  let oneMouseRect = null;
+  let oneMouseSelectedCount = 0;
+  let oneMouseHoldTimer = 0;
+  let oneMouseRepeatTimer = 0;
+  let oneMouseQueryRaf = 0;
+
+  // Floating Draggable & Rim-Resizable Camera Magnifier / Loupe state
+  let loupeFabEl = null;
+  let loupeEl = null;
+  let loupeLensEl = null;
+  let loupeSvgHost = null;
+  let loupeEmptyEl = null;
+  let loupeBadgeEl = null;
+  let loupeCloseBtn = null;
+  let loupeOpen = false;
+  let loupeVisible = false;
+  let loupeSrcSvg = null;
+  let loupeCloneDirty = true;
+  let loupeRaf = 0;
+  let loupeCenter = { x: null, y: null };
+  let loupeInteraction = null;
   let latestReviewState = {
     available: false,
     isReviewer: false,
@@ -148,8 +182,30 @@
     document.documentElement.dataset.cvcSizeWheelAdjust = opts.sizeWheelAdjust ? '1' : '0';
     document.documentElement.dataset.cvcMarqueeSelect = opts.marqueeSelect ? '1' : '0';
     document.documentElement.dataset.cvcCompactToast = opts.compactToast ? '1' : '0';
+    document.documentElement.dataset.cvcPcdObjectIds = opts.pcdObjectIds ? '1' : '0';
     ensureStyles();
     syncBCreateState();
+    if (opts.pcdObjectIds) ensureMainHookLoaded();
+    window.dispatchEvent(new CustomEvent('cvc-pcd-ids-refresh'));
+  }
+
+  function clampOneMouseOpacity(v) {
+    const num = Number(v);
+    if (!Number.isFinite(num)) return 0.9;
+    return Math.round(Math.min(1, Math.max(0.25, num)) * 100) / 100;
+  }
+
+  function clampLoupeZoom(v) {
+    const num = Number(v);
+    if (!Number.isFinite(num)) return 3.0;
+    const clamped = Math.min(20, Math.max(1.5, num));
+    return Math.round(clamped * 2) / 2;
+  }
+
+  function clampLoupeRadius(v) {
+    const num = Number(v);
+    if (!Number.isFinite(num)) return 110;
+    return Math.round(Math.min(220, Math.max(70, num)));
   }
 
   function normalizeOpts(raw) {
@@ -168,6 +224,12 @@
       sizeWheelAdjust: o.sizeWheelAdjust !== false,
       marqueeSelect: o.marqueeSelect !== false,
       compactToast: o.compactToast !== false,
+      oneMouseMode: o.oneMouseMode !== false,
+      oneMouseOpacity: clampOneMouseOpacity(o.oneMouseOpacity),
+      cameraLoupe: o.cameraLoupe !== false,
+      loupeZoom: clampLoupeZoom(o.loupeZoom),
+      loupeRadius: clampLoupeRadius(o.loupeRadius),
+      pcdObjectIds: o.pcdObjectIds !== false,
     };
   }
 
@@ -213,18 +275,18 @@
         z-index: 44;
         display: none;
         align-items: center;
-        gap: 6px;
-        padding: 3px 5px 3px 9px;
+        gap: 7px;
+        padding: 3px 4px 3px 10px;
         border-radius: 999px;
-        border: 1px solid rgba(251, 191, 36, 0.58);
+        border: 1px solid rgba(251, 191, 36, 0.44);
         background: rgba(15, 23, 42, 0.94);
-        backdrop-filter: blur(6px);
-        color: #fde68a;
+        backdrop-filter: blur(8px);
+        color: #f1f5f9;
         font-family: "Segoe UI", system-ui, sans-serif;
         font-size: 11px;
         font-weight: 600;
         cursor: default;
-        box-shadow: 0 3px 10px rgba(0, 0, 0, 0.45);
+        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.05);
         user-select: none;
       }
       #cvc-edit-pill[data-visible="true"] {
@@ -235,35 +297,378 @@
         height: 6px;
         border-radius: 999px;
         background: #fbbf24;
-        box-shadow: 0 0 6px rgba(251, 191, 36, 0.9);
+        box-shadow: 0 0 7px rgba(251, 191, 36, 0.95);
+        flex-shrink: 0;
+      }
+      .cvc-edit-pill-lbl {
+        color: #e2e8f0;
+        letter-spacing: 0.01em;
+      }
+      .cvc-edit-pill-on {
+        color: #fcd34d;
+        font-weight: 700;
+      }
+      .cvc-edit-pill-sep {
+        width: 1px;
+        height: 12px;
+        background: rgba(148, 163, 184, 0.28);
         flex-shrink: 0;
       }
       .cvc-edit-pill-close {
-        width: 17px;
-        height: 17px;
+        width: 20px;
+        height: 20px;
         padding: 0;
+        border: 0;
         border-radius: 999px;
-        border: 1px solid rgba(251, 191, 36, 0.35);
-        background: rgba(30, 41, 59, 0.9);
-        color: #fde68a;
-        font-size: 12px;
-        line-height: 1;
+        background: transparent;
+        color: #94a3b8;
         cursor: pointer;
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        transition: border-color 0.12s ease, background-color 0.12s ease, color 0.12s ease;
+        transition: background-color 0.14s ease, color 0.14s ease;
       }
       .cvc-edit-pill-close:hover {
-        border-color: #fb7185;
-        background: rgba(190, 18, 60, 0.42);
-        color: #fff1f2;
+        background: rgba(244, 63, 94, 0.28);
+        color: #fda4af;
+      }
+      .cvc-edit-pill-close:active {
+        background: rgba(244, 63, 94, 0.42);
       }
       main svg[role="img"][aria-label] rect[style*="crosshair"] {
         pointer-events: none !important;
       }
       html[data-cvc-rev-b-ready="1"] main svg[role="img"][aria-label] {
         cursor: crosshair !important;
+      }
+      /* One-Mouse Micro Pad (Z±, ±90° quick rotate, Step, ID) */
+      #cvc-onemouse-pad {
+        position: fixed;
+        z-index: 44;
+        display: none;
+        flex-direction: column;
+        gap: 3px;
+        width: 108px;
+        padding: 4px 5px;
+        border-radius: 8px;
+        border: 1px solid rgba(56, 189, 248, 0.44);
+        background: rgba(2, 6, 23, 0.92);
+        backdrop-filter: blur(6px);
+        box-shadow: 0 8px 20px rgba(0, 0, 0, 0.56);
+        font-family: "Segoe UI", system-ui, sans-serif;
+        color: #e2e8f0;
+        user-select: none;
+      }
+      #cvc-onemouse-pad[data-visible="true"] {
+        display: flex;
+      }
+      .cvc-om-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 2px;
+        height: 15px;
+      }
+      .cvc-om-tid {
+        color: #fde68a;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-weight: 700;
+        font-size: 9.5px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .cvc-om-deg {
+        height: 15px;
+        padding: 0 4px;
+        border-radius: 3px;
+        border: 1px solid #334155;
+        background: rgba(15, 23, 42, 0.92);
+        color: #fcd34d;
+        font-size: 8px;
+        font-weight: 700;
+        line-height: 1;
+        cursor: pointer;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
+      .cvc-om-deg:hover {
+        border-color: #fbbf24;
+      }
+      .cvc-om-zrow,
+      .cvc-om-qrow {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 3px;
+      }
+      .cvc-om-btn {
+        height: 21px;
+        padding: 0 2px;
+        border-radius: 4px;
+        border: 1px solid rgba(51, 65, 85, 0.95);
+        background: rgba(15, 23, 42, 0.92);
+        color: #e2e8f0;
+        font-size: 9.5px;
+        font-weight: 700;
+        line-height: 1;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 2px;
+        transition: background-color 0.08s ease, border-color 0.08s ease, color 0.08s ease;
+      }
+      .cvc-om-btn:hover {
+        border-color: #38bdf8;
+        background: rgba(14, 116, 144, 0.42);
+        color: #f8fafc;
+      }
+      .cvc-om-btn:active {
+        background: rgba(56, 189, 248, 0.45);
+      }
+      .cvc-om-btn.is-z {
+        color: #67e8f9;
+        border-color: rgba(34, 211, 238, 0.42);
+      }
+      .cvc-om-btn.is-q90 {
+        color: #fde68a;
+        border-color: rgba(251, 191, 36, 0.4);
+      }
+      .cvc-om-btn.is-q90:hover {
+        border-color: #fbbf24;
+        background: rgba(180, 83, 9, 0.38);
+      }
+      .cvc-om-steps {
+        display: flex;
+        align-items: center;
+        gap: 2px;
+      }
+      .cvc-om-preset {
+        flex: 1;
+        height: 16px;
+        padding: 0 1px;
+        border-radius: 3px;
+        border: 1px solid #1e293b;
+        background: rgba(15, 23, 42, 0.85);
+        color: #94a3b8;
+        font-size: 7.5px;
+        font-weight: 600;
+        cursor: pointer;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
+      .cvc-om-preset.is-active {
+        border-color: #38bdf8;
+        background: rgba(14, 116, 144, 0.35);
+        color: #e0f2fe;
+      }
+      .cvc-om-step-inp {
+        width: 30px;
+        height: 16px;
+        border-radius: 3px;
+        border: 1px solid #334155;
+        background: rgba(2, 6, 23, 0.95);
+        color: #7dd3fc;
+        font-size: 8px;
+        font-weight: 600;
+        text-align: center;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        outline: none;
+        padding: 0;
+      }
+      .cvc-om-step-inp::-webkit-inner-spin-button,
+      .cvc-om-step-inp::-webkit-outer-spin-button {
+        -webkit-appearance: none;
+        margin: 0;
+      }
+      /* Cuboid-Anchored 4 Edge Arrows + 2 Front-Corner Fine-Rotate Handles */
+      #cvc-onemouse-handles {
+        position: fixed;
+        inset: 0;
+        pointer-events: none;
+        z-index: 44;
+        display: none;
+      }
+      #cvc-onemouse-handles[data-visible="true"] {
+        display: block;
+      }
+      .cvc-om-handle {
+        position: fixed;
+        width: 22px;
+        height: 22px;
+        margin: -11px 0 0 -11px;
+        padding: 0;
+        border-radius: 999px;
+        border: 1px solid rgba(56, 189, 248, 0.65);
+        background: rgba(2, 6, 23, 0.88);
+        color: #e0f2fe;
+        box-shadow: 0 3px 10px rgba(0, 0, 0, 0.55);
+        cursor: pointer;
+        pointer-events: auto;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        user-select: none;
+        transition: border-color 0.08s ease, background-color 0.08s ease, color 0.08s ease;
+      }
+      .cvc-om-handle:hover {
+        border-color: #38bdf8;
+        background: rgba(14, 116, 144, 0.8);
+        color: #ffffff;
+      }
+      .cvc-om-handle:active {
+        background: rgba(56, 189, 248, 0.9);
+        color: #020617;
+      }
+      .cvc-om-handle.is-rot {
+        border-color: rgba(251, 191, 36, 0.72);
+        color: #fde68a;
+        background: rgba(24, 16, 6, 0.88);
+      }
+      .cvc-om-handle.is-rot:hover {
+        border-color: #fbbf24;
+        background: rgba(180, 83, 9, 0.82);
+        color: #fef3c7;
+      }
+      /* Floating Camera Magnifier Icon (FAB) & Draggable / Rim-Resizable Lens */
+      #cvc-loupe-fab {
+        position: fixed;
+        z-index: 65;
+        width: 36px;
+        height: 36px;
+        border-radius: 50%;
+        border: 1.5px solid rgba(56, 189, 248, 0.8);
+        background: rgba(15, 23, 42, 0.90);
+        color: #7dd3fc;
+        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55);
+        display: none;
+        align-items: center;
+        justify-content: center;
+        cursor: grab;
+        pointer-events: auto;
+        touch-action: none;
+        user-select: none;
+        padding: 0;
+        transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+      }
+      #cvc-loupe-fab[data-visible="true"] {
+        display: inline-flex;
+      }
+      #cvc-loupe-fab:hover {
+        border-color: #38bdf8;
+        background: rgba(14, 116, 144, 0.45);
+        color: #e0f2fe;
+        box-shadow: 0 8px 22px rgba(2, 132, 199, 0.35);
+      }
+      #cvc-loupe-fab.is-dragging {
+        cursor: grabbing;
+      }
+      #cvc-cam-loupe {
+        position: fixed;
+        z-index: 65;
+        pointer-events: none;
+        overflow: visible;
+        display: none;
+      }
+      #cvc-cam-loupe[data-visible="true"] {
+        display: block;
+      }
+      #cvc-cam-loupe-lens {
+        position: absolute;
+        inset: 0;
+        border-radius: 50%;
+        border: 2px solid rgba(56, 189, 248, 0.9);
+        background: rgba(2, 6, 23, 0.94);
+        box-shadow: 0 0 0 1px rgba(2, 6, 23, 0.9), 0 16px 38px rgba(0, 0, 0, 0.72);
+        overflow: hidden;
+        pointer-events: auto;
+        touch-action: none;
+        user-select: none;
+        cursor: grab;
+      }
+      #cvc-cam-loupe-lens[data-rim-hover="1"] {
+        border-color: #fde047;
+        box-shadow: 0 0 0 2px rgba(250, 204, 21, 0.35), 0 16px 38px rgba(0, 0, 0, 0.72);
+      }
+      #cvc-cam-loupe-svg-host,
+      #cvc-cam-loupe-svg-host * {
+        pointer-events: none !important;
+      }
+      #cvc-cam-loupe-svg-host {
+        position: absolute;
+        inset: 0;
+      }
+      #cvc-cam-loupe-empty {
+        position: absolute;
+        inset: 0;
+        display: none;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+        padding: 14px;
+        color: #94a3b8;
+        font: 600 11px/1.35 system-ui, sans-serif;
+        pointer-events: none;
+        user-select: none;
+      }
+      #cvc-cam-loupe-empty[data-visible="true"] {
+        display: flex;
+      }
+      #cvc-cam-loupe-close {
+        position: absolute;
+        width: 22px;
+        height: 22px;
+        border-radius: 50%;
+        border: 1.5px solid rgba(148, 163, 184, 0.72);
+        background: rgba(15, 23, 42, 0.94);
+        color: #e2e8f0;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        pointer-events: auto;
+        transform: translate(-50%, -50%);
+        padding: 0;
+        z-index: 2;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.65);
+        transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+      }
+      #cvc-cam-loupe-close:hover {
+        background: rgba(220, 38, 38, 0.95);
+        border-color: #fca5a5;
+        color: #ffffff;
+      }
+      .cvc-loupe-cross-h,
+      .cvc-loupe-cross-v {
+        position: absolute;
+        background: rgba(251, 191, 36, 0.65);
+        pointer-events: none;
+      }
+      .cvc-loupe-cross-h {
+        left: calc(50% - 10px);
+        top: 50%;
+        width: 20px;
+        height: 1px;
+      }
+      .cvc-loupe-cross-v {
+        top: calc(50% - 10px);
+        left: 50%;
+        height: 20px;
+        width: 1px;
+      }
+      #cvc-cam-loupe-badge {
+        position: absolute;
+        bottom: 9px;
+        left: 50%;
+        transform: translateX(-50%);
+        padding: 1px 7px;
+        border-radius: 999px;
+        border: 1px solid rgba(56, 189, 248, 0.55);
+        background: rgba(2, 6, 23, 0.86);
+        color: #7dd3fc;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 10px;
+        font-weight: 700;
+        white-space: nowrap;
+        pointer-events: none;
       }
       #cvc-bcreate-pill {
         position: fixed;
@@ -600,7 +1005,7 @@
       e.stopPropagation();
       if (!opts.marqueeSelect || isIn2DBoxMode()) return;
       marqueeArmed = !marqueeArmed;
-      if (marqueeArmed && (isKeyBDown || bArmed)) {
+      if (marqueeArmed && bHeld) {
         cancelBCreate();
       }
       repositionMarqueePill();
@@ -735,15 +1140,40 @@
 
     const dot = document.createElement('span');
     dot.className = 'cvc-edit-pill-dot';
+
     const lbl = document.createElement('span');
     lbl.className = 'cvc-edit-pill-lbl';
-    lbl.textContent = 'Edit Cuboid/BBox/Review: ON';
+    lbl.textContent = 'Edit Cuboid/BBox/Review: ';
+    const onSpan = document.createElement('span');
+    onSpan.className = 'cvc-edit-pill-on';
+    onSpan.textContent = 'ON';
+    lbl.appendChild(onSpan);
+
+    const sep = document.createElement('span');
+    sep.className = 'cvc-edit-pill-sep';
+
     const closeBtn = document.createElement('button');
     closeBtn.id = 'cvc-edit-pill-close';
     closeBtn.type = 'button';
     closeBtn.className = 'cvc-edit-pill-close';
     closeBtn.title = 'Turn off Editor mode';
-    closeBtn.textContent = '\u00d7';
+    closeBtn.setAttribute('aria-label', 'Turn off Editor mode');
+    const xSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    xSvg.setAttribute('width', '12');
+    xSvg.setAttribute('height', '12');
+    xSvg.setAttribute('viewBox', '0 0 24 24');
+    xSvg.setAttribute('fill', 'none');
+    xSvg.setAttribute('stroke', 'currentColor');
+    xSvg.setAttribute('stroke-width', '2.4');
+    xSvg.setAttribute('stroke-linecap', 'round');
+    const p1 = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    p1.setAttribute('d', 'M18 6 6 18');
+    const p2 = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    p2.setAttribute('d', 'm6 6 12 12');
+    xSvg.appendChild(p1);
+    xSvg.appendChild(p2);
+    closeBtn.appendChild(xSvg);
+
     closeBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -754,6 +1184,7 @@
     editPillEl.addEventListener('click', (e) => e.stopPropagation());
     editPillEl.appendChild(dot);
     editPillEl.appendChild(lbl);
+    editPillEl.appendChild(sep);
     editPillEl.appendChild(closeBtn);
     document.body.appendChild(editPillEl);
     return editPillEl;
@@ -813,21 +1244,18 @@
   }
 
   function isBCreateActiveNow() {
-    return Boolean(opts.bClickCreate && (isKeyBDown || bArmed) && (!isIn2DBoxMode() || Boolean(getArmedReviewDrawSpec())));
+    return Boolean(bHeld && opts.bClickCreate && (!isIn2DBoxMode() || Boolean(getArmedReviewDrawSpec())));
   }
 
   function updateBPillText() {
     if (!bPillEl || !bPillEl.isConnected) return;
     const spec = getArmedReviewDrawSpec();
     if (spec && (hoveredSurface === 'camera' || isIn2DBoxMode())) {
-      bPillEl.textContent = `B + Drag · Review: ${spec.errorType} (Esc)`;
-      bPillEl.title = 'Drag on camera image to create review bbox — click here or press Esc to cancel';
-    } else if (spec) {
-      bPillEl.textContent = 'B + Click LiDAR / B + Drag Camera (Esc)';
-      bPillEl.title = 'Click 3D LiDAR for cuboid, or drag on camera for review bbox — press Esc to cancel';
+      bPillEl.textContent = `Hold B + Drag: Review (${spec.errorType})`;
+      bPillEl.title = 'Hold B and drag on camera image to draw a review bbox';
     } else {
-      bPillEl.textContent = 'B Create · Click LiDAR (Esc)';
-      bPillEl.title = 'Click 3D LiDAR to place a cuboid — click here or press Esc to cancel';
+      bPillEl.textContent = 'Hold B + Click: Create Cuboid';
+      bPillEl.title = 'Hold B and left-click on 3D LiDAR to place a cuboid';
     }
   }
 
@@ -891,18 +1319,921 @@
   }
 
   function syncBCreateState() {
-    const canLidar = Boolean(opts.bClickCreate && (isKeyBDown || bArmed) && !isIn2DBoxMode());
-    const canReview = Boolean(opts.bClickCreate && (isKeyBDown || bArmed) && Boolean(getArmedReviewDrawSpec()));
+    const canLidar = Boolean(bHeld && opts.bClickCreate && !isIn2DBoxMode());
+    const canReview = Boolean(bHeld && opts.bClickCreate && Boolean(getArmedReviewDrawSpec()));
     document.documentElement.dataset.cvcBActive = canLidar ? '1' : '0';
     document.documentElement.dataset.cvcRevBReady = canReview ? '1' : '0';
     repositionBottomLeftPills();
     updateBPillText();
   }
 
+  function clampOneMouseStep(v) {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n <= 0) return 0.05;
+    return Math.round(Math.min(1, Math.max(0.001, n)) * 10000) / 10000;
+  }
+
+  function stopOneMouseRepeat() {
+    if (oneMouseHoldTimer) {
+      clearTimeout(oneMouseHoldTimer);
+      oneMouseHoldTimer = 0;
+    }
+    if (oneMouseRepeatTimer) {
+      clearInterval(oneMouseRepeatTimer);
+      oneMouseRepeatTimer = 0;
+    }
+  }
+
+  function dispatchOneMouseTransform(payload) {
+    ensureMainHookLoaded();
+    window.dispatchEvent(new CustomEvent('cvc-cuboid-transform', { detail: payload }));
+  }
+
+  function syncOneMouseStepUi() {
+    if (!oneMousePadEl) return;
+    const inp = oneMousePadEl.querySelector('.cvc-om-step-inp');
+    if (inp && document.activeElement !== inp) inp.value = String(oneMouseStep);
+    oneMousePadEl.querySelectorAll('.cvc-om-preset').forEach((b) => {
+      const pv = clampOneMouseStep(b.dataset.stepVal);
+      b.classList.toggle('is-active', Math.abs(pv - oneMouseStep) < 1e-6);
+    });
+  }
+
+  function setOneMouseStep(nextVal) {
+    oneMouseStep = clampOneMouseStep(nextVal);
+    syncOneMouseStepUi();
+    try {
+      chrome.storage.local.set({ [ONE_MOUSE_STEP_KEY]: oneMouseStep }, () => {
+        void chrome.runtime.lastError;
+      });
+    } catch {
+      // ignore storage error
+    }
+  }
+
+  function makeOmSvg(kind) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('width', '12');
+    svg.setAttribute('height', '12');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2.4');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    if (kind === 'arrow') {
+      const l1 = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      l1.setAttribute('d', 'M5 12h14');
+      const l2 = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      l2.setAttribute('d', 'm13 6 6 6-6 6');
+      svg.appendChild(l1);
+      svg.appendChild(l2);
+    } else if (kind === 'ccw') {
+      const p1 = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      p1.setAttribute('d', 'M3 12a9 9 0 1 0 3-6.7L3 8');
+      const p2 = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      p2.setAttribute('d', 'M3 3v5h5');
+      svg.appendChild(p1);
+      svg.appendChild(p2);
+    } else {
+      const p1 = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      p1.setAttribute('d', 'M21 12a9 9 0 1 1-3-6.7L21 8');
+      const p2 = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      p2.setAttribute('d', 'M21 3v5h-5');
+      svg.appendChild(p1);
+      svg.appendChild(p2);
+    }
+    return svg;
+  }
+
+  function bindHoldAndWheel(el, fireFn) {
+    el.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      stopOneMouseRepeat();
+      fireFn(1);
+      oneMouseHoldTimer = setTimeout(() => {
+        oneMouseRepeatTimer = setInterval(() => fireFn(1), 75);
+      }, 260);
+    });
+    el.addEventListener('pointerup', stopOneMouseRepeat);
+    el.addEventListener('pointerleave', stopOneMouseRepeat);
+    el.addEventListener('pointercancel', stopOneMouseRepeat);
+    el.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    el.addEventListener('dblclick', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    el.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.deltaY) return;
+      fireFn(e.deltaY < 0 ? 1 : -1);
+    }, { passive: false });
+  }
+
+  function ensureOneMouseHandles() {
+    ensureStyles();
+    if (oneMouseHandlesEl && oneMouseHandlesEl.isConnected && oneMouseHandleBtns) return oneMouseHandlesEl;
+    const old = document.getElementById('cvc-onemouse-handles');
+    if (old) old.remove();
+
+    const wrap = document.createElement('div');
+    wrap.id = 'cvc-onemouse-handles';
+    wrap.setAttribute('data-cvc-injected', '1');
+
+    const makeHandle = (key, kind, isRot, titleText, payloadFn) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `cvc-om-handle${isRot ? ' is-rot' : ' is-edge'}`;
+      btn.dataset.cvcOmKey = key;
+      btn.title = `${titleText} (click, hold, or scroll wheel)`;
+      btn.appendChild(makeOmSvg(kind));
+      bindHoldAndWheel(btn, (mult) => dispatchOneMouseTransform(payloadFn(mult)));
+      wrap.appendChild(btn);
+      return btn;
+    };
+
+    oneMouseHandleBtns = {
+      front: makeHandle('front', 'arrow', false, 'Move Front (+X local)', (m) => ({
+        kind: 'translate',
+        axis: 'x',
+        delta: m * clampOneMouseStep(oneMouseStep),
+      })),
+      rear: makeHandle('rear', 'arrow', false, 'Move Rear (-X local)', (m) => ({
+        kind: 'translate',
+        axis: 'x',
+        delta: -m * clampOneMouseStep(oneMouseStep),
+      })),
+      left: makeHandle('left', 'arrow', false, 'Move Left (+Y local)', (m) => ({
+        kind: 'translate',
+        axis: 'y',
+        delta: m * clampOneMouseStep(oneMouseStep),
+      })),
+      right: makeHandle('right', 'arrow', false, 'Move Right (-Y local)', (m) => ({
+        kind: 'translate',
+        axis: 'y',
+        delta: -m * clampOneMouseStep(oneMouseStep),
+      })),
+      rotCCW: makeHandle('rotCCW', 'ccw', true, 'Fine Rotate CCW (+yaw)', (m) => ({
+        kind: 'yaw',
+        deltaRad: (m * oneMouseYawDeg * Math.PI) / 180,
+      })),
+      rotCW: makeHandle('rotCW', 'cw', true, 'Fine Rotate CW (-yaw)', (m) => ({
+        kind: 'yaw',
+        deltaRad: (-m * oneMouseYawDeg * Math.PI) / 180,
+      })),
+    };
+
+    document.body.appendChild(wrap);
+    oneMouseHandlesEl = wrap;
+    return wrap;
+  }
+
+  function ensureOneMousePad() {
+    ensureStyles();
+    if (oneMousePadEl && oneMousePadEl.isConnected) return oneMousePadEl;
+    oneMousePadEl = document.getElementById('cvc-onemouse-pad');
+    if (oneMousePadEl) return oneMousePadEl;
+
+    const pad = document.createElement('div');
+    pad.id = 'cvc-onemouse-pad';
+    pad.setAttribute('data-cvc-injected', '1');
+
+    const head = document.createElement('div');
+    head.className = 'cvc-om-head';
+    const tidEl = document.createElement('span');
+    tidEl.className = 'cvc-om-tid';
+    tidEl.id = 'cvc-om-tid';
+    tidEl.textContent = '1M';
+
+    const degBtn = document.createElement('button');
+    degBtn.type = 'button';
+    degBtn.className = 'cvc-om-deg';
+    degBtn.textContent = `${oneMouseYawDeg}\u00b0`;
+    degBtn.title = 'Fine rotation step for corner handles (click to cycle 0.5\u00b0 / 1\u00b0 / 5\u00b0)';
+    degBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      oneMouseYawDeg = oneMouseYawDeg === 0.5 ? 1 : (oneMouseYawDeg === 1 ? 5 : 0.5);
+      degBtn.textContent = `${oneMouseYawDeg}\u00b0`;
+    });
+    head.appendChild(tidEl);
+    head.appendChild(degBtn);
+
+    const zRow = document.createElement('div');
+    zRow.className = 'cvc-om-zrow';
+    const zUpBtn = document.createElement('button');
+    zUpBtn.type = 'button';
+    zUpBtn.className = 'cvc-om-btn is-z';
+    zUpBtn.textContent = 'Z+';
+    zUpBtn.title = 'Lift Up (+Z world) — click, hold, or scroll';
+    bindHoldAndWheel(zUpBtn, (m) => dispatchOneMouseTransform({
+      kind: 'translateWorld',
+      deltaVec: [0, 0, m * clampOneMouseStep(oneMouseStep)],
+    }));
+    const zDnBtn = document.createElement('button');
+    zDnBtn.type = 'button';
+    zDnBtn.className = 'cvc-om-btn is-z';
+    zDnBtn.textContent = 'Z\u2212';
+    zDnBtn.title = 'Lower Down (-Z world) — click, hold, or scroll';
+    bindHoldAndWheel(zDnBtn, (m) => dispatchOneMouseTransform({
+      kind: 'translateWorld',
+      deltaVec: [0, 0, -m * clampOneMouseStep(oneMouseStep)],
+    }));
+    zRow.appendChild(zUpBtn);
+    zRow.appendChild(zDnBtn);
+
+    // Quick 90° snap buttons matching Shift + Q / Shift + E
+    const qRow = document.createElement('div');
+    qRow.className = 'cvc-om-qrow';
+    const q90L = document.createElement('button');
+    q90L.type = 'button';
+    q90L.className = 'cvc-om-btn is-q90';
+    q90L.textContent = '\u21ba 90\u00b0';
+    q90L.title = 'Rotate +90\u00b0 (same as Shift + Q)';
+    q90L.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      dispatchOneMouseTransform({ kind: 'yaw', deltaRad: Math.PI / 2 });
+    });
+    const q90R = document.createElement('button');
+    q90R.type = 'button';
+    q90R.className = 'cvc-om-btn is-q90';
+    q90R.textContent = '\u21bb 90\u00b0';
+    q90R.title = 'Rotate -90\u00b0 (same as Shift + E)';
+    q90R.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      dispatchOneMouseTransform({ kind: 'yaw', deltaRad: -Math.PI / 2 });
+    });
+    qRow.appendChild(q90L);
+    qRow.appendChild(q90R);
+
+    const stepsRow = document.createElement('div');
+    stepsRow.className = 'cvc-om-steps';
+    for (const [pVal, pLbl] of [[0.01, '.01'], [0.05, '.05'], [0.1, '.1']]) {
+      const pb = document.createElement('button');
+      pb.type = 'button';
+      pb.className = 'cvc-om-preset';
+      pb.dataset.stepVal = String(pVal);
+      pb.textContent = pLbl;
+      pb.title = `Step ${pVal}m`;
+      pb.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        setOneMouseStep(pVal);
+      });
+      stepsRow.appendChild(pb);
+    }
+    const stepInp = document.createElement('input');
+    stepInp.type = 'number';
+    stepInp.className = 'cvc-om-step-inp';
+    stepInp.step = '0.01';
+    stepInp.min = '0.001';
+    stepInp.max = '1';
+    stepInp.value = String(oneMouseStep);
+    stepInp.title = 'Custom move step (meters)';
+    stepInp.addEventListener('change', () => setOneMouseStep(stepInp.value));
+    stepInp.addEventListener('blur', () => setOneMouseStep(stepInp.value));
+    stepInp.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        setOneMouseStep(stepInp.value);
+        stepInp.blur();
+      }
+    });
+    stepsRow.appendChild(stepInp);
+
+    pad.addEventListener('pointerdown', (e) => e.stopPropagation());
+    pad.addEventListener('click', (e) => e.stopPropagation());
+    pad.addEventListener('dblclick', (e) => e.stopPropagation());
+    pad.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    }, { passive: false });
+
+    pad.appendChild(head);
+    pad.appendChild(zRow);
+    pad.appendChild(qRow);
+    pad.appendChild(stepsRow);
+    document.body.appendChild(pad);
+    oneMousePadEl = pad;
+    syncOneMouseStepUi();
+    return pad;
+  }
+
+  function hideOneMouseAll() {
+    stopOneMouseRepeat();
+    if (oneMousePadEl && oneMousePadEl.isConnected) {
+      oneMousePadEl.removeAttribute('data-visible');
+    }
+    if (oneMouseHandlesEl && oneMouseHandlesEl.isConnected) {
+      oneMouseHandlesEl.removeAttribute('data-visible');
+    }
+  }
+
+  function unitVec2(dx, dy, fx, fy) {
+    const len = Math.hypot(dx, dy);
+    if (len > 1e-4) return [dx / len, dy / len];
+    return [fx, fy];
+  }
+
+  function requestOneMouseRect() {
+    if (!opts.oneMouseMode || oneMouseQueryRaf) return;
+    oneMouseQueryRaf = requestAnimationFrame(() => {
+      oneMouseQueryRaf = 0;
+      if (opts.oneMouseMode && !isIn2DBoxMode()) {
+        window.dispatchEvent(new CustomEvent('cvc-one-mouse-query-rect'));
+      }
+    });
+  }
+
+  function repositionOneMousePad() {
+    if (!opts.oneMouseMode || oneMouseSelectedCount !== 1 || isIn2DBoxMode()) {
+      hideOneMouseAll();
+      return;
+    }
+    const canvas = findActiveLidarCanvas();
+    if (!canvas) {
+      hideOneMouseAll();
+      return;
+    }
+    const pcdRect = canvas.getBoundingClientRect();
+    if (pcdRect.width <= 180 || pcdRect.height <= 120) {
+      hideOneMouseAll();
+      return;
+    }
+
+    const opacityStr = String(clampOneMouseOpacity(opts.oneMouseOpacity));
+    const pad = ensureOneMousePad();
+    pad.setAttribute('data-visible', 'true');
+    pad.style.opacity = opacityStr;
+    const tidEl = pad.querySelector('#cvc-om-tid');
+    if (tidEl) {
+      tidEl.textContent = (oneMouseRect && oneMouseRect.trackingId != null)
+        ? `#${oneMouseRect.trackingId}`
+        : '1M';
+    }
+
+    const padW = pad.offsetWidth || 108;
+    const padH = pad.offsetHeight || 88;
+    let candX = pcdRect.right - padW - 12;
+    let candY = pcdRect.bottom - padH - 44;
+
+    if (oneMouseRect && Number.isFinite(oneMouseRect.minX) && Number.isFinite(oneMouseRect.maxX) && Number.isFinite(oneMouseRect.cy)) {
+      const rightSide = oneMouseRect.maxX + 38;
+      if (rightSide + padW <= pcdRect.right - 8) {
+        candX = rightSide;
+      } else {
+        candX = oneMouseRect.minX - padW - 38;
+      }
+      candY = oneMouseRect.cy - padH / 2;
+    }
+
+    const left = Math.max(pcdRect.left + 8, Math.min(pcdRect.right - padW - 8, candX));
+    const top = Math.max(pcdRect.top + 8, Math.min(pcdRect.bottom - padH - 8, candY));
+    pad.style.left = `${Math.round(left)}px`;
+    pad.style.top = `${Math.round(top)}px`;
+
+    // Position 4 edge arrows + 2 front-corner fine-rotate handles around cuboid
+    const anc = oneMouseRect && oneMouseRect.anchors;
+    const intersectsPcd = oneMouseRect && !(
+      oneMouseRect.maxX < pcdRect.left ||
+      oneMouseRect.minX > pcdRect.right ||
+      oneMouseRect.maxY < pcdRect.top ||
+      oneMouseRect.minY > pcdRect.bottom
+    );
+    if (!anc || !intersectsPcd) {
+      if (oneMouseHandlesEl && oneMouseHandlesEl.isConnected) {
+        oneMouseHandlesEl.removeAttribute('data-visible');
+      }
+      return;
+    }
+
+    const handlesWrap = ensureOneMouseHandles();
+    handlesWrap.style.opacity = opacityStr;
+    handlesWrap.setAttribute('data-visible', 'true');
+
+    const clampHandle = (x, y) => [
+      Math.max(pcdRect.left + 12, Math.min(pcdRect.right - 12, Math.round(x))),
+      Math.max(pcdRect.top + 12, Math.min(pcdRect.bottom - 12, Math.round(y))),
+    ];
+
+    const c = anc.center;
+    const placeEdge = (btn, pt, fx, fy) => {
+      if (!btn || !pt) return;
+      const [ux, uy] = unitVec2(pt[0] - c[0], pt[1] - c[1], fx, fy);
+      const [hx, hy] = clampHandle(pt[0] + ux * 18, pt[1] + uy * 18);
+      btn.style.left = `${hx}px`;
+      btn.style.top = `${hy}px`;
+      const svg = btn.firstElementChild;
+      if (svg) {
+        const deg = (Math.atan2(uy, ux) * 180) / Math.PI;
+        svg.style.transform = `rotate(${deg.toFixed(1)}deg)`;
+      }
+    };
+
+    placeEdge(oneMouseHandleBtns.front, anc.front, 0, -1);
+    placeEdge(oneMouseHandleBtns.rear, anc.rear, 0, 1);
+    placeEdge(oneMouseHandleBtns.left, anc.left, -1, 0);
+    placeEdge(oneMouseHandleBtns.right, anc.right, 1, 0);
+
+    const [uFx, uFy] = unitVec2(anc.front[0] - c[0], anc.front[1] - c[1], 0, -1);
+    const [uLx, uLy] = unitVec2(anc.left[0] - c[0], anc.left[1] - c[1], -1, 0);
+    const [uRx, uRy] = unitVec2(anc.right[0] - c[0], anc.right[1] - c[1], 1, 0);
+
+    const baseFL = anc.frontLeft || [anc.front[0] + uLx * 14, anc.front[1] + uLy * 14];
+    const baseFR = anc.frontRight || [anc.front[0] + uRx * 14, anc.front[1] + uRy * 14];
+    const [rlx, rly] = clampHandle(baseFL[0] + uFx * 20 + uLx * 14, baseFL[1] + uFy * 20 + uLy * 14);
+    const [rrx, rry] = clampHandle(baseFR[0] + uFx * 20 + uRx * 14, baseFR[1] + uFy * 20 + uRy * 14);
+    oneMouseHandleBtns.rotCCW.style.left = `${rlx}px`;
+    oneMouseHandleBtns.rotCCW.style.top = `${rly}px`;
+    oneMouseHandleBtns.rotCW.style.left = `${rrx}px`;
+    oneMouseHandleBtns.rotCW.style.top = `${rry}px`;
+  }
+
+  function getDefaultLoupeCenter() {
+    try {
+      const tiles = findLoadedCameraTiles();
+      if (tiles && tiles.length > 0 && tiles[0].containerEl) {
+        const r = tiles[0].containerEl.getBoundingClientRect();
+        if (r.width > 40 && r.height > 40) {
+          return { x: r.right - 28, y: r.bottom - 28 };
+        }
+      }
+    } catch {}
+    return {
+      x: Math.min(Math.max(44, window.innerWidth - 44), 160),
+      y: Math.max(96, window.innerHeight - 120),
+    };
+  }
+
+  function clampLoupeCenter(x, y, pad = 20) {
+    const maxX = Math.max(pad, window.innerWidth - pad);
+    const maxY = Math.max(pad, window.innerHeight - pad);
+    return {
+      x: Math.max(pad, Math.min(maxX, x)),
+      y: Math.max(pad, Math.min(maxY, y)),
+    };
+  }
+
+  function ensureLoupeCenter() {
+    if (!Number.isFinite(loupeCenter.x) || !Number.isFinite(loupeCenter.y)) {
+      const def = getDefaultLoupeCenter();
+      loupeCenter = clampLoupeCenter(def.x, def.y, 20);
+    } else {
+      loupeCenter = clampLoupeCenter(loupeCenter.x, loupeCenter.y, 20);
+    }
+    return loupeCenter;
+  }
+
+  function persistLoupeCenter() {
+    try {
+      chrome.storage.local.set({
+        [LOUPE_POS_KEY]: { x: Math.round(loupeCenter.x), y: Math.round(loupeCenter.y) },
+      }, () => {
+        void chrome.runtime.lastError;
+      });
+    } catch {}
+  }
+
+  function persistLoupeOpts() {
+    try {
+      chrome.storage.local.set({ [STORAGE_KEY]: { ...opts } }, () => {
+        void chrome.runtime.lastError;
+      });
+    } catch {}
+  }
+
+  function getRimResizeCursor(dx, dy) {
+    const deg = ((Math.atan2(dy, dx) * 180) / Math.PI + 360) % 180;
+    if (deg < 22.5 || deg >= 157.5) return 'ew-resize';
+    if (deg < 67.5) return 'nwse-resize';
+    if (deg < 112.5) return 'ns-resize';
+    return 'nesw-resize';
+  }
+
+  function findCameraTileAtPoint(cx, cy) {
+    const svgs = document.querySelectorAll('main svg[role="img"][aria-label]');
+    for (const svg of svgs) {
+      if (!svg.isConnected) continue;
+      const tileEl = svg.closest('div.touch-none.overflow-hidden') || svg.parentElement;
+      if (!tileEl) continue;
+      const tr = tileEl.getBoundingClientRect();
+      if (tr.width <= 0 || tr.height <= 0) continue;
+      if (cx < tr.left || cx > tr.right || cy < tr.top || cy > tr.bottom) continue;
+      const sr = svg.getBoundingClientRect();
+      if (sr.width <= 0 || sr.height <= 0) continue;
+      const sz = parseSvgImageSize(svg);
+      if (!sz) continue;
+      const lbl = readCameraTileLabel(tileEl);
+      if (!lbl) continue;
+      return { svg, cameraName: lbl.toLowerCase(), imgW: sz.imgW, imgH: sz.imgH };
+    }
+    return null;
+  }
+
+  function createSvgIcon(paths, size = 16, viewBox = '0 0 24 24', strokeWidth = 2) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('width', String(size));
+    svg.setAttribute('height', String(size));
+    svg.setAttribute('viewBox', viewBox);
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', String(strokeWidth));
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.style.pointerEvents = 'none';
+    for (const def of paths) {
+      const el = document.createElementNS('http://www.w3.org/2000/svg', def.tag);
+      for (const [k, v] of Object.entries(def.attrs)) {
+        el.setAttribute(k, String(v));
+      }
+      svg.appendChild(el);
+    }
+    return svg;
+  }
+
+  function positionLoupeFab() {
+    if (!loupeFabEl || !loupeFabEl.isConnected) return;
+    const c = ensureLoupeCenter();
+    loupeFabEl.style.left = `${Math.round(c.x - 18)}px`;
+    loupeFabEl.style.top = `${Math.round(c.y - 18)}px`;
+  }
+
+  function ensureLoupeFabDom() {
+    ensureStyles();
+    if (loupeFabEl && loupeFabEl.isConnected) return loupeFabEl;
+    loupeFabEl = document.getElementById('cvc-loupe-fab');
+    if (loupeFabEl) return loupeFabEl;
+
+    loupeFabEl = document.createElement('button');
+    loupeFabEl.id = 'cvc-loupe-fab';
+    loupeFabEl.type = 'button';
+    loupeFabEl.setAttribute('data-cvc-injected', '1');
+    loupeFabEl.title = 'Camera Magnifier — click to open, drag anywhere';
+    loupeFabEl.appendChild(createSvgIcon([
+      { tag: 'circle', attrs: { cx: 11, cy: 11, r: 7 } },
+      { tag: 'line', attrs: { x1: 20, y1: 20, x2: 16.2, y2: 16.2 } },
+    ], 17, '0 0 24 24', 2.2));
+
+    loupeFabEl.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.stopPropagation();
+      e.preventDefault();
+      const c = ensureLoupeCenter();
+      loupeInteraction = {
+        kind: 'fab-drag',
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        origX: c.x,
+        origY: c.y,
+        moved: false,
+      };
+      loupeFabEl.classList.add('is-dragging');
+      try { loupeFabEl.setPointerCapture(e.pointerId); } catch {}
+    });
+
+    loupeFabEl.addEventListener('pointermove', (e) => {
+      if (!loupeInteraction || loupeInteraction.kind !== 'fab-drag' || e.pointerId !== loupeInteraction.pointerId) return;
+      e.stopPropagation();
+      e.preventDefault();
+      const dx = e.clientX - loupeInteraction.startX;
+      const dy = e.clientY - loupeInteraction.startY;
+      if (!loupeInteraction.moved && Math.hypot(dx, dy) >= 5) {
+        loupeInteraction.moved = true;
+      }
+      loupeCenter = clampLoupeCenter(loupeInteraction.origX + dx, loupeInteraction.origY + dy, 20);
+      positionLoupeFab();
+    });
+
+    const finishFab = (e) => {
+      if (!loupeInteraction || loupeInteraction.kind !== 'fab-drag' || e.pointerId !== loupeInteraction.pointerId) return;
+      e.stopPropagation();
+      e.preventDefault();
+      const wasMoved = loupeInteraction.moved;
+      loupeInteraction = null;
+      loupeFabEl.classList.remove('is-dragging');
+      try { loupeFabEl.releasePointerCapture(e.pointerId); } catch {}
+      if (e.type === 'pointerup' && !wasMoved) {
+        loupeOpen = true;
+        loupeCloneDirty = true;
+        syncLoupeVisibility();
+        updateCameraLoupe();
+      } else if (wasMoved) {
+        persistLoupeCenter();
+      }
+    };
+    loupeFabEl.addEventListener('pointerup', finishFab);
+    loupeFabEl.addEventListener('pointercancel', finishFab);
+
+    document.body.appendChild(loupeFabEl);
+    return loupeFabEl;
+  }
+
+  function ensureLoupeDom() {
+    ensureStyles();
+    if (loupeEl && loupeEl.isConnected) return loupeEl;
+    loupeEl = document.getElementById('cvc-cam-loupe');
+    if (loupeEl) {
+      loupeLensEl = document.getElementById('cvc-cam-loupe-lens');
+      loupeSvgHost = document.getElementById('cvc-cam-loupe-svg-host');
+      loupeEmptyEl = document.getElementById('cvc-cam-loupe-empty');
+      loupeBadgeEl = document.getElementById('cvc-cam-loupe-badge');
+      loupeCloseBtn = document.getElementById('cvc-cam-loupe-close');
+      return loupeEl;
+    }
+
+    loupeEl = document.createElement('div');
+    loupeEl.id = 'cvc-cam-loupe';
+    loupeEl.setAttribute('data-cvc-injected', '1');
+
+    loupeLensEl = document.createElement('div');
+    loupeLensEl.id = 'cvc-cam-loupe-lens';
+    loupeLensEl.title = 'Drag to move · Scroll to zoom · Drag rim to resize';
+
+    loupeSvgHost = document.createElement('div');
+    loupeSvgHost.id = 'cvc-cam-loupe-svg-host';
+
+    loupeEmptyEl = document.createElement('div');
+    loupeEmptyEl.id = 'cvc-cam-loupe-empty';
+    loupeEmptyEl.textContent = 'Drag onto Camera';
+
+    const ch = document.createElement('div');
+    ch.className = 'cvc-loupe-cross-h';
+    const cv = document.createElement('div');
+    cv.className = 'cvc-loupe-cross-v';
+
+    loupeBadgeEl = document.createElement('span');
+    loupeBadgeEl.id = 'cvc-cam-loupe-badge';
+    loupeBadgeEl.textContent = `${clampLoupeZoom(opts.loupeZoom).toFixed(1)}\u00d7`;
+
+    loupeLensEl.appendChild(loupeSvgHost);
+    loupeLensEl.appendChild(loupeEmptyEl);
+    loupeLensEl.appendChild(ch);
+    loupeLensEl.appendChild(cv);
+    loupeLensEl.appendChild(loupeBadgeEl);
+
+    loupeCloseBtn = document.createElement('button');
+    loupeCloseBtn.id = 'cvc-cam-loupe-close';
+    loupeCloseBtn.type = 'button';
+    loupeCloseBtn.title = 'Minimize magnifier';
+    loupeCloseBtn.appendChild(createSvgIcon([
+      { tag: 'line', attrs: { x1: 6, y1: 6, x2: 18, y2: 18 } },
+      { tag: 'line', attrs: { x1: 18, y1: 6, x2: 6, y2: 18 } },
+    ], 12, '0 0 24 24', 2.5));
+
+    loupeCloseBtn.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+    });
+    loupeCloseBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      loupeOpen = false;
+      hideCameraLoupe();
+      syncLoupeVisibility();
+    });
+
+    loupeLensEl.addEventListener('pointermove', (e) => {
+      const c = ensureLoupeCenter();
+      if (loupeInteraction && loupeInteraction.pointerId === e.pointerId) {
+        e.stopPropagation();
+        e.preventDefault();
+        if (loupeInteraction.kind === 'rim-resize') {
+          const dx = e.clientX - c.x;
+          const dy = e.clientY - c.y;
+          opts.loupeRadius = clampLoupeRadius(Math.hypot(dx, dy));
+          loupeLensEl.setAttribute('data-rim-hover', '1');
+          loupeLensEl.style.cursor = getRimResizeCursor(dx, dy);
+          updateCameraLoupe();
+        } else if (loupeInteraction.kind === 'lens-drag') {
+          loupeCenter = clampLoupeCenter(
+            loupeInteraction.origX + (e.clientX - loupeInteraction.startX),
+            loupeInteraction.origY + (e.clientY - loupeInteraction.startY),
+            20
+          );
+          updateCameraLoupe();
+        }
+        return;
+      }
+      const dx = e.clientX - c.x;
+      const dy = e.clientY - c.y;
+      const dist = Math.hypot(dx, dy);
+      const R = clampLoupeRadius(opts.loupeRadius);
+      if (Math.abs(dist - R) <= 11) {
+        loupeLensEl.setAttribute('data-rim-hover', '1');
+        loupeLensEl.style.cursor = getRimResizeCursor(dx, dy);
+      } else {
+        loupeLensEl.removeAttribute('data-rim-hover');
+        loupeLensEl.style.cursor = 'grab';
+      }
+    });
+
+    loupeLensEl.addEventListener('pointerleave', () => {
+      if (!loupeInteraction) {
+        loupeLensEl.removeAttribute('data-rim-hover');
+        loupeLensEl.style.cursor = 'grab';
+      }
+    });
+
+    loupeLensEl.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.stopPropagation();
+      e.preventDefault();
+      const c = ensureLoupeCenter();
+      const dx = e.clientX - c.x;
+      const dy = e.clientY - c.y;
+      const dist = Math.hypot(dx, dy);
+      const R = clampLoupeRadius(opts.loupeRadius);
+      if (Math.abs(dist - R) <= 11) {
+        loupeInteraction = {
+          kind: 'rim-resize',
+          pointerId: e.pointerId,
+          startX: e.clientX,
+          startY: e.clientY,
+          origX: c.x,
+          origY: c.y,
+          moved: false,
+        };
+        loupeLensEl.setAttribute('data-rim-hover', '1');
+        loupeLensEl.style.cursor = getRimResizeCursor(dx, dy);
+      } else {
+        loupeInteraction = {
+          kind: 'lens-drag',
+          pointerId: e.pointerId,
+          startX: e.clientX,
+          startY: e.clientY,
+          origX: c.x,
+          origY: c.y,
+          moved: false,
+        };
+        loupeLensEl.removeAttribute('data-rim-hover');
+        loupeLensEl.style.cursor = 'grabbing';
+      }
+      try { loupeLensEl.setPointerCapture(e.pointerId); } catch {}
+    });
+
+    const finishLens = (e) => {
+      if (!loupeInteraction || e.pointerId !== loupeInteraction.pointerId) return;
+      if (loupeInteraction.kind !== 'rim-resize' && loupeInteraction.kind !== 'lens-drag') return;
+      e.stopPropagation();
+      e.preventDefault();
+      const kind = loupeInteraction.kind;
+      loupeInteraction = null;
+      try { loupeLensEl.releasePointerCapture(e.pointerId); } catch {}
+      loupeLensEl.removeAttribute('data-rim-hover');
+      loupeLensEl.style.cursor = 'grab';
+      if (kind === 'rim-resize') {
+        persistLoupeOpts();
+      } else if (kind === 'lens-drag') {
+        persistLoupeCenter();
+      }
+      updateCameraLoupe();
+    };
+    loupeLensEl.addEventListener('pointerup', finishLens);
+    loupeLensEl.addEventListener('pointercancel', finishLens);
+
+    loupeLensEl.addEventListener('wheel', (e) => {
+      if (!e.deltaY) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const step = opts.loupeZoom >= 6 ? 1.0 : 0.5;
+      const nextZoom = clampLoupeZoom(opts.loupeZoom + (e.deltaY < 0 ? step : -step));
+      if (nextZoom !== opts.loupeZoom) {
+        opts.loupeZoom = nextZoom;
+        persistLoupeOpts();
+        scheduleLoupeUpdate();
+      }
+    }, { passive: false });
+
+    loupeEl.appendChild(loupeLensEl);
+    loupeEl.appendChild(loupeCloseBtn);
+    document.body.appendChild(loupeEl);
+    return loupeEl;
+  }
+
+  function hideCameraLoupe() {
+    loupeVisible = false;
+    loupeSrcSvg = null;
+    if (loupeEl && loupeEl.isConnected) {
+      loupeEl.removeAttribute('data-visible');
+    }
+  }
+
+  function syncLoupeVisibility() {
+    if (!opts.cameraLoupe || document.hidden) {
+      if (!opts.cameraLoupe) loupeOpen = false;
+      hideCameraLoupe();
+      if (loupeFabEl && loupeFabEl.isConnected) {
+        loupeFabEl.removeAttribute('data-visible');
+      }
+      return;
+    }
+    if (loupeOpen) {
+      if (loupeFabEl && loupeFabEl.isConnected) {
+        loupeFabEl.removeAttribute('data-visible');
+      }
+      scheduleLoupeUpdate();
+    } else {
+      hideCameraLoupe();
+      const fab = ensureLoupeFabDom();
+      positionLoupeFab();
+      fab.setAttribute('data-visible', 'true');
+    }
+  }
+
+  function scheduleLoupeUpdate() {
+    if (loupeRaf) return;
+    loupeRaf = requestAnimationFrame(() => {
+      loupeRaf = 0;
+      updateCameraLoupe();
+    });
+  }
+
+  function updateCameraLoupe() {
+    if (!opts.cameraLoupe || !loupeOpen || document.hidden) {
+      hideCameraLoupe();
+      if (!opts.cameraLoupe && loupeFabEl && loupeFabEl.isConnected) {
+        loupeFabEl.removeAttribute('data-visible');
+      }
+      return;
+    }
+
+    ensureLoupeDom();
+    const c = ensureLoupeCenter();
+    const zoom = clampLoupeZoom(opts.loupeZoom);
+    const radius = clampLoupeRadius(opts.loupeRadius);
+    const dia = Math.round(radius * 2);
+
+    loupeEl.style.width = `${dia}px`;
+    loupeEl.style.height = `${dia}px`;
+    loupeEl.style.left = `${Math.round(c.x - radius)}px`;
+    loupeEl.style.top = `${Math.round(c.y - radius)}px`;
+
+    const off = radius * Math.SQRT1_2;
+    loupeCloseBtn.style.left = `${(radius + off).toFixed(1)}px`;
+    loupeCloseBtn.style.top = `${(radius - off).toFixed(1)}px`;
+
+    const camInfo = findCameraTileAtPoint(c.x, c.y);
+    let rendered = false;
+    if (camInfo && camInfo.svg) {
+      const ctm = typeof camInfo.svg.getScreenCTM === 'function' ? camInfo.svg.getScreenCTM() : null;
+      const pt = ctm ? clientToSvgImageCoords(camInfo.svg, c.x, c.y, camInfo.imgW, camInfo.imgH) : null;
+      if (ctm && pt) {
+        let clonedSvg = loupeSvgHost.firstElementChild;
+        if (!clonedSvg || loupeSrcSvg !== camInfo.svg || loupeCloneDirty) {
+          clonedSvg = camInfo.svg.cloneNode(true);
+          clonedSvg.removeAttribute('id');
+          clonedSvg.removeAttribute('role');
+          clonedSvg.removeAttribute('aria-label');
+          clonedSvg.querySelectorAll('[data-cvc-rev-editor="1"], .cvc-rev-draw-preview').forEach((n) => n.remove());
+          clonedSvg.querySelectorAll('[style]').forEach((el) => {
+            if (el.style && el.style.pointerEvents) el.style.pointerEvents = 'none';
+          });
+          clonedSvg.setAttribute('preserveAspectRatio', 'xMidYMid slice');
+          clonedSvg.style.width = '100%';
+          clonedSvg.style.height = '100%';
+          clonedSvg.style.display = 'block';
+          clonedSvg.style.pointerEvents = 'none';
+          loupeSvgHost.textContent = '';
+          loupeSvgHost.appendChild(clonedSvg);
+          loupeSrcSvg = camInfo.svg;
+          loupeCloneDirty = false;
+        }
+        const scalePx = Math.hypot(ctm.a, ctm.b) || 1;
+        const imgPerScreen = 1 / scalePx;
+        const span = Math.max(8, (dia * imgPerScreen) / zoom);
+        const vx = pt[0] - span / 2;
+        const vy = pt[1] - span / 2;
+        clonedSvg.setAttribute('viewBox', `${vx.toFixed(2)} ${vy.toFixed(2)} ${span.toFixed(2)} ${span.toFixed(2)}`);
+        loupeEmptyEl.removeAttribute('data-visible');
+        rendered = true;
+      }
+    }
+    if (!rendered) {
+      loupeSvgHost.textContent = '';
+      loupeSrcSvg = null;
+      loupeEmptyEl.setAttribute('data-visible', 'true');
+    }
+
+    const isResizing = Boolean(loupeInteraction && loupeInteraction.kind === 'rim-resize');
+    loupeBadgeEl.textContent = isResizing
+      ? `${zoom.toFixed(1)}\u00d7 \u00b7 ${radius}px`
+      : `${zoom.toFixed(1)}\u00d7`;
+    loupeEl.setAttribute('data-visible', 'true');
+    loupeVisible = true;
+  }
+
   function cancelBCreate() {
-    isKeyBDown = false;
-    bArmed = false;
-    bUsedWhileHeld = false;
+    bHeld = false;
     syncBCreateState();
   }
 
@@ -1040,7 +2371,14 @@
 
   function getCameraTileSvgInfo(target) {
     if (!target || !target.closest) return null;
-    const svg = target.closest('main svg[role="img"][aria-label]');
+    if (target.closest('#cvc-simplify-root, #cvc-onemouse-pad, #cvc-onemouse-handles, #cvc-edit-pill, #cvc-bcreate-pill, #cvc-sf-pill, #cvc-marquee-pill, #cvc-cam-loupe, #cvc-loupe-fab')) {
+      return null;
+    }
+    let svg = target.closest('main svg[role="img"][aria-label]');
+    if (!svg) {
+      const tile = target.closest('main div.touch-none.overflow-hidden');
+      svg = tile ? tile.querySelector('svg[role="img"][aria-label]') : null;
+    }
     if (!svg) return null;
     const sz = parseSvgImageSize(svg);
     if (!sz) return null;
@@ -1616,9 +2954,6 @@
       if (!e.repeat) {
         e.preventDefault();
         e.stopImmediatePropagation();
-        if (isBKey) {
-          suppressNextBKeyUp = true;
-        }
         const { canvas, pointerId } = activeLidarLeftPress;
         activeLidarLeftPress = null;
         pendingLidarGuard = null;
@@ -1652,17 +2987,9 @@
     }
 
     if (isBKey) {
-      if (opts.bClickCreate && (!isIn2DBoxMode() || Boolean(getArmedReviewDrawSpec()))) {
-        if (!e.repeat) {
-          if (bArmed && !isKeyBDown) {
-            bArmed = false;
-          } else {
-            bArmed = true;
-            bUsedWhileHeld = false;
-            ensureMainHookLoaded();
-          }
-        }
-        isKeyBDown = true;
+      if (opts.bClickCreate && !bHeld) {
+        bHeld = true;
+        ensureMainHookLoaded();
         syncBCreateState();
       }
       return;
@@ -1675,7 +3002,7 @@
       repositionMarqueePill();
     }
 
-    if ((bArmed || isKeyBDown || activeReviewDraw) && e.code === 'Escape') {
+    if ((bHeld || activeReviewDraw) && e.code === 'Escape') {
       if (activeReviewDraw) {
         if (activeReviewDraw.previewRect) activeReviewDraw.previewRect.remove();
         activeReviewDraw = null;
@@ -1704,30 +3031,27 @@
 
   window.addEventListener('keyup', (e) => {
     const isBKey = e.code === 'KeyB' || e.key === 'b' || e.key === 'B';
-    if (isBKey) {
-      if (suppressNextBKeyUp) {
-        suppressNextBKeyUp = false;
-        isKeyBDown = false;
-        syncBCreateState();
-        return;
-      }
-      isKeyBDown = false;
-      if (bUsedWhileHeld) {
-        bArmed = false;
-        bUsedWhileHeld = false;
-      }
+    if (isBKey && bHeld) {
+      bHeld = false;
       syncBCreateState();
     }
-
     if (e.target && e.target.closest && e.target.closest('aside [role="slider"]')) {
       setTimeout(captureZSliderFromSettings, 40);
     }
   }, true);
 
   window.addEventListener('blur', () => {
-    isKeyBDown = false;
     activeLidarLeftPress = null;
-    suppressNextBKeyUp = false;
+    stopOneMouseRepeat();
+    if (loupeInteraction) {
+      loupeInteraction = null;
+      if (loupeFabEl) loupeFabEl.classList.remove('is-dragging');
+      if (loupeLensEl) {
+        loupeLensEl.removeAttribute('data-rim-hover');
+        loupeLensEl.style.cursor = 'grab';
+      }
+    }
+    bHeld = false;
     if (activeReviewDraw) {
       if (activeReviewDraw.previewRect) activeReviewDraw.previewRect.remove();
       activeReviewDraw = null;
@@ -1746,6 +3070,7 @@
     if (isDispatchingCancel) return;
     const target = e.target;
     if (!target) return;
+    if (target.closest && target.closest('#cvc-cam-loupe, #cvc-loupe-fab')) return;
 
     if (e.isTrusted) {
       const strip = findCameraStrip();
@@ -1783,7 +3108,7 @@
     if (isMarqueeTrigger) {
       e.stopImmediatePropagation();
       e.preventDefault();
-      if (bArmed || isKeyBDown) cancelBCreate();
+      if (bHeld) cancelBCreate();
       activeMarqueeDrag = {
         pointerId: e.pointerId,
         canvas: target,
@@ -1798,11 +3123,11 @@
       return;
     }
 
-    // B/b + Left Drag on Camera to create Review BBox
+    // Hold B/b + Left Drag on Camera to create Review BBox
     const revSpec = getArmedReviewDrawSpec();
     if (
       opts.bClickCreate &&
-      (isKeyBDown || bArmed) &&
+      bHeld &&
       revSpec &&
       !e.ctrlKey &&
       !e.altKey &&
@@ -1814,7 +3139,6 @@
         if (startPt) {
           e.stopImmediatePropagation();
           e.preventDefault();
-          if (isKeyBDown) bUsedWhileHeld = true;
           const previewRect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
           previewRect.setAttribute('class', 'cvc-rev-draw-preview');
           previewRect.setAttribute('data-cvc-injected', '1');
@@ -1845,14 +3169,13 @@
       }
     }
 
-    // Auto-unlock Edit after creating a cuboid via B + Left Click or Shift + Left Click
+    // Auto-unlock Edit after creating a cuboid via Hold B + Left Click or Shift + Left Click
     const isBCreateAttempt = Boolean(
       opts.bClickCreate
-      && (isKeyBDown || bArmed || document.documentElement.dataset.cvcBCreating === String(e.pointerId))
+      && (bHeld || document.documentElement.dataset.cvcBCreating === String(e.pointerId))
       && !isIn2DBoxMode()
     );
     if (isLidar3DCanvas(target) && !e.ctrlKey && !e.altKey && !e.metaKey && (isBCreateAttempt || e.shiftKey)) {
-      if (isBCreateAttempt && isKeyBDown) bUsedWhileHeld = true;
       pendingCreateUnlockPointerId = e.pointerId;
       return;
     }
@@ -2001,11 +3324,15 @@
   }, true);
 
   window.addEventListener('pointermove', (e) => {
+    lastPointerClient = { x: e.clientX, y: e.clientY, target: e.target };
+    if (activeLidarLeftPress || (e.buttons && isLidar3DCanvas(e.target))) {
+      requestOneMouseRect();
+    }
     // Track hovered surface for dynamic B-pill text
-    const nextHover = e.target && e.target.closest && e.target.closest('main svg[role="img"][aria-label]')
+    const nextHover = getCameraTileSvgInfo(e.target)
       ? 'camera'
       : (isLidar3DCanvas(e.target) ? 'lidar' : '');
-    if (nextHover && nextHover !== hoveredSurface) {
+    if (nextHover !== hoveredSurface) {
       hoveredSurface = nextHover;
       if (isBCreateActiveNow()) updateBPillText();
     }
@@ -2171,9 +3498,9 @@
         }));
         if (opts.doubleClickEdit) unlockEdit();
       }
-      if (bArmed && !isKeyBDown) {
-        bArmed = false;
-        syncBCreateState();
+      loupeCloneDirty = true;
+      if (loupeOpen && opts.cameraLoupe) {
+        scheduleLoupeUpdate();
       }
       return;
     }
@@ -2246,15 +3573,6 @@
         e.preventDefault();
       }
     }
-
-    if (bArmed && !isKeyBDown && (document.documentElement.dataset.cvcBCreating === String(e.pointerId) || isLidar3DCanvas(e.target))) {
-      queueMicrotask(() => {
-        if (!isKeyBDown) {
-          bArmed = false;
-          syncBCreateState();
-        }
-      });
-    }
   }
 
   window.addEventListener('pointerup', handlePointerFinish, true);
@@ -2320,10 +3638,20 @@
   }, true);
 
   window.addEventListener('wheel', (e) => {
+    if (e.target && e.target.closest && e.target.closest('#cvc-cam-loupe, #cvc-loupe-fab')) {
+      return;
+    }
     if (e.isTrusted) {
       const strip = findCameraStrip();
       if (strip && e.target && strip.contains(e.target)) {
         lastUserCameraInteractAt = Date.now();
+        if (loupeOpen && opts.cameraLoupe) {
+          loupeCloneDirty = true;
+          scheduleLoupeUpdate();
+        }
+      }
+      if (isLidar3DCanvas(e.target)) {
+        requestOneMouseRect();
       }
     }
   }, true);
@@ -2332,6 +3660,11 @@
     if (heldLabels) applyHiddenMask();
     repositionBottomLeftPills();
     repositionMarqueePill();
+    requestOneMouseRect();
+    repositionOneMousePad();
+    ensureLoupeCenter();
+    syncLoupeVisibility();
+    if (loupeOpen && opts.cameraLoupe) scheduleLoupeUpdate();
   });
 
   function findSizeUnifyAside() {
@@ -2657,6 +3990,12 @@
       } else {
         repositionMarqueePill();
       }
+      syncLoupeVisibility();
+      if (loupeOpen && opts.cameraLoupe) {
+        loupeCloneDirty = true;
+        scheduleLoupeUpdate();
+      }
+      repositionOneMousePad();
       renderUnifyUndoUI();
       sendResponse({ ok: true });
       return false;
@@ -2788,16 +4127,33 @@
       } else {
         repositionMarqueePill();
       }
+      syncLoupeVisibility();
+      if (loupeOpen && opts.cameraLoupe) {
+        loupeCloneDirty = true;
+        scheduleLoupeUpdate();
+      }
+      repositionOneMousePad();
       renderUnifyUndoUI();
     }
     if (changes[ZFILTER_STORAGE_KEY]) {
       savedZ = normalizeSavedZ(changes[ZFILTER_STORAGE_KEY].newValue);
       syncSavedZFilterToMain(true);
     }
+    if (changes[ONE_MOUSE_STEP_KEY]) {
+      oneMouseStep = clampOneMouseStep(changes[ONE_MOUSE_STEP_KEY].newValue);
+      syncOneMouseStepUi();
+    }
+    if (changes[LOUPE_POS_KEY] && changes[LOUPE_POS_KEY].newValue) {
+      const p = changes[LOUPE_POS_KEY].newValue;
+      if (Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y))) {
+        loupeCenter = clampLoupeCenter(Number(p.x), Number(p.y), 20);
+        syncLoupeVisibility();
+      }
+    }
   });
 
   ensureMainHookLoaded();
-  chrome.storage.local.get([STORAGE_KEY, ZFILTER_STORAGE_KEY, UNIFY_UNDO_MIGRATION_KEY], (data) => {
+  chrome.storage.local.get([STORAGE_KEY, ZFILTER_STORAGE_KEY, UNIFY_UNDO_MIGRATION_KEY, ONE_MOUSE_STEP_KEY, LOUPE_POS_KEY], (data) => {
     opts = normalizeOpts(data && data[STORAGE_KEY]);
     if (!data || !data[UNIFY_UNDO_MIGRATION_KEY]) {
       opts.sizeUnifyUndo = false;
@@ -2807,6 +4163,12 @@
       });
     }
     savedZ = normalizeSavedZ(data && data[ZFILTER_STORAGE_KEY]);
+    if (data && data[ONE_MOUSE_STEP_KEY] !== undefined) {
+      oneMouseStep = clampOneMouseStep(data[ONE_MOUSE_STEP_KEY]);
+    }
+    if (data && data[LOUPE_POS_KEY] && Number.isFinite(Number(data[LOUPE_POS_KEY].x)) && Number.isFinite(Number(data[LOUPE_POS_KEY].y))) {
+      loupeCenter = clampLoupeCenter(Number(data[LOUPE_POS_KEY].x), Number(data[LOUPE_POS_KEY].y), 20);
+    }
     syncMainHookFlags();
     syncSavedZFilterToMain(true);
     ensureMainHookLoaded();
@@ -2824,6 +4186,7 @@
     } else {
       repositionMarqueePill();
     }
+    syncLoupeVisibility();
     renderUnifyUndoUI();
     window.dispatchEvent(new CustomEvent('cvc-unify-undo-request-state'));
   });
@@ -2905,11 +4268,30 @@
     void runZoom();
   });
 
+  window.addEventListener('cvc-one-mouse-rect', (ev) => {
+    const d = (ev && ev.detail) || {};
+    oneMouseSelectedCount = Number(d.selectedCount) || 0;
+    oneMouseRect = d.rect || null;
+    repositionOneMousePad();
+  });
+
   window.addEventListener('cvc-simplify-state', (ev) => {
-    if (ev && ev.detail && ev.detail.review && typeof ev.detail.review === 'object') {
-      latestReviewState = ev.detail.review;
-      syncBCreateState();
-      renderReviewEditOverlays();
+    const det = ev && ev.detail;
+    if (det && typeof det === 'object') {
+      loupeCloneDirty = true;
+      if (det.review && typeof det.review === 'object') {
+        latestReviewState = det.review;
+        syncBCreateState();
+        renderReviewEditOverlays();
+      }
+      if (typeof det.selectedCount === 'number') {
+        oneMouseSelectedCount = det.selectedCount;
+        oneMouseRect = det.selectedScreenRect || null;
+        repositionOneMousePad();
+      }
+      if (loupeOpen && opts.cameraLoupe) {
+        scheduleLoupeUpdate();
+      }
     }
   });
 
@@ -2919,6 +4301,9 @@
       renderUnifyUndoUI();
     }
     if (editUnlocked) renderReviewEditOverlays();
+    if (opts.oneMouseMode && oneMouseSelectedCount === 1) {
+      requestOneMouseRect();
+    }
     repositionMarqueePill();
   }, 700);
 

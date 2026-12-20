@@ -156,6 +156,34 @@ function syncFrameFiltersToAdoBridge() {
     .catch(function () { return null; });
 }
 
+function postHudLayoutToServer(layout) {
+  if (!layout || typeof layout !== 'object') return Promise.resolve(null);
+  return fetch('/api/hud_layout', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(layout),
+  }).catch(function () { return null; });
+}
+
+function syncHudLayoutWithProject() {
+  if (!adoBridgeConnected && !document.documentElement.dataset.cvcAdoBridge) {
+    return Promise.resolve(null);
+  }
+  return fetch('/api/hud_layout')
+    .then(function (r) { return r.ok ? r.json() : null; })
+    .then(function (data) {
+      var serverLayout = (data && data.ok && data.layout) ? data.layout : null;
+      return sendAdoBridgeRequest('sync_hud_layout', { layout: serverLayout }, 4000);
+    })
+    .then(function (res) {
+      if (res && res.ok && res.pushToServer && res.layout) {
+        return postHudLayoutToServer(res.layout);
+      }
+      return res;
+    })
+    .catch(function () { return null; });
+}
+
 function refreshAdoTabsState() {
   return sendAdoBridgeRequest('list_ado_tabs', {}, 5000)
     .then(function (res) {
@@ -165,6 +193,7 @@ function refreshAdoTabsState() {
         adoTabsState = Array.isArray(res.tabs) ? res.tabs : [];
         updateAdoBridgeUi();
         syncFrameFiltersToAdoBridge();
+        syncHudLayoutWithProject();
         if (lastData) renderMetaPanel();
       }
       return res;
@@ -728,6 +757,11 @@ function initAdoBridge() {
       adoTabsState = Array.isArray(msg.tabs) ? msg.tabs : [];
       updateAdoBridgeUi();
       if (lastData) renderMetaPanel();
+      return;
+    }
+
+    if (msg.type === 'hud_layout_changed' && msg.layout && typeof msg.layout === 'object') {
+      postHudLayoutToServer(msg.layout);
       return;
     }
 

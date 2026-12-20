@@ -365,7 +365,7 @@
         <span>Cuboid Check+ Bridge</span>
       </div>
       <div class="badges">
-        <span class="badge badge-ver" id="extVersionLbl">v1.0.33</span>
+        <span class="badge badge-ver" id="extVersionLbl">v1.0.39</span>
       </div>
     </div>
 
@@ -397,8 +397,8 @@
 
             <label class="master-row" for="optBClickCreate">
               <div>
-                <div class="master-title">B + Left Click Create Cuboid</div>
-                <div class="master-sub">Tap B then Left Click (or hold B + Left Click) on 3D LiDAR to create a cuboid.</div>
+                <div class="master-title">Hold B + Left Click Create Cuboid / Review</div>
+                <div class="master-sub">Hold B/b + Left Click on 3D LiDAR to create a cuboid, or Hold B/b + Left Drag on Camera to draw a Review bbox.</div>
               </div>
               <span class="switch">
                 <input type="checkbox" id="optBClickCreate" />
@@ -538,6 +538,62 @@
                 <span class="slider"></span>
               </span>
             </label>
+
+            <label class="master-row" for="optPcdObjectIds">
+              <div>
+                <div class="master-title">Show Object IDs on 3D PCD (Syncs with I)</div>
+                <div class="master-sub">Display cuboid tracking IDs on 3D LiDAR alongside Camera views. Press I to toggle both together.</div>
+              </div>
+              <span class="switch">
+                <input type="checkbox" id="optPcdObjectIds" />
+                <span class="slider"></span>
+              </span>
+            </label>
+
+            <div class="master-row" style="flex-direction:column; align-items:stretch; gap:0; cursor:default;">
+              <label class="master-row" for="optOneMouseMode">
+                <div>
+                  <div class="master-title">One Mouse Cuboid Nudge Pad</div>
+                  <div class="master-sub">4 edge arrows + 2 front-corner rotate handles on the cuboid, plus a slim Z / &plusmn;90&deg; / Step micro-pad (full Undo).</div>
+                </div>
+                <span class="switch">
+                  <input type="checkbox" id="optOneMouseMode" />
+                  <span class="slider"></span>
+                </span>
+              </label>
+              <div class="z-box" id="oneMouseControls">
+                <div class="z-inputs" style="align-items:center; gap:8px;">
+                  <span class="sec-lbl" style="margin:0; white-space:nowrap;">Pad Opacity</span>
+                  <input type="range" id="oneMouseOpacityRange" min="25" max="100" step="5" style="flex:1; accent-color:#38bdf8; cursor:pointer;" />
+                  <span class="z-status" id="oneMouseOpacityVal" style="min-width:34px; text-align:right; font-weight:700; color:#7dd3fc;">90%</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="master-row" style="flex-direction:column; align-items:stretch; gap:0; cursor:default;">
+              <label class="master-row" for="optCameraLoupe">
+                <div>
+                  <div class="master-title">Floating Camera Magnifier</div>
+                  <div class="master-sub">Draggable floating icon — click to open circular lens, drag anywhere to inspect, scroll to zoom, drag rim edge to resize, click &times; to minimize.</div>
+                </div>
+                <span class="switch">
+                  <input type="checkbox" id="optCameraLoupe" />
+                  <span class="slider"></span>
+                </span>
+              </label>
+              <div class="z-box" id="loupeControls">
+                <div class="z-inputs" style="align-items:center; gap:8px;">
+                  <span class="sec-lbl" style="margin:0; white-space:nowrap;">Magnifier Zoom</span>
+                  <input type="range" id="loupeZoomRange" min="1.5" max="20" step="0.5" style="flex:1; accent-color:#38bdf8; cursor:pointer;" />
+                  <span class="z-status" id="loupeZoomVal" style="min-width:38px; text-align:right; font-weight:700; color:#7dd3fc;">3.0×</span>
+                </div>
+                <div class="z-inputs" style="align-items:center; gap:8px; margin-top:6px;">
+                  <span class="sec-lbl" style="margin:0; white-space:nowrap;">Lens Radius</span>
+                  <input type="range" id="loupeRadiusRange" min="70" max="220" step="5" style="flex:1; accent-color:#38bdf8; cursor:pointer;" />
+                  <span class="z-status" id="loupeRadiusVal" style="min-width:38px; text-align:right; font-weight:700; color:#7dd3fc;">110px</span>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </div>

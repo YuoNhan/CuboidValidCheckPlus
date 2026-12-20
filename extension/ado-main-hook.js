@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const HOOK_VER = '1.0.33';
+  const HOOK_VER = '1.0.39';
   if (window.__CVC_ADO_MAIN_HOOK_VER__ === HOOK_VER) return;
   if (typeof window.__CVC_ADO_MAIN_HOOK_CLEANUP__ === 'function') {
     try { window.__CVC_ADO_MAIN_HOOK_CLEANUP__(); } catch {}
@@ -26,7 +26,13 @@
   let lastSimplifyEmitAt = 0;
   let cachedDsFiber = null; // { fiber, hookIndex }
   let cachedZBounds = { val: null, seqKey: '', frameIdx: -1, ts: 0 };
-  const cachedStores = { va: null, tn: null, mi: null, zw: null };
+  const cachedStores = { va: null, tn: null, mi: null, zw: null, viewerStore: null, adoSettings: null };
+  let lastFocusedObjKey = '';
+  let pcdIdStyleEl = null;
+  let pcdIdLayerEl = null;
+  let pcdIdPool = [];
+  let pcdIdAfterRenderUnsub = null;
+  let pcdIdHookedEngine = null;
   const DEFAULT_REVIEW_ERROR_TYPES = [
     { name: 'missing', color: '#ef4444', detail: null },
     { name: 'subclass error', color: '#f97316', detail: 'subclass' },
@@ -692,15 +698,16 @@
     return fKey ? el[fKey] : null;
   }
 
-  function findLidarEngine() {
+  function findLidarCanvas() {
     const canvases = document.querySelectorAll('main canvas');
-    let lidarCanvas = null;
     for (const c of canvases) {
-      if (isLidar3DCanvas(c)) {
-        lidarCanvas = c;
-        break;
-      }
+      if (isLidar3DCanvas(c)) return c;
     }
+    return null;
+  }
+
+  function findLidarEngine() {
+    const lidarCanvas = findLidarCanvas();
     if (!lidarCanvas) return null;
 
     let el = lidarCanvas;
@@ -888,6 +895,7 @@
           if (updatedSeq) lastSeenSeqName = updatedSeq;
 
           if (tick.sawHistoryClear) {
+            lastFocusedObjKey = '';
             if (document.documentElement.dataset.cvcSmartFocus !== '0') {
               for (const tile of document.querySelectorAll('main div.touch-none.overflow-hidden')) {
                 const hooks = findCameraTileZoomHooks(tile);
@@ -938,7 +946,7 @@
       return res;
     };
 
-    selStore.select = function (id) {
+    selStore.select = function (id, pointIndices) {
       const smartSelect = document.documentElement.dataset.cvcSmartFrameSelect !== '0';
       const jumpingNow = document.documentElement.dataset.cvcJumpInProgress === '1';
       if (smartSelect && !jumpingNow && clearTick && clearTick.sawHistoryClear) {
@@ -947,6 +955,22 @@
           clearTick.isSameSeq &&
           clearTick.prevSelectedSet.has(id);
         if (!allowSameId) {
+          return undefined;
+        }
+      }
+      if (
+        document.documentElement.dataset.cvcSmartFocus !== '0' &&
+        !clearTick &&
+        !jumpingNow &&
+        pointIndices === undefined
+      ) {
+        const curSel = readSelectedIds(selStore);
+        const hasSubSel = Boolean(
+          (selStore._selectedPointIndices && selStore._selectedPointIndices.size > 0) ||
+          (selStore._selectedSideIndices && selStore._selectedSideIndices.size > 0) ||
+          (selStore._selectedEdgeIndices && selStore._selectedEdgeIndices.size > 0)
+        );
+        if (curSel.length === 1 && curSel[0] === id && !hasSubSel) {
           return undefined;
         }
       }
@@ -1246,12 +1270,17 @@
     }
 
     ensureSelectionHooks(eng);
+    ensureViewerFocusHooks();
+    ensurePcdIdHooks(eng);
 
     if (!eng.__cvcFitHooked && typeof eng.fitToBounds === 'function') {
       eng.__cvcFitHooked = true;
       const origFitToBounds = eng.fitToBounds.bind(eng);
       eng.__cvcOrigFitToBounds = origFitToBounds;
       eng.fitToBounds = function (bounds) {
+        if (isRedundantSameObjectPointFit(eng, bounds)) {
+          return undefined;
+        }
         const fixed = resolveLiveBoundsForFitToBounds(eng, bounds);
         return origFitToBounds(fixed);
       };
@@ -1417,7 +1446,7 @@
     }
   }
 
-  function findZustandStoreApi(cacheKey, startFibers, predicate) {
+  function findZustandStoreApi(cacheKey, startFibers, predicate, skipSimplifySub = false) {
     const cached = cachedStores[cacheKey];
     if (cached) {
       try {
@@ -1445,7 +1474,7 @@
           (fib.alternate ? extractZustandStoreFromFiber(fib.alternate, predicate) : null);
         if (hit) {
           cachedStores[cacheKey] = hit;
-          subscribeStoreForSimplify(hit);
+          if (!skipSimplifySub) subscribeStoreForSimplify(hit);
           return hit;
         }
       }
@@ -1464,7 +1493,7 @@
         (node.alternate ? extractZustandStoreFromFiber(node.alternate, predicate) : null);
       if (hit) {
         cachedStores[cacheKey] = hit;
-        subscribeStoreForSimplify(hit);
+        if (!skipSimplifySub) subscribeStoreForSimplify(hit);
         return hit;
       }
       if (node.child) queue.push(node.child);
@@ -1472,6 +1501,371 @@
     }
 
     return null;
+  }
+
+  function collectViewerStartFibers() {
+    const fibers = [];
+    const canvas = findLidarCanvas();
+    if (canvas) {
+      const cf = getReactFiber(canvas);
+      if (cf) fibers.push(cf);
+      if (canvas.parentElement) {
+        const pf = getReactFiber(canvas.parentElement);
+        if (pf) fibers.push(pf);
+      }
+    }
+    const tb = findSubToolbarFiber();
+    if (tb && tb.fiber) fibers.push(tb.fiber);
+    const aside = document.querySelector('aside');
+    if (aside) {
+      const af = getReactFiber(aside);
+      if (af) fibers.push(af);
+    }
+    return fibers;
+  }
+
+  function findAdoViewerStore() {
+    return findZustandStoreApi(
+      'viewerStore',
+      collectViewerStartFibers(),
+      (st) => Boolean(
+        st &&
+        typeof st === 'object' &&
+        typeof st.focusObject === 'function' &&
+        typeof st.clearFocusTarget === 'function' &&
+        Object.prototype.hasOwnProperty.call(st, 'focusTarget')
+      ),
+      true
+    );
+  }
+
+  function findAdoSettingsStore() {
+    const store = findZustandStoreApi(
+      'adoSettings',
+      collectViewerStartFibers(),
+      (st) => Boolean(
+        st &&
+        typeof st === 'object' &&
+        typeof st.showObjectId === 'boolean' &&
+        typeof st.setSetting === 'function'
+      ),
+      true
+    );
+    if (store && !store.__cvcPcdIdSettingsSub) {
+      store.__cvcPcdIdSettingsSub = true;
+      try {
+        store.subscribe(() => renderPcdObjectIds());
+      } catch {
+        // ignore subscription failures
+      }
+    }
+    return store;
+  }
+
+  function getCurrentFrameFocusKey() {
+    const ds = findDatasetStoreState();
+    if (ds) {
+      const seqId = String(ds.sequenceId || ds.sequenceName || readHeaderSequenceName() || '');
+      const curIdx = typeof ds.currentIndex === 'number' ? ds.currentIndex : -1;
+      return `${seqId}:${curIdx}`;
+    }
+    return `${readHeaderSequenceName()}:-1`;
+  }
+
+  function ensureViewerFocusHooks() {
+    const viewerStore = findAdoViewerStore();
+    if (!viewerStore || viewerStore.__cvcFocusGuardHooked) return;
+    const st = viewerStore.getState();
+    if (!st || typeof st.focusObject !== 'function' || typeof st.clearFocusTarget !== 'function') return;
+    viewerStore.__cvcFocusGuardHooked = true;
+    const origFocusObject = st.focusObject;
+    const origClearFocusTarget = st.clearFocusTarget;
+    viewerStore.setState({
+      clearFocusTarget: function () {
+        lastFocusedObjKey = '';
+        return origClearFocusTarget.apply(this, arguments);
+      },
+      focusObject: function (tid) {
+        const fKey = `${getCurrentFrameFocusKey()}|${tid}`;
+        const guarded = (
+          document.documentElement.dataset.cvcSmartFocus !== '0' &&
+          document.documentElement.dataset.cvcJumpInProgress !== '1' &&
+          isAdoFollowSelectionOn()
+        );
+        const curTarget = viewerStore.getState().focusTarget;
+        if (guarded && curTarget && curTarget.trackingId === tid && lastFocusedObjKey === fKey) {
+          return undefined;
+        }
+        lastFocusedObjKey = fKey;
+        return origFocusObject.apply(this, arguments);
+      },
+    });
+  }
+
+  function isRedundantSameObjectPointFit(eng, bounds) {
+    if (
+      document.documentElement.dataset.cvcSmartFocus === '0' ||
+      document.documentElement.dataset.cvcJumpInProgress === '1' ||
+      !isAdoFollowSelectionOn()
+    ) {
+      return false;
+    }
+    if (!bounds || typeof bounds !== 'object') return false;
+    const bMin = bounds.min;
+    const bMax = bounds.max;
+    if (!Array.isArray(bMin) || !Array.isArray(bMax) || bMin.length < 3 || bMax.length < 3) return false;
+    if (![bMin[0], bMin[1], bMin[2], bMax[0], bMax[1], bMax[2]].every(Number.isFinite)) return false;
+
+    const spanX = Math.abs(bMax[0] - bMin[0]);
+    const spanY = Math.abs(bMax[1] - bMin[1]);
+    const spanZ = Math.abs(bMax[2] - bMin[2]);
+    if (!(spanX < 1e-6 && spanY < 1e-6 && spanZ < 1e-6)) return false;
+
+    const cx = (bMin[0] + bMax[0]) * 0.5;
+    const cy = (bMin[1] + bMax[1]) * 0.5;
+    const cz = (bMin[2] + bMax[2]) * 0.5;
+    if (Math.hypot(cx, cy, cz) < 1e-6) return false;
+
+    if (!eng || !eng.annotationStore || !eng.selectionStore) return false;
+    const selIds = readSelectedIds(eng.selectionStore);
+    if (selIds.length !== 1 || typeof eng.annotationStore.getById !== 'function') return false;
+    const item = eng.annotationStore.getById(selIds[0]);
+    if (!item || !item.meta) return false;
+    const tid = item.meta.tracking_id;
+    const loc = item.meta.pose_in_lidar && item.meta.pose_in_lidar.location;
+    if (tid == null || !Array.isArray(loc) || loc.length < 3) return false;
+    if (Math.hypot(cx - loc[0], cy - loc[1], cz - loc[2]) >= 1e-3) return false;
+
+    const viewerStore = findAdoViewerStore();
+    const curTarget = viewerStore ? viewerStore.getState().focusTarget : null;
+    if (!curTarget || curTarget.trackingId !== tid) return false;
+    return lastFocusedObjKey === `${getCurrentFrameFocusKey()}|${tid}`;
+  }
+
+  function readAdoDisplayFlags() {
+    const store = findAdoSettingsStore();
+    if (store) {
+      const st = store.getState();
+      return {
+        showObjectId: st.showObjectId !== false,
+        showSelectedOnly: st.showSelectedOnly === true,
+      };
+    }
+    try {
+      const raw = window.localStorage && window.localStorage.getItem('ado-settings');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        const st = parsed && parsed.state;
+        if (st && typeof st === 'object') {
+          return {
+            showObjectId: st.showObjectId !== false,
+            showSelectedOnly: st.showSelectedOnly === true,
+          };
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return { showObjectId: true, showSelectedOnly: false };
+  }
+
+  function ensurePcdIdLayer() {
+    if (!pcdIdStyleEl || !pcdIdStyleEl.isConnected) {
+      pcdIdStyleEl = document.getElementById('cvc-pcd-id-style');
+      if (!pcdIdStyleEl) {
+        pcdIdStyleEl = document.createElement('style');
+        pcdIdStyleEl.id = 'cvc-pcd-id-style';
+        pcdIdStyleEl.textContent = `
+          #cvc-pcd-id-layer {
+            position: fixed;
+            pointer-events: none;
+            z-index: 38;
+            overflow: hidden;
+            display: none;
+          }
+          .cvc-pcd-id-badge {
+            position: absolute;
+            left: 0;
+            top: 0;
+            transform: translate(-50%, -100%);
+            padding: 1px 5px;
+            border-radius: 999px;
+            background: rgba(2, 6, 23, 0.80);
+            border: 1px solid rgba(148, 163, 184, 0.50);
+            color: #f1f5f9;
+            font: 700 10.5px/1.25 ui-monospace, SFMono-Regular, Menlo, monospace;
+            letter-spacing: 0.01em;
+            white-space: nowrap;
+            pointer-events: none;
+            text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+            box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+            will-change: left, top;
+          }
+          .cvc-pcd-id-badge.is-selected {
+            background: rgba(120, 53, 15, 0.92);
+            border-color: #fbbf24;
+            color: #fef08a;
+            z-index: 2;
+            font-size: 11px;
+          }
+        `;
+        (document.head || document.documentElement).appendChild(pcdIdStyleEl);
+      }
+    }
+    if (!pcdIdLayerEl || !pcdIdLayerEl.isConnected) {
+      pcdIdLayerEl = document.getElementById('cvc-pcd-id-layer');
+      if (!pcdIdLayerEl) {
+        pcdIdLayerEl = document.createElement('div');
+        pcdIdLayerEl.id = 'cvc-pcd-id-layer';
+        pcdIdLayerEl.setAttribute('data-cvc-injected', '1');
+        document.body.appendChild(pcdIdLayerEl);
+        pcdIdPool = [];
+      } else {
+        pcdIdPool = Array.from(pcdIdLayerEl.querySelectorAll('.cvc-pcd-id-badge'));
+      }
+    }
+    return pcdIdLayerEl;
+  }
+
+  function computeCuboidTopAnchor(points) {
+    if (!Array.isArray(points) || points.length === 0) return null;
+    if (points.length === 8) {
+      const topIdx = [1, 3, 5, 7];
+      let sx = 0;
+      let sy = 0;
+      let sz = 0;
+      for (let i = 0; i < 4; i++) {
+        const p = points[topIdx[i]];
+        if (!Array.isArray(p) || p.length < 3 || !Number.isFinite(p[0]) || !Number.isFinite(p[1]) || !Number.isFinite(p[2])) {
+          return null;
+        }
+        sx += p[0];
+        sy += p[1];
+        sz += p[2];
+      }
+      return [sx * 0.25, sy * 0.25, sz * 0.25];
+    }
+    let sx = 0;
+    let sy = 0;
+    let sz = 0;
+    let n = 0;
+    for (let i = 0; i < points.length; i++) {
+      const p = points[i];
+      if (!Array.isArray(p) || p.length < 3 || !Number.isFinite(p[0]) || !Number.isFinite(p[1]) || !Number.isFinite(p[2])) continue;
+      sx += p[0];
+      sy += p[1];
+      sz += p[2];
+      n += 1;
+    }
+    return n > 0 ? [sx / n, sy / n, sz / n] : null;
+  }
+
+  function renderPcdObjectIds() {
+    if (document.hidden || document.documentElement.dataset.cvcPcdObjectIds === '0') {
+      if (pcdIdLayerEl) pcdIdLayerEl.style.display = 'none';
+      return;
+    }
+    const flags = readAdoDisplayFlags();
+    if (!flags.showObjectId) {
+      if (pcdIdLayerEl) pcdIdLayerEl.style.display = 'none';
+      return;
+    }
+    const eng = hookedEngine;
+    if (!eng || eng.state === 'disposed' || !eng.annotationStore || typeof eng.worldToScreen !== 'function') {
+      if (pcdIdLayerEl) pcdIdLayerEl.style.display = 'none';
+      return;
+    }
+    const canvas = findLidarCanvas();
+    if (!canvas) {
+      if (pcdIdLayerEl) pcdIdLayerEl.style.display = 'none';
+      return;
+    }
+    const cr = canvas.getBoundingClientRect();
+    if (cr.width <= 0 || cr.height <= 0) {
+      if (pcdIdLayerEl) pcdIdLayerEl.style.display = 'none';
+      return;
+    }
+
+    const layer = ensurePcdIdLayer();
+    const all = typeof eng.annotationStore.getAll === 'function' ? eng.annotationStore.getAll() : [];
+    const selSet = new Set(eng.selectionStore ? readSelectedIds(eng.selectionStore) : []);
+    let used = 0;
+
+    if (Array.isArray(all) && all.length > 0) {
+      for (let i = 0; i < all.length; i++) {
+        const item = all[i];
+        if (!item || item.hidden === true) continue;
+        if (typeof eng.isAnnotationVisible === 'function' && !eng.isAnnotationVisible(item)) continue;
+        const isSel = selSet.has(item.id);
+        if (flags.showSelectedOnly && selSet.size > 0 && !isSel) continue;
+
+        let tid = item.meta && item.meta.tracking_id;
+        if (tid == null && typeof item.id === 'string') {
+          const m = /^ado-(\d+)$/.exec(item.id);
+          if (m) tid = Number(m[1]);
+        }
+        if (tid == null) continue;
+
+        const anchor = computeCuboidTopAnchor(item.points);
+        if (!anchor) continue;
+        const sc = eng.worldToScreen(anchor);
+        if (!Array.isArray(sc) || sc.length < 2) continue;
+        const sx = Number(sc[0]);
+        const sy = Number(sc[1]);
+        if (!Number.isFinite(sx) || !Number.isFinite(sy)) continue;
+
+        const lx = sx - cr.left;
+        const ly = sy - cr.top - 4;
+        if (lx < 6 || lx > cr.width - 6 || ly < 14 || ly > cr.height - 4) continue;
+
+        let badge = pcdIdPool[used];
+        if (!badge) {
+          badge = document.createElement('span');
+          badge.className = 'cvc-pcd-id-badge';
+          layer.appendChild(badge);
+          pcdIdPool.push(badge);
+        }
+        const txt = String(tid);
+        if (badge.textContent !== txt) badge.textContent = txt;
+        const cls = isSel ? 'cvc-pcd-id-badge is-selected' : 'cvc-pcd-id-badge';
+        if (badge.className !== cls) badge.className = cls;
+        badge.style.left = `${lx.toFixed(1)}px`;
+        badge.style.top = `${ly.toFixed(1)}px`;
+        badge.style.display = '';
+        used += 1;
+      }
+    }
+
+    for (let i = used; i < pcdIdPool.length; i++) {
+      if (pcdIdPool[i].style.display !== 'none') {
+        pcdIdPool[i].style.display = 'none';
+      }
+    }
+    if (used === 0) {
+      layer.style.display = 'none';
+      return;
+    }
+    layer.style.left = `${cr.left.toFixed(1)}px`;
+    layer.style.top = `${cr.top.toFixed(1)}px`;
+    layer.style.width = `${cr.width.toFixed(1)}px`;
+    layer.style.height = `${cr.height.toFixed(1)}px`;
+    layer.style.display = 'block';
+  }
+
+  function ensurePcdIdHooks(eng) {
+    if (!eng || eng.state === 'disposed') return;
+    if (pcdIdHookedEngine !== eng) {
+      if (typeof pcdIdAfterRenderUnsub === 'function') {
+        try { pcdIdAfterRenderUnsub(); } catch {}
+        pcdIdAfterRenderUnsub = null;
+      }
+      pcdIdHookedEngine = eng;
+      if (typeof eng.subscribeAfterRender === 'function') {
+        pcdIdAfterRenderUnsub = eng.subscribeAfterRender(() => renderPcdObjectIds());
+      }
+    }
+    findAdoSettingsStore();
+    renderPcdObjectIds();
   }
 
   function collectReviewStartFibers() {
@@ -1797,10 +2191,93 @@
       selectedTrackingIds,
       selectedCount,
       selectedSize,
+      selectedScreenRect: computeSelectedCuboidScreenRect(eng),
       pcdZBounds,
       nativeZFilterOn,
       review,
     };
+  }
+
+  function computeSelectedCuboidScreenRect(eng) {
+    if (!eng || eng.state === 'disposed' || !eng.annotationStore || !eng.selectionStore) return null;
+    if (typeof eng.worldToScreen !== 'function') return null;
+    try {
+      const selIds = readSelectedIds(eng.selectionStore);
+      if (selIds.length !== 1) return null;
+      const item = typeof eng.annotationStore.getById === 'function' ? eng.annotationStore.getById(selIds[0]) : null;
+      if (!item || !Array.isArray(item.points) || item.points.length === 0) return null;
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      let validPts = 0;
+      for (const pt of item.points) {
+        const sc = eng.worldToScreen(pt);
+        if (!Array.isArray(sc) || sc.length < 2) continue;
+        const sx = Number(sc[0]);
+        const sy = Number(sc[1]);
+        if (!Number.isFinite(sx) || !Number.isFinite(sy)) continue;
+        if (sx < minX) minX = sx;
+        if (sx > maxX) maxX = sx;
+        if (sy < minY) minY = sy;
+        if (sy > maxY) maxY = sy;
+        validPts += 1;
+      }
+      if (validPts === 0) return null;
+
+      let anchors = null;
+      if (item.points.length === 8) {
+        const pts = item.points;
+        const avgPts = (indices) => {
+          let sx = 0;
+          let sy = 0;
+          let sz = 0;
+          for (const idx of indices) {
+            const p = pts[idx];
+            if (!Array.isArray(p) || p.length < 3 || !Number.isFinite(p[0]) || !Number.isFinite(p[1]) || !Number.isFinite(p[2])) {
+              return null;
+            }
+            sx += p[0];
+            sy += p[1];
+            sz += p[2];
+          }
+          const inv = 1 / indices.length;
+          return [sx * inv, sy * inv, sz * inv];
+        };
+        const proj2 = (p3) => {
+          if (!p3) return null;
+          const sc = eng.worldToScreen(p3);
+          if (!Array.isArray(sc) || sc.length < 2) return null;
+          const px = Number(sc[0]);
+          const py = Number(sc[1]);
+          if (!Number.isFinite(px) || !Number.isFinite(py)) return null;
+          return [px, py];
+        };
+        const center = proj2(avgPts([0, 1, 2, 3, 4, 5, 6, 7]));
+        const front = proj2(avgPts([4, 5, 6, 7]));
+        const rear = proj2(avgPts([0, 1, 2, 3]));
+        const left = proj2(avgPts([0, 1, 4, 5]));
+        const right = proj2(avgPts([2, 3, 6, 7]));
+        const frontLeft = proj2(avgPts([4, 5]));
+        const frontRight = proj2(avgPts([6, 7]));
+        if (center && front && rear && left && right) {
+          anchors = { center, front, rear, left, right, frontLeft, frontRight };
+        }
+      }
+
+      return {
+        minX,
+        minY,
+        maxX,
+        maxY,
+        cx: (minX + maxX) / 2,
+        cy: (minY + maxY) / 2,
+        trackingId: (item.meta && item.meta.tracking_id != null) ? item.meta.tracking_id : null,
+        anchors,
+      };
+    } catch {
+      return null;
+    }
   }
 
   function findPcdZBoundsFromFiber() {
@@ -2475,8 +2952,12 @@
     if (document.hidden) return;
     if (!hookedEngine || hookedEngine.state === 'disposed') {
       ensureEngineHooks(false);
-    } else if (!hookedEngine.__cvcSelectionHooked) {
-      ensureSelectionHooks(hookedEngine);
+    } else {
+      if (!hookedEngine.__cvcSelectionHooked) {
+        ensureSelectionHooks(hookedEngine);
+      }
+      ensureViewerFocusHooks();
+      ensurePcdIdHooks(hookedEngine);
     }
     const ds = findDatasetStoreState();
     const curId = String((ds && ds.sequenceId) || '');
@@ -2485,6 +2966,22 @@
       syncSequenceMeta(curId, curName);
     }
   }, 1200);
+
+  window.addEventListener('cvc-pcd-ids-refresh', () => {
+    ensureEngineHooks(false);
+    renderPcdObjectIds();
+  }, listenOpts(false));
+
+  window.addEventListener('resize', () => {
+    renderPcdObjectIds();
+  }, listenOpts(false));
+
+  window.addEventListener('keydown', (e) => {
+    if (!e || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+    if (e.code === 'KeyI' || e.code === 'KeyO') {
+      requestAnimationFrame(() => renderPcdObjectIds());
+    }
+  }, listenOpts(false));
 
   window.addEventListener('pointerdown', (e) => {
     if (document.documentElement.dataset.cvcBActive !== '1') return;
@@ -2564,6 +3061,71 @@
       }
     } catch {
       // ignore transient edit errors
+    }
+  }, listenOpts(false));
+
+  // Feature 1b: One-Mouse precision cuboid nudge / lift Z / yaw rotate (undoable via eng.transformCuboid)
+  window.addEventListener('cvc-one-mouse-query-rect', () => {
+    let eng = hookedEngine;
+    if (!eng || eng.state === 'disposed') {
+      eng = findLidarEngine();
+      if (eng && eng.state !== 'disposed') hookedEngine = eng;
+    }
+    const selCount = eng && eng.state !== 'disposed' && eng.selectionStore
+      ? readSelectedIds(eng.selectionStore).length
+      : 0;
+    const rect = selCount === 1 ? computeSelectedCuboidScreenRect(eng) : null;
+    window.dispatchEvent(new CustomEvent('cvc-one-mouse-rect', {
+      detail: { rect, selectedCount: selCount },
+    }));
+  }, listenOpts(false));
+
+  window.addEventListener('cvc-cuboid-transform', (ev) => {
+    const d = (ev && ev.detail) || {};
+    let eng = hookedEngine;
+    if (!eng || eng.state === 'disposed') {
+      eng = findLidarEngine();
+      if (eng && eng.state !== 'disposed') hookedEngine = eng;
+    }
+    if (!eng || eng.state === 'disposed' || !eng.annotationStore || !eng.selectionStore) return;
+    if (typeof eng.transformCuboid !== 'function') return;
+
+    let op = null;
+    if (d.kind === 'translate') {
+      const axis = d.axis;
+      const delta = Number(d.delta);
+      if ((axis === 'x' || axis === 'y' || axis === 'z') && Number.isFinite(delta) && delta !== 0) {
+        op = { kind: 'translate', axis, delta };
+      }
+    } else if (d.kind === 'translateWorld') {
+      const v = d.deltaVec;
+      if (Array.isArray(v) && v.length === 3 && v.every((n) => Number.isFinite(Number(n)))) {
+        const vec = [Number(v[0]), Number(v[1]), Number(v[2])];
+        if (vec[0] !== 0 || vec[1] !== 0 || vec[2] !== 0) {
+          op = { kind: 'translateWorld', delta: vec };
+        }
+      }
+    } else if (d.kind === 'yaw') {
+      const rad = Number(d.deltaRad);
+      if (Number.isFinite(rad) && rad !== 0) {
+        op = { kind: 'yaw', deltaRad: rad };
+      }
+    }
+    if (!op) return;
+
+    try {
+      const selIds = readSelectedIds(eng.selectionStore);
+      if (selIds.length !== 1) return;
+      const ok = eng.transformCuboid(selIds[0], op);
+      if (ok) {
+        const rect = computeSelectedCuboidScreenRect(eng);
+        window.dispatchEvent(new CustomEvent('cvc-one-mouse-rect', {
+          detail: { rect, selectedCount: 1 },
+        }));
+        flushSimplifyEmit();
+      }
+    } catch {
+      // ignore transient transform errors
     }
   }, listenOpts(false));
 
@@ -2917,6 +3479,16 @@
 
   window.__CVC_ADO_MAIN_HOOK_CLEANUP__ = () => {
     clearInterval(mainInterval);
+    if (typeof pcdIdAfterRenderUnsub === 'function') {
+      try { pcdIdAfterRenderUnsub(); } catch {}
+      pcdIdAfterRenderUnsub = null;
+    }
+    pcdIdHookedEngine = null;
+    if (pcdIdLayerEl && pcdIdLayerEl.isConnected) pcdIdLayerEl.remove();
+    if (pcdIdStyleEl && pcdIdStyleEl.isConnected) pcdIdStyleEl.remove();
+    pcdIdLayerEl = null;
+    pcdIdStyleEl = null;
+    pcdIdPool = [];
     if (unifyFinalizeTimer) {
       clearTimeout(unifyFinalizeTimer);
       unifyFinalizeTimer = 0;

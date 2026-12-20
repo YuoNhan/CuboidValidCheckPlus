@@ -10,7 +10,28 @@ const openedMetaByTab = new Map(); // tabId -> { packageId, packageName, sequenc
 const SESSION_META_KEY = 'cvc_opened_meta_by_tab';
 const SESSION_CAM360_ENABLED_KEY = 'cvc_cam360_enabled';
 const FRAME_FILTERS_STORAGE_KEY = 'cvc_applied_frame_filters';
-const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.0.33';
+const HUD_LAYOUT_STORAGE_KEY = 'cvc_simplify_hud_layout';
+const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.0.39';
+
+function normalizeHudLayout(raw) {
+  const o = raw && typeof raw === 'object' ? raw : {};
+  let useCustomPos = Boolean(o.useCustomPos);
+  const locked = Boolean(o.locked);
+  let x = null;
+  let y = null;
+  if (useCustomPos) {
+    const rx = Number(o.x);
+    const ry = Number(o.y);
+    if (Number.isFinite(rx) && Number.isFinite(ry)) {
+      x = Math.round(Math.max(0, Math.min(10000, rx)) * 10) / 10;
+      y = Math.round(Math.max(0, Math.min(10000, ry)) * 10) / 10;
+    } else {
+      useCustomPos = false;
+    }
+  }
+  const updatedAt = Number.isFinite(Number(o.updatedAt)) ? Math.max(0, Math.trunc(Number(o.updatedAt))) : 0;
+  return { useCustomPos, locked, x, y, updatedAt };
+}
 
 const CVC_SENDER_ORIGIN_RE = /^http:\/\/(127\.0\.0\.1|localhost):5050(?:\/|$)/;
 const ADO_SENDER_ORIGIN_RE = /^https:\/\/ado\.treed\.ai(?:\/|$)/;
@@ -676,6 +697,55 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
       sendResponse({ ok: true, count: Object.keys(nextFilters).length });
     })().catch((err) => sendResponse({ ok: false, error: (err && err.message) || 'Failed to sync frame filters.' }));
+    return true;
+  }
+
+  if (msg.action === 'save_hud_layout') {
+    if (!isAdoSender(sender) && !isTrustedExtensionSender(sender)) return false;
+    (async () => {
+      const layout = normalizeHudLayout(Object.assign({}, msg.layout || {}, {
+        updatedAt: Math.max(Date.now(), Number((msg.layout && msg.layout.updatedAt) || 0)),
+      }));
+      await chrome.storage.local.set({ [HUD_LAYOUT_STORAGE_KEY]: layout });
+      const adoTabs = await chrome.tabs.query({ url: ADO_URL_MATCHES });
+      for (const tab of adoTabs) {
+        chrome.tabs.sendMessage(tab.id, { action: 'hud_layout_updated', layout }, () => {
+          void chrome.runtime.lastError;
+        });
+      }
+      const cvcTabs = await chrome.tabs.query({ url: CVC_URL_MATCHES });
+      for (const tab of cvcTabs) {
+        chrome.tabs.sendMessage(tab.id, { type: 'hud_layout_changed', layout }, () => {
+          void chrome.runtime.lastError;
+        });
+      }
+      sendResponse({ ok: true, layout });
+    })().catch((err) => sendResponse({ ok: false, error: (err && err.message) || 'Failed to save HUD layout.' }));
+    return true;
+  }
+
+  if (msg.action === 'sync_hud_layout') {
+    if (!isCvcSender(sender)) return false;
+    (async () => {
+      const incomingRaw = msg.payload && msg.payload.layout;
+      const incoming = normalizeHudLayout(incomingRaw);
+      const curData = await chrome.storage.local.get(HUD_LAYOUT_STORAGE_KEY).catch(() => ({}));
+      const stored = normalizeHudLayout(curData && curData[HUD_LAYOUT_STORAGE_KEY]);
+      if (incoming.updatedAt >= stored.updatedAt && incoming.updatedAt > 0) {
+        await chrome.storage.local.set({ [HUD_LAYOUT_STORAGE_KEY]: incoming });
+        const adoTabs = await chrome.tabs.query({ url: ADO_URL_MATCHES });
+        for (const tab of adoTabs) {
+          chrome.tabs.sendMessage(tab.id, { action: 'hud_layout_updated', layout: incoming }, () => {
+            void chrome.runtime.lastError;
+          });
+        }
+        sendResponse({ ok: true, layout: incoming, pushToServer: false });
+      } else if (stored.updatedAt > incoming.updatedAt) {
+        sendResponse({ ok: true, layout: stored, pushToServer: true });
+      } else {
+        sendResponse({ ok: true, layout: stored, pushToServer: false });
+      }
+    })().catch((err) => sendResponse({ ok: false, error: (err && err.message) || 'Failed to sync HUD layout.' }));
     return true;
   }
 

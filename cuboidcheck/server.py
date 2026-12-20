@@ -11,7 +11,10 @@ Run:
 import base64
 import gzip
 import json
+import math
+import os
 import re
+import tempfile
 import threading
 import time
 import traceback
@@ -1057,6 +1060,112 @@ def api_check_frame_object():
             "frame": frame_num,
             "tracking_id": tid_str,
         })
+
+
+_HUD_LAYOUT_LOCK = threading.Lock()
+HUD_LAYOUT_PATH = settings.DATA_STORAGE_DIR / "hud_layout.json"
+
+
+def _default_hud_layout() -> dict:
+    return {
+        "useCustomPos": False,
+        "locked": False,
+        "x": None,
+        "y": None,
+        "updatedAt": 0,
+    }
+
+
+def _sanitize_hud_layout(raw) -> dict:
+    if not isinstance(raw, dict):
+        return _default_hud_layout()
+    use_custom = bool(raw.get("useCustomPos"))
+    locked = bool(raw.get("locked"))
+    x_val = None
+    y_val = None
+    if use_custom:
+        try:
+            rx = float(raw.get("x"))
+            ry = float(raw.get("y"))
+            if math.isfinite(rx) and math.isfinite(ry):
+                x_val = round(max(0.0, min(10000.0, rx)), 1)
+                y_val = round(max(0.0, min(10000.0, ry)), 1)
+            else:
+                use_custom = False
+        except (TypeError, ValueError):
+            use_custom = False
+    try:
+        updated_at = max(0, int(raw.get("updatedAt") or 0))
+    except (TypeError, ValueError):
+        updated_at = 0
+    return {
+        "useCustomPos": use_custom,
+        "locked": locked,
+        "x": x_val,
+        "y": y_val,
+        "updatedAt": updated_at,
+    }
+
+
+def _read_hud_layout() -> dict:
+    with _HUD_LAYOUT_LOCK:
+        try:
+            if not HUD_LAYOUT_PATH.is_file():
+                return _default_hud_layout()
+            data = json.loads(HUD_LAYOUT_PATH.read_text(encoding="utf-8"))
+            return _sanitize_hud_layout(data)
+        except (OSError, ValueError):
+            return _default_hud_layout()
+
+
+def _write_hud_layout(layout: dict) -> dict:
+    clean = _sanitize_hud_layout(layout)
+    with _HUD_LAYOUT_LOCK:
+        HUD_LAYOUT_PATH.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(prefix="hud_layout_", suffix=".tmp", dir=str(HUD_LAYOUT_PATH.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(clean, fh, indent=2)
+            os.replace(tmp_path, HUD_LAYOUT_PATH)
+        except OSError:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+            raise
+    return clean
+
+
+@app.route("/api/hud_layout", methods=["GET"])
+def api_get_hud_layout():
+    """Return persisted Simplify Edit HUD position from DataStorage/hud_layout.json."""
+    return jsonify({"ok": True, "layout": _read_hud_layout()})
+
+
+@app.route("/api/hud_layout", methods=["POST"])
+def api_save_hud_layout():
+    """Persist Simplify Edit HUD position inside DataStorage/hud_layout.json."""
+    body = request.get_json(silent=True) or {}
+    raw = body.get("layout") if isinstance(body.get("layout"), dict) else body
+    sanitized = _sanitize_hud_layout(raw)
+    sanitized["updatedAt"] = max(sanitized["updatedAt"], int(time.time() * 1000))
+    try:
+        saved = _write_hud_layout(sanitized)
+    except OSError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+    return jsonify({"ok": True, "layout": saved})
+
+
+@app.route("/api/hud_layout", methods=["DELETE"])
+def api_reset_hud_layout():
+    """Reset persisted Simplify Edit HUD position in DataStorage/hud_layout.json."""
+    reset_layout = _default_hud_layout()
+    reset_layout["updatedAt"] = int(time.time() * 1000)
+    try:
+        saved = _write_hud_layout(reset_layout)
+    except OSError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+    return jsonify({"ok": True, "layout": saved})
 
 
 def main():

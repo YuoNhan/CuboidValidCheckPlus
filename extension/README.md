@@ -1,4 +1,4 @@
-# Cuboid Check+ ADO Bridge (Vivaldi Extension `v1.0.33`)
+# Cuboid Check+ ADO Bridge (Vivaldi Extension `v1.0.39`)
 
 Browser bridge connecting **Cuboid & Ratio Validation Check+** (`http://127.0.0.1:5050`) with **`https://ado.treed.ai/`** tabs inside **Vivaldi** (supports Tab Stacks, Workspaces, multiple windows, and MV3 service-worker sleep persistence via `chrome.storage.session`).
 
@@ -35,12 +35,14 @@ Browser bridge connecting **Cuboid & Ratio Validation Check+** (`http://127.0.0.
 
 - **Make Features Better** *(enabled by default unless noted)*:
   - **Smart Focus Selected Object**: One-shot zoom/focus without resetting camera & PCD views on toggle off, fixes native camera zoom/pan position drift, resolves live cuboid coordinates after moves (never snapping back to stale pre-move location), and resets held/zoomed state across frame changes.
-  - **B + Left Click Create**: Create a 3D cuboid by holding/tapping `B` + Left Click (unlocks edit immediately).
+  - **Hold `B` + Left Click Create / Review**: Hold `B`/`b` + Left Click on 3D LiDAR to create a cuboid (unlocks edit immediately), or Hold `B`/`b` + Left Drag on Camera to draw a Review bbox.
+  - **Floating Camera Magnifier**: Draggable floating icon — click to open the circular lens, drag over any camera tile to inspect, scroll to zoom (`1.5×–20×`), drag the rim edge to resize (`70–220px`), and click `×` on the upper-right rim to minimize.
   - **Double-Click Move / Resize + Reverse Delete**: Requires double-click at the same spot before moving/resizing a cuboid or 2D bbox; supports Left Click + `Shift`/`B` reverse delete when unlocked.
   - **Saved Height Filter**: Remembers and restores Height (`Z`) Range settings across frames.
   - **Smart Frame Selection**: Preserves selection across frames only when the same `tracking_id` exists.
   - **Keep Focus on Save**: Keeps the active cuboid focused after saving a frame.
   - **Simplify Edit HUD**: Compact floating overlay above the PCD viewport when the sidebar is collapsed (ID apply, missing-TO badges, Class/SubClass, Size, Camera TC/OC, merged top-right frame selector dropdown with filtered marks, mini Z-range slider, and opacity control).
+  - **Show Object IDs on 3D PCD (Syncs with `I`)**: Displays crisp floating `tracking_id` badges above 3D LiDAR cuboids alongside Camera views, synced with ADO's `Show object ID (I)` and `Show selected box only (O)`.
   - **Compact 1-Line Scrollable Toast**: Constrains top-center notification toasts to 1 compact line with mouse-wheel vertical scrolling for overflow text.
   - **Smart Min Tracking ID**: Allocates the smallest unused `tracking_id` across the sequence on creation.
   - **Double Right-Click Preview (`M`)**: Double right-clicking opens Size Unify preview (`M`).
