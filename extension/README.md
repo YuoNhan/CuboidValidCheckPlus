@@ -1,4 +1,4 @@
-# Cuboid Check+ ADO Bridge (Vivaldi Extension `v1.0.31`)
+# Cuboid Check+ ADO Bridge (Vivaldi Extension `v1.0.33`)
 
 Browser bridge connecting **Cuboid & Ratio Validation Check+** (`http://127.0.0.1:5050`) with **`https://ado.treed.ai/`** tabs inside **Vivaldi** (supports Tab Stacks, Workspaces, multiple windows, and MV3 service-worker sleep persistence via `chrome.storage.session`).
 

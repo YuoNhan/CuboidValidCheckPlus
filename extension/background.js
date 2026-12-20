@@ -10,7 +10,7 @@ const openedMetaByTab = new Map(); // tabId -> { packageId, packageName, sequenc
 const SESSION_META_KEY = 'cvc_opened_meta_by_tab';
 const SESSION_CAM360_ENABLED_KEY = 'cvc_cam360_enabled';
 const FRAME_FILTERS_STORAGE_KEY = 'cvc_applied_frame_filters';
-const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.0.31';
+const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.0.33';
 
 const CVC_SENDER_ORIGIN_RE = /^http:\/\/(127\.0\.0\.1|localhost):5050(?:\/|$)/;
 const ADO_SENDER_ORIGIN_RE = /^https:\/\/ado\.treed\.ai(?:\/|$)/;
@@ -631,10 +631,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const nextTotal = Number(val.totalFrames) || 0;
         const nextChecks = Array.isArray(val.checkNums) ? val.checkNums : [];
         const nextExcl = Array.isArray(val.excludedNums) ? val.excludedNums : [];
+        const nextEmpty = Array.isArray(val.emptyFrames) ? val.emptyFrames : [];
         const changed = !prev
           || String(prev.appliedText || '') !== nextApplied
           || Number(prev.totalFrames || 0) !== nextTotal
-          || JSON.stringify(prev.excludedNums || []) !== JSON.stringify(nextExcl);
+          || JSON.stringify(prev.excludedNums || []) !== JSON.stringify(nextExcl)
+          || JSON.stringify(prev.emptyFrames || []) !== JSON.stringify(nextEmpty);
         const tsCandidate = Number(val.updatedAt) || 0;
         const prevTs = prev ? (Number(prev.updatedAt) || 0) : 0;
         const nextUpdatedAt = activeSeqs.has(low)
@@ -646,6 +648,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           totalFrames: nextTotal,
           checkNums: nextChecks,
           excludedNums: nextExcl,
+          emptyFrames: nextEmpty,
           updatedAt: nextUpdatedAt,
         };
       }

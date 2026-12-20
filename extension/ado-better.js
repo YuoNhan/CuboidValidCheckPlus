@@ -9,7 +9,7 @@
   const STORAGE_KEY = 'cvc_better_opts';
   const ZFILTER_STORAGE_KEY = 'cvc_saved_zfilter';
   const UNIFY_UNDO_MIGRATION_KEY = 'cvc_unify_undo_default_off_v26';
-  const MAIN_HOOK_VER = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.0.31';
+  const MAIN_HOOK_VER = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.0.33';
   const {
     isIn2DBoxMode,
     normalizeSavedZ,
@@ -70,10 +70,9 @@
   // Double-click to Move / Resize & Reverse Delete & Auto-unlock state
   let editUnlocked = false;
   let editUnlockSeq = '';
-  let editUnlockFrame = '';
   let lastHitClick = null;
+  let lastEditOnClick = null;
   let pendingLidarGuard = null;
-  let pendingEmptyUnlockCheck = null;
   let pendingCreateUnlockPointerId = null;
   let activeLidarLeftPress = null;
   let suppressNextBKeyUp = false;
@@ -81,6 +80,23 @@
   let isDispatchingCancel = false;
   let editPillEl = null;
   let editWatchTimer = null;
+
+  // Review BBox B+Drag draw & Editor Move/Resize overlay state
+  let hoveredSurface = '';
+  let activeReviewDraw = null;
+  let activeReviewEdit = null;
+  let latestReviewState = {
+    available: false,
+    isReviewer: false,
+    frameNo: null,
+    visible: true,
+    armedType: null,
+    armedSubclass: null,
+    armedText: '',
+    selectedId: null,
+    errorTypes: [],
+    boxes: [],
+  };
 
   // Saved Height Filter pill
   let zPillEl = null;
@@ -198,26 +214,56 @@
         display: none;
         align-items: center;
         gap: 6px;
-        padding: 4px 10px;
+        padding: 3px 5px 3px 9px;
         border-radius: 999px;
-        border: 1px solid rgba(251, 191, 36, 0.55);
-        background: rgba(15, 23, 42, 0.92);
+        border: 1px solid rgba(251, 191, 36, 0.58);
+        background: rgba(15, 23, 42, 0.94);
         backdrop-filter: blur(6px);
         color: #fde68a;
         font-family: "Segoe UI", system-ui, sans-serif;
         font-size: 11px;
         font-weight: 600;
-        cursor: pointer;
+        cursor: default;
         box-shadow: 0 3px 10px rgba(0, 0, 0, 0.45);
         user-select: none;
       }
-      #cvc-edit-pill:hover {
-        border-color: #fbbf24;
-        background: rgba(30, 41, 59, 0.98);
-        color: #fef3c7;
-      }
       #cvc-edit-pill[data-visible="true"] {
         display: inline-flex;
+      }
+      .cvc-edit-pill-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 999px;
+        background: #fbbf24;
+        box-shadow: 0 0 6px rgba(251, 191, 36, 0.9);
+        flex-shrink: 0;
+      }
+      .cvc-edit-pill-close {
+        width: 17px;
+        height: 17px;
+        padding: 0;
+        border-radius: 999px;
+        border: 1px solid rgba(251, 191, 36, 0.35);
+        background: rgba(30, 41, 59, 0.9);
+        color: #fde68a;
+        font-size: 12px;
+        line-height: 1;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        transition: border-color 0.12s ease, background-color 0.12s ease, color 0.12s ease;
+      }
+      .cvc-edit-pill-close:hover {
+        border-color: #fb7185;
+        background: rgba(190, 18, 60, 0.42);
+        color: #fff1f2;
+      }
+      main svg[role="img"][aria-label] rect[style*="crosshair"] {
+        pointer-events: none !important;
+      }
+      html[data-cvc-rev-b-ready="1"] main svg[role="img"][aria-label] {
+        cursor: crosshair !important;
       }
       #cvc-bcreate-pill {
         position: fixed;
@@ -682,16 +728,33 @@
     if (editPillEl && editPillEl.isConnected) return editPillEl;
     editPillEl = document.getElementById('cvc-edit-pill');
     if (editPillEl) return editPillEl;
-    editPillEl = document.createElement('button');
+    editPillEl = document.createElement('div');
     editPillEl.id = 'cvc-edit-pill';
-    editPillEl.type = 'button';
-    editPillEl.title = 'Move/Resize unlocked by double-click — click to lock again';
-    editPillEl.textContent = 'Edit Unlocked · Lock';
-    editPillEl.addEventListener('click', (e) => {
+    editPillEl.setAttribute('role', 'status');
+    editPillEl.title = 'Editor mode ON (Cuboid / 2D BBox / Review). Click × or double-click canvas to turn OFF.';
+
+    const dot = document.createElement('span');
+    dot.className = 'cvc-edit-pill-dot';
+    const lbl = document.createElement('span');
+    lbl.className = 'cvc-edit-pill-lbl';
+    lbl.textContent = 'Edit Cuboid/BBox/Review: ON';
+    const closeBtn = document.createElement('button');
+    closeBtn.id = 'cvc-edit-pill-close';
+    closeBtn.type = 'button';
+    closeBtn.className = 'cvc-edit-pill-close';
+    closeBtn.title = 'Turn off Editor mode';
+    closeBtn.textContent = '\u00d7';
+    closeBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
       lockEdit();
     });
+
+    editPillEl.addEventListener('pointerdown', (e) => e.stopPropagation());
+    editPillEl.addEventListener('click', (e) => e.stopPropagation());
+    editPillEl.appendChild(dot);
+    editPillEl.appendChild(lbl);
+    editPillEl.appendChild(closeBtn);
     document.body.appendChild(editPillEl);
     return editPillEl;
   }
@@ -726,8 +789,46 @@
     );
   }
 
+  function getArmedReviewDrawSpec() {
+    const rev = latestReviewState;
+    if (!rev || !rev.isReviewer || !rev.visible || rev.frameNo == null || !rev.armedType) return null;
+    const list = Array.isArray(rev.errorTypes) ? rev.errorTypes : [];
+    const et = list.find((item) => item && item.name === rev.armedType) || {
+      name: rev.armedType,
+      color: '#38bdf8',
+      detail: rev.armedType === 'other' ? 'text' : (rev.armedType === 'subclass error' ? 'subclass' : null),
+    };
+    const detailKind = et.detail || null;
+    if (detailKind === 'subclass' && !rev.armedSubclass) return null;
+    const detail = detailKind === 'subclass'
+      ? String(rev.armedSubclass)
+      : (detailKind === 'text' ? (String(rev.armedText || '').trim().slice(0, 100) || null) : null);
+    return {
+      frameNo: rev.frameNo,
+      errorType: et.name,
+      color: et.color || '#38bdf8',
+      detailKind,
+      detail,
+    };
+  }
+
   function isBCreateActiveNow() {
-    return Boolean(opts.bClickCreate && (isKeyBDown || bArmed) && !isIn2DBoxMode());
+    return Boolean(opts.bClickCreate && (isKeyBDown || bArmed) && (!isIn2DBoxMode() || Boolean(getArmedReviewDrawSpec())));
+  }
+
+  function updateBPillText() {
+    if (!bPillEl || !bPillEl.isConnected) return;
+    const spec = getArmedReviewDrawSpec();
+    if (spec && (hoveredSurface === 'camera' || isIn2DBoxMode())) {
+      bPillEl.textContent = `B + Drag · Review: ${spec.errorType} (Esc)`;
+      bPillEl.title = 'Drag on camera image to create review bbox — click here or press Esc to cancel';
+    } else if (spec) {
+      bPillEl.textContent = 'B + Click LiDAR / B + Drag Camera (Esc)';
+      bPillEl.title = 'Click 3D LiDAR for cuboid, or drag on camera for review bbox — press Esc to cancel';
+    } else {
+      bPillEl.textContent = 'B Create · Click LiDAR (Esc)';
+      bPillEl.title = 'Click 3D LiDAR to place a cuboid — click here or press Esc to cancel';
+    }
   }
 
   function repositionBottomLeftPills() {
@@ -790,8 +891,12 @@
   }
 
   function syncBCreateState() {
-    document.documentElement.dataset.cvcBActive = isBCreateActiveNow() ? '1' : '0';
+    const canLidar = Boolean(opts.bClickCreate && (isKeyBDown || bArmed) && !isIn2DBoxMode());
+    const canReview = Boolean(opts.bClickCreate && (isKeyBDown || bArmed) && Boolean(getArmedReviewDrawSpec()));
+    document.documentElement.dataset.cvcBActive = canLidar ? '1' : '0';
+    document.documentElement.dataset.cvcRevBReady = canReview ? '1' : '0';
     repositionBottomLeftPills();
+    updateBPillText();
   }
 
   function cancelBCreate() {
@@ -888,14 +993,169 @@
     return Math.hypot(x - lastHitClick.x, y - lastHitClick.y) <= DBLCLICK_MAX_DIST_PX;
   }
 
+  function detectEditSurface(target) {
+    if (!target || !target.closest) return '';
+    if (target.closest('[data-cvc-rev-editor="1"]')) return 'rev-edit';
+    if (isCamera2DBboxRect(target) || target.closest('main svg[role="img"][aria-label]')) return 'cam2d';
+    if (isLidar3DCanvas(target)) return 'lidar';
+    if (isCrossSectionCanvas(target)) return 'section';
+    return '';
+  }
+
+  function parseSvgImageSize(svg) {
+    if (!svg) return null;
+    const vb = String(svg.getAttribute('viewBox') || '').trim();
+    if (!vb) return null;
+    const parts = vb.split(/[\s,]+/).map(Number);
+    if (parts.length >= 4 && parts[2] > 0 && parts[3] > 0) {
+      return { imgW: parts[2], imgH: parts[3] };
+    }
+    return null;
+  }
+
+  function clientToSvgImageCoords(svg, clientX, clientY, imgW, imgH) {
+    if (!svg || typeof svg.getScreenCTM !== 'function') return null;
+    const ctm = svg.getScreenCTM();
+    if (!ctm) return null;
+    const pt = svg.createSVGPoint ? svg.createSVGPoint() : null;
+    let ix = 0;
+    let iy = 0;
+    if (pt) {
+      pt.x = clientX;
+      pt.y = clientY;
+      const mapped = pt.matrixTransform(ctm.inverse());
+      ix = mapped.x;
+      iy = mapped.y;
+    } else {
+      const m = ctm.inverse();
+      ix = m.a * clientX + m.c * clientY + m.e;
+      iy = m.b * clientX + m.d * clientY + m.f;
+    }
+    if (!Number.isFinite(ix) || !Number.isFinite(iy)) return null;
+    return [
+      Math.max(0, Math.min(imgW, ix)),
+      Math.max(0, Math.min(imgH, iy)),
+    ];
+  }
+
+  function getCameraTileSvgInfo(target) {
+    if (!target || !target.closest) return null;
+    const svg = target.closest('main svg[role="img"][aria-label]');
+    if (!svg) return null;
+    const sz = parseSvgImageSize(svg);
+    if (!sz) return null;
+    const tileEl = svg.closest('div.touch-none.overflow-hidden') || svg.parentElement;
+    const lbl = tileEl ? readCameraTileLabel(tileEl) : '';
+    const cameraName = lbl ? lbl.toLowerCase() : '';
+    if (!cameraName) return null;
+    return { svg, cameraName, imgW: sz.imgW, imgH: sz.imgH };
+  }
+
+  function clearAllReviewEditOverlays() {
+    document.querySelectorAll('main svg[role="img"][aria-label] [data-cvc-rev-editor="1"]').forEach((el) => el.remove());
+  }
+
+  function renderReviewEditOverlays() {
+    if (!editUnlocked || !latestReviewState || !latestReviewState.isReviewer || !latestReviewState.visible || latestReviewState.frameNo == null) {
+      if (!activeReviewEdit) clearAllReviewEditOverlays();
+      return;
+    }
+    const boxes = Array.isArray(latestReviewState.boxes) ? latestReviewState.boxes : [];
+    const selectedId = latestReviewState.selectedId != null ? String(latestReviewState.selectedId) : '';
+    const tiles = findLoadedCameraTiles();
+    const seenSvgs = new Set();
+
+    for (const tile of tiles) {
+      const svg = tile.containerEl ? tile.containerEl.querySelector('svg[role="img"][aria-label]') : null;
+      if (!svg) continue;
+      seenSvgs.add(svg);
+      if (activeReviewEdit && activeReviewEdit.svg === svg) continue;
+
+      const camBoxes = boxes.filter((b) => b && String(b.cameraName || '').toLowerCase() === String(tile.label || '').toLowerCase() && Array.isArray(b.bbox) && b.bbox.length >= 4);
+      const oldGroup = svg.querySelector('[data-cvc-rev-editor="1"]');
+      if (oldGroup) oldGroup.remove();
+      if (camBoxes.length === 0) continue;
+
+      const sz = parseSvgImageSize(svg) || { imgW: Number(tile.imgW) || 1920, imgH: Number(tile.imgH) || 1080 };
+      const zoomScale = (tile.transform && tile.transform.scale > 0) ? tile.transform.scale : 1;
+      const hs = Math.max(8, Math.min(28, (Math.max(sz.imgW, sz.imgH) / 105) / zoomScale));
+
+      const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+      g.setAttribute('data-cvc-rev-editor', '1');
+      g.setAttribute('data-cvc-injected', '1');
+      g.style.pointerEvents = 'none';
+
+      for (const box of camBoxes) {
+        const x1 = Number(box.bbox[0]);
+        const y1 = Number(box.bbox[1]);
+        const x2 = Number(box.bbox[2]);
+        const y2 = Number(box.bbox[3]);
+        const w = Math.max(0, x2 - x1);
+        const h = Math.max(0, y2 - y1);
+        const boxIdStr = String(box.id);
+
+        const mvRect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+        mvRect.setAttribute('x', String(x1));
+        mvRect.setAttribute('y', String(y1));
+        mvRect.setAttribute('width', String(w));
+        mvRect.setAttribute('height', String(h));
+        mvRect.setAttribute('fill', 'transparent');
+        mvRect.setAttribute('data-cvc-rev-editor', '1');
+        mvRect.setAttribute('data-cvc-injected', '1');
+        mvRect.setAttribute('data-cvc-rev-id', boxIdStr);
+        mvRect.setAttribute('data-cvc-rev-op', 'move');
+        mvRect.setAttribute('data-cvc-rev-cam', String(box.cameraName || '').toLowerCase());
+        mvRect.style.pointerEvents = 'all';
+        mvRect.style.cursor = 'move';
+        g.appendChild(mvRect);
+
+        if (selectedId && boxIdStr === selectedId) {
+          const corners = [
+            [x1, y1, 0, 'nwse-resize'],
+            [x2, y1, 1, 'nesw-resize'],
+            [x1, y2, 2, 'nesw-resize'],
+            [x2, y2, 3, 'nwse-resize'],
+          ];
+          for (const [cx, cy, idx, cur] of corners) {
+            const hRect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+            hRect.setAttribute('x', String(cx - hs / 2));
+            hRect.setAttribute('y', String(cy - hs / 2));
+            hRect.setAttribute('width', String(hs));
+            hRect.setAttribute('height', String(hs));
+            hRect.setAttribute('rx', String(hs * 0.16));
+            hRect.setAttribute('fill', '#f8fafc');
+            hRect.setAttribute('stroke', '#fbbf24');
+            hRect.setAttribute('stroke-width', '1.8');
+            hRect.setAttribute('vector-effect', 'non-scaling-stroke');
+            hRect.setAttribute('data-cvc-rev-editor', '1');
+            hRect.setAttribute('data-cvc-injected', '1');
+            hRect.setAttribute('data-cvc-rev-id', boxIdStr);
+            hRect.setAttribute('data-cvc-rev-op', 'resize');
+            hRect.setAttribute('data-cvc-rev-corner', String(idx));
+            hRect.setAttribute('data-cvc-rev-cam', String(box.cameraName || '').toLowerCase());
+            hRect.style.pointerEvents = 'all';
+            hRect.style.cursor = cur;
+            g.appendChild(hRect);
+          }
+        }
+      }
+      svg.appendChild(g);
+    }
+
+    document.querySelectorAll('main svg[role="img"][aria-label] > [data-cvc-rev-editor="1"]').forEach((g) => {
+      if (!seenSvgs.has(g.parentElement)) g.remove();
+    });
+  }
+
   function unlockEdit() {
     const st = D.readAdoState();
     editUnlocked = true;
     editUnlockSeq = st.sequenceName || '';
-    editUnlockFrame = st.frameText || '';
     lastHitClick = null;
+    lastEditOnClick = null;
     pendingLidarGuard = null;
     repositionBottomLeftPills();
+    renderReviewEditOverlays();
     if (editWatchTimer) clearInterval(editWatchTimer);
     editWatchTimer = setInterval(() => {
       if (document.hidden) return;
@@ -905,8 +1165,7 @@
         return;
       }
       const now = D.readAdoState();
-      if ((editUnlockSeq && now.sequenceName !== editUnlockSeq)
-        || (editUnlockFrame && now.frameText !== editUnlockFrame)) {
+      if (editUnlockSeq && now.sequenceName && now.sequenceName !== editUnlockSeq) {
         lockEdit();
       }
     }, 1000);
@@ -915,15 +1174,19 @@
   function lockEdit() {
     editUnlocked = false;
     editUnlockSeq = '';
-    editUnlockFrame = '';
     lastHitClick = null;
+    lastEditOnClick = null;
     pendingLidarGuard = null;
-    pendingEmptyUnlockCheck = null;
     activeLidarLeftPress = null;
+    if (activeReviewEdit) {
+      if (activeReviewEdit.previewRect) activeReviewEdit.previewRect.remove();
+      activeReviewEdit = null;
+    }
     if (editWatchTimer) {
       clearInterval(editWatchTimer);
       editWatchTimer = null;
     }
+    clearAllReviewEditOverlays();
     repositionBottomLeftPills();
   }
 
@@ -1358,7 +1621,6 @@
         }
         const { canvas, pointerId } = activeLidarLeftPress;
         activeLidarLeftPress = null;
-        pendingEmptyUnlockCheck = null;
         pendingLidarGuard = null;
 
         isDispatchingCancel = true;
@@ -1382,7 +1644,6 @@
           bubbles: true,
           cancelable: true,
         }));
-        lockEdit();
       } else {
         e.preventDefault();
         e.stopImmediatePropagation();
@@ -1391,7 +1652,7 @@
     }
 
     if (isBKey) {
-      if (opts.bClickCreate && !isIn2DBoxMode()) {
+      if (opts.bClickCreate && (!isIn2DBoxMode() || Boolean(getArmedReviewDrawSpec()))) {
         if (!e.repeat) {
           if (bArmed && !isKeyBDown) {
             bArmed = false;
@@ -1414,12 +1675,12 @@
       repositionMarqueePill();
     }
 
-    if ((bArmed || isKeyBDown) && e.code === 'Escape') {
+    if ((bArmed || isKeyBDown || activeReviewDraw) && e.code === 'Escape') {
+      if (activeReviewDraw) {
+        if (activeReviewDraw.previewRect) activeReviewDraw.previewRect.remove();
+        activeReviewDraw = null;
+      }
       cancelBCreate();
-    }
-
-    if (editUnlocked && (e.code === 'Escape' || e.code === 'KeyK' || e.code === 'Tab')) {
-      lockEdit();
     }
 
     if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
@@ -1467,6 +1728,14 @@
     isKeyBDown = false;
     activeLidarLeftPress = null;
     suppressNextBKeyUp = false;
+    if (activeReviewDraw) {
+      if (activeReviewDraw.previewRect) activeReviewDraw.previewRect.remove();
+      activeReviewDraw = null;
+    }
+    if (activeReviewEdit) {
+      if (activeReviewEdit.previewRect) activeReviewEdit.previewRect.remove();
+      activeReviewEdit = null;
+    }
     syncBCreateState();
     if (activeMarqueeDrag || marqueeArmed) {
       cancelMarqueeDrag();
@@ -1486,6 +1755,21 @@
     }
 
     if (e.button !== 0) return;
+
+    // Disable native Shift+Drag review drawing on camera crosshair rect
+    if (
+      e.shiftKey &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      !e.metaKey &&
+      target.closest &&
+      target.closest('main svg[role="img"][aria-label]') &&
+      String((target.style && target.style.cursor) || '').trim() === 'crosshair'
+    ) {
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      return;
+    }
 
     // Box / Marquee select on 3D LiDAR (Armed pill OR Alt + Left Drag)
     const isMarqueeTrigger = Boolean(
@@ -1514,6 +1798,53 @@
       return;
     }
 
+    // B/b + Left Drag on Camera to create Review BBox
+    const revSpec = getArmedReviewDrawSpec();
+    if (
+      opts.bClickCreate &&
+      (isKeyBDown || bArmed) &&
+      revSpec &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      !e.metaKey
+    ) {
+      const camInfo = getCameraTileSvgInfo(target);
+      if (camInfo) {
+        const startPt = clientToSvgImageCoords(camInfo.svg, e.clientX, e.clientY, camInfo.imgW, camInfo.imgH);
+        if (startPt) {
+          e.stopImmediatePropagation();
+          e.preventDefault();
+          if (isKeyBDown) bUsedWhileHeld = true;
+          const previewRect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+          previewRect.setAttribute('class', 'cvc-rev-draw-preview');
+          previewRect.setAttribute('data-cvc-injected', '1');
+          previewRect.setAttribute('x', String(startPt[0]));
+          previewRect.setAttribute('y', String(startPt[1]));
+          previewRect.setAttribute('width', '0');
+          previewRect.setAttribute('height', '0');
+          previewRect.setAttribute('fill', `${revSpec.color}26`);
+          previewRect.setAttribute('stroke', revSpec.color);
+          previewRect.setAttribute('stroke-width', '2');
+          previewRect.setAttribute('stroke-dasharray', '8 5');
+          previewRect.setAttribute('vector-effect', 'non-scaling-stroke');
+          previewRect.style.pointerEvents = 'none';
+          camInfo.svg.appendChild(previewRect);
+          activeReviewDraw = {
+            pointerId: e.pointerId,
+            svg: camInfo.svg,
+            cameraName: camInfo.cameraName,
+            imgW: camInfo.imgW,
+            imgH: camInfo.imgH,
+            spec: revSpec,
+            start: startPt,
+            cur: startPt,
+            previewRect,
+          };
+          return;
+        }
+      }
+    }
+
     // Auto-unlock Edit after creating a cuboid via B + Left Click or Shift + Left Click
     const isBCreateAttempt = Boolean(
       opts.bClickCreate
@@ -1526,16 +1857,88 @@
       return;
     }
 
-    // Double-Click to Move / Resize guard & unlocked Left-Press tracking
     if (e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
 
-    if (isLidar3DCanvas(target)) {
-      if (editUnlocked) {
-        activeLidarLeftPress = { pointerId: e.pointerId, canvas: target };
-        pendingEmptyUnlockCheck = { pointerId: e.pointerId, canvas: target, x: e.clientX, y: e.clientY };
-        return;
+    // Double left-click while Editor is ON toggles it OFF (only if first click had no drag)
+    if (editUnlocked) {
+      const surf = detectEditSurface(target);
+      if (surf) {
+        if (
+          lastEditOnClick &&
+          lastEditOnClick.surface === surf &&
+          !lastEditOnClick.moved &&
+          (Date.now() - lastEditOnClick.t) <= DBLCLICK_MAX_MS &&
+          Math.hypot(e.clientX - lastEditOnClick.x, e.clientY - lastEditOnClick.y) <= DBLCLICK_MAX_DIST_PX
+        ) {
+          lockEdit();
+          suppressNextCamDblClickUntil = Date.now() + 280;
+          e.stopImmediatePropagation();
+          e.preventDefault();
+          return;
+        }
+        lastEditOnClick = { x: e.clientX, y: e.clientY, t: Date.now(), surface: surf, moved: false };
       }
 
+      // Move / 4-corner Resize Review BBox while Editor is ON
+      const revEditTarget = target.closest ? target.closest('[data-cvc-rev-op]') : null;
+      if (revEditTarget && latestReviewState && latestReviewState.isReviewer && latestReviewState.frameNo != null) {
+        const boxId = revEditTarget.getAttribute('data-cvc-rev-id') || '';
+        const op = revEditTarget.getAttribute('data-cvc-rev-op') || 'move';
+        const corner = Number(revEditTarget.getAttribute('data-cvc-rev-corner'));
+        const boxObj = (latestReviewState.boxes || []).find((b) => b && String(b.id) === String(boxId));
+        const camInfo = getCameraTileSvgInfo(revEditTarget);
+        if (boxObj && Array.isArray(boxObj.bbox) && camInfo) {
+          const startPt = clientToSvgImageCoords(camInfo.svg, e.clientX, e.clientY, camInfo.imgW, camInfo.imgH);
+          if (startPt) {
+            e.stopImmediatePropagation();
+            e.preventDefault();
+            ensureMainHookLoaded();
+            window.dispatchEvent(new CustomEvent('cvc-review-select', { detail: { id: boxObj.id } }));
+            const origin = boxObj.bbox.slice(0, 4).map(Number);
+            const previewRect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+            previewRect.setAttribute('data-cvc-injected', '1');
+            previewRect.setAttribute('x', String(origin[0]));
+            previewRect.setAttribute('y', String(origin[1]));
+            previewRect.setAttribute('width', String(Math.max(0, origin[2] - origin[0])));
+            previewRect.setAttribute('height', String(Math.max(0, origin[3] - origin[1])));
+            previewRect.setAttribute('fill', 'rgba(251, 191, 36, 0.16)');
+            previewRect.setAttribute('stroke', '#fbbf24');
+            previewRect.setAttribute('stroke-width', '2');
+            previewRect.setAttribute('stroke-dasharray', '6 4');
+            previewRect.setAttribute('vector-effect', 'non-scaling-stroke');
+            previewRect.style.pointerEvents = 'none';
+            camInfo.svg.appendChild(previewRect);
+            activeReviewEdit = {
+              pointerId: e.pointerId,
+              svg: camInfo.svg,
+              imgW: camInfo.imgW,
+              imgH: camInfo.imgH,
+              frameNo: latestReviewState.frameNo,
+              boxId: boxObj.id,
+              op,
+              corner,
+              start: startPt,
+              origin,
+              curBbox: origin.slice(),
+              startClientX: e.clientX,
+              startClientY: e.clientY,
+              lastEmitAt: 0,
+              moved: false,
+              previewRect,
+            };
+            return;
+          }
+        }
+      }
+
+      if (isLidar3DCanvas(target)) {
+        activeLidarLeftPress = { pointerId: e.pointerId, canvas: target };
+      }
+      return;
+    }
+
+    // Editor is OFF: allow single-click select (tô vàng) everywhere, block drag/resize, double-click turns ON
+    if (isLidar3DCanvas(target)) {
       if (!opts.doubleClickEdit) return;
 
       if (isSameSpotSecondClick('lidar', e.clientX, e.clientY)) {
@@ -1559,8 +1962,6 @@
     if (!opts.doubleClickEdit) return;
 
     if (isCamera2DBboxRect(target)) {
-      if (editUnlocked) return;
-
       if (isSameSpotSecondClick('cam2d', e.clientX, e.clientY)) {
         unlockEdit();
         suppressNextCamDblClickUntil = Date.now() + 280;
@@ -1568,14 +1969,26 @@
       }
 
       lastHitClick = { x: e.clientX, y: e.clientY, t: Date.now(), surface: 'cam2d' };
+      ensureMainHookLoaded();
+      window.dispatchEvent(new CustomEvent('cvc-select-camera-2d-bbox', {
+        detail: { clientX: e.clientX, clientY: e.clientY },
+      }));
       e.stopImmediatePropagation();
       e.preventDefault();
       return;
     }
 
-    if (isCrossSectionCanvas(target)) {
-      if (editUnlocked) return;
+    if (target.closest && target.closest('main svg[role="img"][aria-label]')) {
+      if (isSameSpotSecondClick('cam2d', e.clientX, e.clientY)) {
+        unlockEdit();
+        suppressNextCamDblClickUntil = Date.now() + 280;
+        return;
+      }
+      lastHitClick = { x: e.clientX, y: e.clientY, t: Date.now(), surface: 'cam2d' };
+      return;
+    }
 
+    if (isCrossSectionCanvas(target)) {
       if (isSameSpotSecondClick('section', e.clientX, e.clientY)) {
         unlockEdit();
         return;
@@ -1588,6 +2001,95 @@
   }, true);
 
   window.addEventListener('pointermove', (e) => {
+    // Track hovered surface for dynamic B-pill text
+    const nextHover = e.target && e.target.closest && e.target.closest('main svg[role="img"][aria-label]')
+      ? 'camera'
+      : (isLidar3DCanvas(e.target) ? 'lidar' : '');
+    if (nextHover && nextHover !== hoveredSurface) {
+      hoveredSurface = nextHover;
+      if (isBCreateActiveNow()) updateBPillText();
+    }
+
+    if (lastEditOnClick && !lastEditOnClick.moved) {
+      if (Math.hypot(e.clientX - lastEditOnClick.x, e.clientY - lastEditOnClick.y) > 4) {
+        lastEditOnClick.moved = true;
+      }
+    }
+
+    if (activeReviewDraw && e.pointerId === activeReviewDraw.pointerId) {
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      const pt = clientToSvgImageCoords(activeReviewDraw.svg, e.clientX, e.clientY, activeReviewDraw.imgW, activeReviewDraw.imgH);
+      if (pt) {
+        activeReviewDraw.cur = pt;
+        const x1 = Math.min(activeReviewDraw.start[0], pt[0]);
+        const y1 = Math.min(activeReviewDraw.start[1], pt[1]);
+        const x2 = Math.max(activeReviewDraw.start[0], pt[0]);
+        const y2 = Math.max(activeReviewDraw.start[1], pt[1]);
+        activeReviewDraw.previewRect.setAttribute('x', String(x1));
+        activeReviewDraw.previewRect.setAttribute('y', String(y1));
+        activeReviewDraw.previewRect.setAttribute('width', String(Math.max(0, x2 - x1)));
+        activeReviewDraw.previewRect.setAttribute('height', String(Math.max(0, y2 - y1)));
+      }
+      return;
+    }
+
+    if (activeReviewEdit && e.pointerId === activeReviewEdit.pointerId) {
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      const ed = activeReviewEdit;
+      if (Math.hypot(e.clientX - ed.startClientX, e.clientY - ed.startClientY) > 4) {
+        ed.moved = true;
+        if (lastEditOnClick) lastEditOnClick.moved = true;
+      }
+      const pt = clientToSvgImageCoords(ed.svg, e.clientX, e.clientY, ed.imgW, ed.imgH);
+      if (pt) {
+        const [ox1, oy1, ox2, oy2] = ed.origin;
+        let nx1 = ox1;
+        let ny1 = oy1;
+        let nx2 = ox2;
+        let ny2 = oy2;
+        if (ed.op === 'move') {
+          const bw = ox2 - ox1;
+          const bh = oy2 - oy1;
+          const dx = pt[0] - ed.start[0];
+          const dy = pt[1] - ed.start[1];
+          nx1 = Math.max(0, Math.min(ed.imgW - bw, ox1 + dx));
+          ny1 = Math.max(0, Math.min(ed.imgH - bh, oy1 + dy));
+          nx2 = nx1 + bw;
+          ny2 = ny1 + bh;
+        } else {
+          const minSz = 6;
+          if (ed.corner === 0) {
+            nx1 = Math.max(0, Math.min(ox2 - minSz, pt[0]));
+            ny1 = Math.max(0, Math.min(oy2 - minSz, pt[1]));
+          } else if (ed.corner === 1) {
+            nx2 = Math.min(ed.imgW, Math.max(ox1 + minSz, pt[0]));
+            ny1 = Math.max(0, Math.min(oy2 - minSz, pt[1]));
+          } else if (ed.corner === 2) {
+            nx1 = Math.max(0, Math.min(ox2 - minSz, pt[0]));
+            ny2 = Math.min(ed.imgH, Math.max(oy1 + minSz, pt[1]));
+          } else {
+            nx2 = Math.min(ed.imgW, Math.max(ox1 + minSz, pt[0]));
+            ny2 = Math.min(ed.imgH, Math.max(oy1 + minSz, pt[1]));
+          }
+        }
+        ed.curBbox = [nx1, ny1, nx2, ny2];
+        ed.previewRect.setAttribute('x', String(nx1));
+        ed.previewRect.setAttribute('y', String(ny1));
+        ed.previewRect.setAttribute('width', String(Math.max(0, nx2 - nx1)));
+        ed.previewRect.setAttribute('height', String(Math.max(0, ny2 - ny1)));
+        const nowTs = Date.now();
+        if (ed.moved && nowTs - ed.lastEmitAt >= 45) {
+          ed.lastEmitAt = nowTs;
+          window.dispatchEvent(new CustomEvent('cvc-review-update-box', {
+            detail: { frameNo: ed.frameNo, id: ed.boxId, bbox: ed.curBbox.slice() },
+          }));
+        }
+      }
+      return;
+    }
+
     if (activeMarqueeDrag && e.pointerId === activeMarqueeDrag.pointerId) {
       e.stopImmediatePropagation();
       e.preventDefault();
@@ -1645,6 +2147,52 @@
   function handlePointerFinish(e) {
     if (isDispatchingCancel) return;
 
+    if (activeReviewDraw && e.pointerId === activeReviewDraw.pointerId) {
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      const draw = activeReviewDraw;
+      activeReviewDraw = null;
+      if (draw.previewRect) draw.previewRect.remove();
+      const x1 = Math.min(draw.start[0], draw.cur[0]);
+      const y1 = Math.min(draw.start[1], draw.cur[1]);
+      const x2 = Math.max(draw.start[0], draw.cur[0]);
+      const y2 = Math.max(draw.start[1], draw.cur[1]);
+      if (e.type === 'pointerup' && (x2 - x1) >= 4 && (y2 - y1) >= 4) {
+        ensureMainHookLoaded();
+        window.dispatchEvent(new CustomEvent('cvc-review-add-box', {
+          detail: {
+            frameNo: draw.spec.frameNo,
+            cameraName: draw.cameraName,
+            errorType: draw.spec.errorType,
+            detail: draw.spec.detail,
+            bbox: [x1, y1, x2, y2],
+            autoEditNote: draw.spec.detailKind === 'text',
+          },
+        }));
+        if (opts.doubleClickEdit) unlockEdit();
+      }
+      if (bArmed && !isKeyBDown) {
+        bArmed = false;
+        syncBCreateState();
+      }
+      return;
+    }
+
+    if (activeReviewEdit && e.pointerId === activeReviewEdit.pointerId) {
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      const ed = activeReviewEdit;
+      activeReviewEdit = null;
+      if (ed.previewRect) ed.previewRect.remove();
+      if (e.type === 'pointerup' && ed.moved) {
+        window.dispatchEvent(new CustomEvent('cvc-review-update-box', {
+          detail: { frameNo: ed.frameNo, id: ed.boxId, bbox: ed.curBbox.slice() },
+        }));
+      }
+      requestAnimationFrame(() => renderReviewEditOverlays());
+      return;
+    }
+
     if (activeMarqueeDrag && e.pointerId === activeMarqueeDrag.pointerId) {
       e.stopImmediatePropagation();
       e.preventDefault();
@@ -1687,17 +2235,6 @@
         queueMicrotask(() => {
           if (opts.doubleClickEdit) unlockEdit();
         });
-      }
-    }
-
-    if (pendingEmptyUnlockCheck && e.pointerId === pendingEmptyUnlockCheck.pointerId) {
-      const { x, y } = pendingEmptyUnlockCheck;
-      pendingEmptyUnlockCheck = null;
-      if (e.type === 'pointerup' && Math.hypot(e.clientX - x, e.clientY - y) <= 5) {
-        setTimeout(() => {
-          if (!editUnlocked) return;
-          if (!hasSelectedObjectNow()) lockEdit();
-        }, 50);
       }
     }
 
@@ -1757,10 +2294,6 @@
         }
         return;
       }
-    }
-
-    if (editUnlocked && target.closest('aside ul li button')) {
-      lockEdit();
     }
 
     if (heldLabels) {
@@ -2295,11 +2828,97 @@
     window.dispatchEvent(new CustomEvent('cvc-unify-undo-request-state'));
   });
 
+  let reviewFocusToken = 0;
+
+  window.addEventListener('cvc-focus-review-bbox', (ev) => {
+    const d = (ev && ev.detail) || {};
+    const force = Boolean(d.force);
+    if (!force && !opts.smartFocus && D.readAdoFollowSetting() !== true) return;
+    const rawCam = String(d.cameraName || '').trim().toUpperCase();
+    const targetLabel = (rawCam === 'FRONT' || rawCam === 'REAR' || rawCam === 'LEFT' || rawCam === 'RIGHT')
+      ? rawCam
+      : '';
+    const bbox = d.bbox;
+    if (!targetLabel || !Array.isArray(bbox) || bbox.length < 4) return;
+    const x1 = Number(bbox[0]);
+    const y1 = Number(bbox[1]);
+    const x2 = Number(bbox[2]);
+    const y2 = Number(bbox[3]);
+    if (![x1, y1, x2, y2].every(Number.isFinite)) return;
+
+    const myTok = ++reviewFocusToken;
+    const stNow = D.readAdoState();
+    heldLabels = new Set([targetLabel]);
+    heldSeqName = stNow.sequenceName || '';
+    heldFrameText = stNow.frameText || '';
+    const maskRes = applyHiddenMask();
+    startStripObserver();
+    if (maskRes.hiddenCount > 0 && !D.isJumpLocked()) {
+      window.dispatchEvent(new Event('resize'));
+    }
+
+    const runZoom = async () => {
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      if (myTok !== reviewFocusToken) return;
+      const tile = findLoadedCameraTiles().find((t) => t.label === targetLabel);
+      if (!tile) return;
+
+      let imgW = Number(tile.imgW) || 0;
+      let imgH = Number(tile.imgH) || 0;
+      if ((imgW <= 0 || imgH <= 0) && tile.containerEl) {
+        const svg = tile.containerEl.querySelector('svg');
+        const vb = svg ? String(svg.getAttribute('viewBox') || '').trim() : '';
+        if (vb) {
+          const parts = vb.split(/[\s,]+/).map(Number);
+          if (parts.length >= 4 && parts[2] > 0 && parts[3] > 0) {
+            imgW = parts[2];
+            imgH = parts[3];
+          }
+        }
+      }
+      if (imgW <= 0 || imgH <= 0) return;
+
+      const minX = Math.min(x1, x2);
+      const maxX = Math.max(x1, x2);
+      const minY = Math.min(y1, y2);
+      const maxY = Math.max(y1, y2);
+      const cx = (minX + maxX) / 2;
+      const cy = (minY + maxY) / 2;
+      const bw = Math.max(24, maxX - minX);
+      const bh = Math.max(24, maxY - minY);
+      const scale = Math.min(5.5, Math.max(1.35, Math.min(imgW / (bw * 2.4), imgH / (bh * 2.4))));
+
+      const entry = { label: targetLabel, cx, cy, scale, imgW, imgH };
+      const res = await restoreCameraZoomViaMain([entry]);
+      if (myTok !== reviewFocusToken) return;
+      if (res && Array.isArray(res.fallbackLabels) && res.fallbackLabels.includes(targetLabel)) {
+        ensureMainHookLoaded();
+        window.dispatchEvent(new CustomEvent('cvc-sf-reset-camera-zoom'));
+        requestAnimationFrame(() => {
+          if (myTok !== reviewFocusToken) return;
+          applyCameraZoomSnapshot(entry);
+        });
+      }
+      preservedZoomActive = true;
+      preservedZoomFrameKey = currentFrameKey();
+    };
+    void runZoom();
+  });
+
+  window.addEventListener('cvc-simplify-state', (ev) => {
+    if (ev && ev.detail && ev.detail.review && typeof ev.detail.review === 'object') {
+      latestReviewState = ev.detail.review;
+      syncBCreateState();
+      renderReviewEditOverlays();
+    }
+  });
+
   setInterval(() => {
     if (document.hidden) return;
     if (opts.sizeUnifyUndo && unifyUndoState && unifyUndoState.top) {
       renderUnifyUndoUI();
     }
+    if (editUnlocked) renderReviewEditOverlays();
     repositionMarqueePill();
   }, 700);
 

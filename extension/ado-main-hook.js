@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const HOOK_VER = '1.0.31';
+  const HOOK_VER = '1.0.33';
   if (window.__CVC_ADO_MAIN_HOOK_VER__ === HOOK_VER) return;
   if (typeof window.__CVC_ADO_MAIN_HOOK_CLEANUP__ === 'function') {
     try { window.__CVC_ADO_MAIN_HOOK_CLEANUP__(); } catch {}
@@ -26,6 +26,15 @@
   let lastSimplifyEmitAt = 0;
   let cachedDsFiber = null; // { fiber, hookIndex }
   let cachedZBounds = { val: null, seqKey: '', frameIdx: -1, ts: 0 };
+  const cachedStores = { va: null, tn: null, mi: null, zw: null };
+  const DEFAULT_REVIEW_ERROR_TYPES = [
+    { name: 'missing', color: '#ef4444', detail: null },
+    { name: 'subclass error', color: '#f97316', detail: 'subclass' },
+    { name: 'fitting', color: '#eab308', detail: null },
+    { name: 'delete', color: '#ec4899', detail: null },
+    { name: 'sync', color: '#a855f7', detail: null },
+    { name: 'other', color: '#38bdf8', detail: 'text' },
+  ];
 
   const RAW_TEXT_CACHE_LIMIT = 400;
   const UNIFY_UNDO_STACK_LIMIT = 10;
@@ -1367,6 +1376,222 @@
     };
   }
 
+  function isZustandStoreApi(obj) {
+    return Boolean(
+      obj &&
+      (typeof obj === 'object' || typeof obj === 'function') &&
+      typeof obj.getState === 'function' &&
+      typeof obj.setState === 'function' &&
+      typeof obj.subscribe === 'function'
+    );
+  }
+
+  function extractZustandStoreFromFiber(fib, predicate) {
+    if (!fib) return null;
+    let h = fib.memoizedState;
+    for (let i = 0; h && i < 250; i++, h = h.next) {
+      const ms = h.memoizedState;
+      const cands = [ms];
+      if (Array.isArray(ms) && ms.length > 1 && Array.isArray(ms[1])) cands.push(ms[1][0]);
+      if (ms && typeof ms === 'object' && Array.isArray(ms.deps)) cands.push(ms.deps[0]);
+      if (h.queue && typeof h.queue === 'object' && h.queue.store) cands.push(h.queue.store);
+      for (const c of cands) {
+        if (!isZustandStoreApi(c)) continue;
+        try {
+          if (predicate(c.getState())) return c;
+        } catch {
+          // ignore transient state predicate errors
+        }
+      }
+    }
+    return null;
+  }
+
+  function subscribeStoreForSimplify(storeApi) {
+    if (!storeApi || storeApi.__cvcSimplifySub) return;
+    storeApi.__cvcSimplifySub = true;
+    try {
+      storeApi.subscribe(() => scheduleEmitSimplifyState());
+    } catch {
+      // ignore subscription failures
+    }
+  }
+
+  function findZustandStoreApi(cacheKey, startFibers, predicate) {
+    const cached = cachedStores[cacheKey];
+    if (cached) {
+      try {
+        if (predicate(cached.getState())) return cached;
+      } catch {
+        // stale cache
+      }
+      cachedStores[cacheKey] = null;
+    }
+
+    const roots = [];
+    for (const f of startFibers || []) {
+      if (f) roots.push(f);
+    }
+
+    // 1. Walk ancestors from each starting fiber
+    const seen = new Set();
+    for (const start of roots) {
+      let fib = start;
+      for (let up = 0; fib && up < 16; up++, fib = fib.return) {
+        if (seen.has(fib)) continue;
+        seen.add(fib);
+        const hit =
+          extractZustandStoreFromFiber(fib, predicate) ||
+          (fib.alternate ? extractZustandStoreFromFiber(fib.alternate, predicate) : null);
+        if (hit) {
+          cachedStores[cacheKey] = hit;
+          subscribeStoreForSimplify(hit);
+          return hit;
+        }
+      }
+    }
+
+    // 2. Bounded BFS downward from starting fibers
+    const queue = roots.slice();
+    let visited = 0;
+    while (queue.length > 0 && visited < 80) {
+      const node = queue.shift();
+      if (!node || seen.has(node)) continue;
+      seen.add(node);
+      visited += 1;
+      const hit =
+        extractZustandStoreFromFiber(node, predicate) ||
+        (node.alternate ? extractZustandStoreFromFiber(node.alternate, predicate) : null);
+      if (hit) {
+        cachedStores[cacheKey] = hit;
+        subscribeStoreForSimplify(hit);
+        return hit;
+      }
+      if (node.child) queue.push(node.child);
+      if (node.sibling) queue.push(node.sibling);
+    }
+
+    return null;
+  }
+
+  function collectReviewStartFibers() {
+    const fibers = [];
+    try {
+      const svgs = document.querySelectorAll('main div.touch-none.overflow-hidden svg');
+      for (const svg of svgs) {
+        const fib = getReactFiber(svg);
+        if (fib) fibers.push(fib);
+        const gEl = svg.querySelector('g');
+        if (gEl) {
+          const gf = getReactFiber(gEl);
+          if (gf) fibers.push(gf);
+        }
+      }
+    } catch {
+      // ignore selector errors
+    }
+    const tb = findSubToolbarFiber();
+    if (tb && tb.fiber) fibers.push(tb.fiber);
+    const aside = document.querySelector('aside');
+    if (aside) {
+      const af = getReactFiber(aside);
+      if (af) fibers.push(af);
+    }
+    return fibers;
+  }
+
+  function findWorkStatusStoreApi() {
+    const starts = [];
+    const tb = findSubToolbarFiber();
+    if (tb && tb.fiber) starts.push(tb.fiber);
+    const aside = document.querySelector('aside');
+    if (aside) {
+      const af = getReactFiber(aside);
+      if (af) starts.push(af);
+    }
+    return findZustandStoreApi(
+      'va',
+      starts,
+      (st) => Boolean(
+        st &&
+        typeof st === 'object' &&
+        st.worksByFile &&
+        typeof st.worksByFile === 'object' &&
+        typeof st.worksOf === 'function' &&
+        typeof st.applySaved === 'function'
+      )
+    );
+  }
+
+  function findReviewBboxStoreApi() {
+    return findZustandStoreApi(
+      'tn',
+      collectReviewStartFibers(),
+      (st) => Boolean(
+        st &&
+        typeof st === 'object' &&
+        st.byFrame &&
+        typeof st.byFrame === 'object' &&
+        typeof st.armType === 'function' &&
+        typeof st.setVisible === 'function' &&
+        typeof st.add === 'function' &&
+        typeof st.remove === 'function' &&
+        typeof st.select === 'function'
+      )
+    );
+  }
+
+  function findConfigStoreApi() {
+    return findZustandStoreApi(
+      'mi',
+      collectReviewStartFibers(),
+      (st) => Boolean(
+        st &&
+        typeof st === 'object' &&
+        Array.isArray(st.reviewErrorTypes) &&
+        Array.isArray(st.definitions)
+      )
+    );
+  }
+
+  function readWorkerRole() {
+    try {
+      const readRoleParam = (qs) => {
+        const clean = String(qs || '').startsWith('?') ? String(qs).slice(1) : String(qs || '');
+        const r = new URLSearchParams(clean).get('role');
+        return (r === 'object' || r === 'attribute' || r === 'reviewer') ? r : null;
+      };
+      const hash = window.location.hash || '';
+      const qIdx = hash.indexOf('?');
+      const fromHash = qIdx >= 0 ? readRoleParam(hash.slice(qIdx + 1)) : null;
+      const fromSearch = readRoleParam(window.location.search || '');
+      if (fromHash) return fromHash;
+      if (fromSearch) return fromSearch;
+    } catch {
+      // ignore URL parse error
+    }
+    const tb = findSubToolbarFiber();
+    const starts = tb && tb.fiber ? [tb.fiber] : [];
+    const aside = document.querySelector('aside');
+    if (aside) {
+      const af = getReactFiber(aside);
+      if (af) starts.push(af);
+    }
+    const zwApi = findZustandStoreApi(
+      'zw',
+      starts,
+      (st) => Boolean(st && typeof st === 'object' && 'role' in st && typeof st.setRole === 'function')
+    );
+    if (zwApi) {
+      try {
+        return zwApi.getState().role || null;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+
   function buildSimplifySnapshot() {
     if (!hookedEngine || hookedEngine.state === 'disposed') {
       const eng = findLidarEngine();
@@ -1439,13 +1664,42 @@
     const tb = dsFrames ? null : findSubToolbarFiber();
     const p = tb ? tb.props : null;
     const rawFrames = dsFrames || (tb ? findFramesArrayFromSubToolbar(tb.fiber) : null);
+
+    const vaApi = findWorkStatusStoreApi();
+    const tnApi = findReviewBboxStoreApi();
+    const miApi = findConfigStoreApi();
+    const vaState = vaApi ? vaApi.getState() : null;
+    const tnState = tnApi ? tnApi.getState() : null;
+    const miState = miApi ? miApi.getState() : null;
+    const worksByFile = vaState && vaState.worksByFile && typeof vaState.worksByFile === 'object' ? vaState.worksByFile : null;
+    const reviewByFrame = tnState && tnState.byFrame && typeof tnState.byFrame === 'object' ? tnState.byFrame : null;
+
     const frames = Array.isArray(rawFrames)
-      ? rawFrames.map((f, idx) => ({
-          index: idx,
-          frameNo: f.frameNo,
-          label: shortFrameLabel(f.pcd && f.pcd.fileName, f.frameNo),
-          fileName: (f.pcd && f.pcd.fileName) || '',
-        }))
+      ? rawFrames.map((f, idx) => {
+          const fileId = (f.annotation && f.annotation.fileId) || '';
+          const worksList = fileId && worksByFile && Array.isArray(worksByFile[fileId]) ? worksByFile[fileId] : [];
+          const works = { OBJECT: null, ATTRIBUTE: null, REVIEW: null };
+          for (const w of worksList) {
+            if (!w || !w.role) continue;
+            const roleKey = String(w.role).toUpperCase();
+            if (roleKey === 'OBJECT' || roleKey === 'ATTRIBUTE' || roleKey === 'REVIEW') {
+              works[roleKey] = {
+                status: String(w.status || 'NONE'),
+                worker: String(w.name || w.email || ''),
+              };
+            }
+          }
+          const revArr = reviewByFrame && Array.isArray(reviewByFrame[f.frameNo]) ? reviewByFrame[f.frameNo] : [];
+          return {
+            index: idx,
+            frameNo: f.frameNo,
+            label: shortFrameLabel(f.pcd && f.pcd.fileName, f.frameNo),
+            fileName: (f.pcd && f.pcd.fileName) || '',
+            fileId,
+            works,
+            reviewCount: revArr.length,
+          };
+        })
       : [];
 
     const seqName = (dsState && dsState.sequenceName) || (p && p.sequenceName) || readHeaderSequenceName() || '';
@@ -1457,6 +1711,53 @@
       dsState && typeof dsState.total === 'number'
         ? dsState.total
         : (p && typeof p.total === 'number' ? p.total : frames.length);
+    const currentFrameNo =
+      Array.isArray(rawFrames) && currentIndex >= 0 && rawFrames[currentIndex]
+        ? rawFrames[currentIndex].frameNo
+        : null;
+
+    const rawErrorTypes = miState && Array.isArray(miState.reviewErrorTypes) && miState.reviewErrorTypes.length > 0
+      ? miState.reviewErrorTypes
+      : DEFAULT_REVIEW_ERROR_TYPES;
+    const errorTypes = rawErrorTypes.map((et) => ({
+      name: String((et && et.name) || ''),
+      color: String((et && et.color) || '#38bdf8'),
+      detail: (et && (et.detail === 'subclass' || et.detail === 'text')) ? et.detail : null,
+    })).filter((et) => et.name);
+
+    const categories = miState && Array.isArray(miState.definitions)
+      ? miState.definitions
+          .filter((d) => d && Array.isArray(d.subclasses) && d.subclasses.length > 0)
+          .map((d) => ({
+            label: String(d.label || d.category || ''),
+            subclasses: d.subclasses.map((sc) => String(sc || '')).filter(Boolean),
+          }))
+          .filter((c) => c.label && c.subclasses.length > 0)
+      : [];
+
+    const curBoxes = currentFrameNo !== null && reviewByFrame && Array.isArray(reviewByFrame[currentFrameNo])
+      ? reviewByFrame[currentFrameNo].map((b) => ({
+          id: b.id,
+          cameraName: String(b.cameraName || '').toLowerCase(),
+          errorType: String(b.errorType || ''),
+          detail: b.detail != null ? String(b.detail) : null,
+          bbox: Array.isArray(b.bbox) ? b.bbox.slice(0, 4).map(Number) : null,
+        }))
+      : [];
+
+    const review = {
+      available: Boolean(tnApi),
+      isReviewer: readWorkerRole() === 'reviewer',
+      frameNo: currentFrameNo,
+      visible: tnState ? Boolean(tnState.visible) : true,
+      armedType: tnState ? (tnState.armedType ?? null) : null,
+      armedSubclass: tnState ? (tnState.armedSubclass ?? null) : null,
+      armedText: tnState ? String(tnState.armedText || '') : '',
+      selectedId: tnState ? (tnState.selectedId ?? null) : null,
+      errorTypes,
+      categories,
+      boxes: curBoxes,
+    };
 
     const nowMs = Date.now();
     const pcdFileName = (dsState && dsState.pcdFileName) || (p && p.pcdFileName) || '';
@@ -1498,6 +1799,7 @@
       selectedSize,
       pcdZBounds,
       nativeZFilterOn,
+      review,
     };
   }
 
@@ -1610,6 +1912,226 @@
       } catch {
         // ignore navigation error
       }
+    }
+  }, listenOpts(false));
+
+  function clearCuboidSelectionSafely() {
+    const eng = hookedEngine || findLidarEngine();
+    if (eng && eng.selectionStore && typeof eng.selectionStore.clearSelection === 'function') {
+      try { eng.selectionStore.clearSelection(); } catch {}
+    }
+  }
+
+  window.addEventListener('cvc-review-set-visible', (ev) => {
+    const d = (ev && ev.detail) || {};
+    const tnApi = findReviewBboxStoreApi();
+    if (!tnApi) return;
+    try {
+      tnApi.getState().setVisible(Boolean(d.visible));
+      scheduleEmitSimplifyState();
+    } catch {
+      // ignore review error
+    }
+  }, listenOpts(false));
+
+  window.addEventListener('cvc-review-arm-type', (ev) => {
+    const d = (ev && ev.detail) || {};
+    const tnApi = findReviewBboxStoreApi();
+    if (!tnApi || !d.errorType) return;
+    try {
+      const cur = tnApi.getState();
+      if (cur.armedType !== d.errorType) {
+        clearCuboidSelectionSafely();
+      }
+      cur.armType(String(d.errorType));
+      scheduleEmitSimplifyState();
+    } catch {
+      // ignore review error
+    }
+  }, listenOpts(false));
+
+  window.addEventListener('cvc-review-set-subclass', (ev) => {
+    const d = (ev && ev.detail) || {};
+    const tnApi = findReviewBboxStoreApi();
+    if (!tnApi) return;
+    try {
+      tnApi.getState().setArmedSubclass(d.subclass ? String(d.subclass) : null);
+      scheduleEmitSimplifyState();
+    } catch {
+      // ignore review error
+    }
+  }, listenOpts(false));
+
+  window.addEventListener('cvc-review-set-text', (ev) => {
+    const d = (ev && ev.detail) || {};
+    const tnApi = findReviewBboxStoreApi();
+    if (!tnApi) return;
+    try {
+      tnApi.getState().setArmedText(String(d.text || '').slice(0, 100));
+      scheduleEmitSimplifyState();
+    } catch {
+      // ignore review error
+    }
+  }, listenOpts(false));
+
+  window.addEventListener('cvc-review-disarm', () => {
+    const tnApi = findReviewBboxStoreApi();
+    if (!tnApi) return;
+    try {
+      tnApi.getState().disarm();
+      scheduleEmitSimplifyState();
+    } catch {
+      // ignore review error
+    }
+  }, listenOpts(false));
+
+  window.addEventListener('cvc-review-select', (ev) => {
+    const d = (ev && ev.detail) || {};
+    const tnApi = findReviewBboxStoreApi();
+    if (!tnApi) return;
+    try {
+      const nextId = d.id != null ? String(d.id) : null;
+      const st = tnApi.getState();
+      if (nextId !== null) clearCuboidSelectionSafely();
+      st.select(nextId);
+      if (nextId !== null && typeof st.claimDeleteKey === 'function') {
+        st.claimDeleteKey();
+      }
+      scheduleEmitSimplifyState();
+    } catch {
+      // ignore review error
+    }
+  }, listenOpts(false));
+
+  window.addEventListener('cvc-review-add-box', (ev) => {
+    const d = (ev && ev.detail) || {};
+    const tnApi = findReviewBboxStoreApi();
+    if (!tnApi || d.frameNo == null || !d.cameraName || !d.errorType) return;
+    const rawBbox = d.bbox;
+    if (!Array.isArray(rawBbox) || rawBbox.length < 4) return;
+    const bbox = rawBbox.slice(0, 4).map(Number);
+    if (!bbox.every(Number.isFinite)) return;
+    if ((bbox[2] - bbox[0]) < 4 || (bbox[3] - bbox[1]) < 4) return;
+    const camName = String(d.cameraName).toLowerCase();
+    const errType = String(d.errorType);
+    const rawDetail = d.detail != null ? String(d.detail).trim().slice(0, 100) : '';
+    const detail = rawDetail === '' ? null : rawDetail;
+    try {
+      clearCuboidSelectionSafely();
+      const st = tnApi.getState();
+      const newId = st.add(d.frameNo, {
+        cameraName: camName,
+        errorType: errType,
+        detail,
+        bbox,
+      });
+      if (newId != null) st.select(newId);
+      if (typeof st.claimDeleteKey === 'function') st.claimDeleteKey();
+      window.dispatchEvent(new CustomEvent('cvc-review-box-created', {
+        detail: {
+          id: newId,
+          frameNo: d.frameNo,
+          cameraName: camName,
+          errorType: errType,
+          autoEditNote: Boolean(d.autoEditNote),
+        },
+      }));
+      scheduleEmitSimplifyState();
+    } catch {
+      // ignore review add error
+    }
+  }, listenOpts(false));
+
+  window.addEventListener('cvc-review-remove', (ev) => {
+    const d = (ev && ev.detail) || {};
+    const tnApi = findReviewBboxStoreApi();
+    if (!tnApi || d.frameNo == null || d.id == null) return;
+    try {
+      tnApi.getState().remove(d.frameNo, String(d.id));
+      scheduleEmitSimplifyState();
+    } catch {
+      // ignore review error
+    }
+  }, listenOpts(false));
+
+  window.addEventListener('cvc-review-update-box', (ev) => {
+    const d = (ev && ev.detail) || {};
+    const tnApi = findReviewBboxStoreApi();
+    if (!tnApi || d.frameNo == null || d.id == null) return;
+    const targetId = String(d.id);
+    const frameNo = d.frameNo;
+    const hasDetail = Object.prototype.hasOwnProperty.call(d, 'detail');
+    const rawDetail = hasDetail && d.detail != null ? String(d.detail).trim().slice(0, 100) : '';
+    const nextDetail = rawDetail === '' ? null : rawDetail;
+    const nextType = d.errorType ? String(d.errorType) : null;
+    const hasBbox = Array.isArray(d.bbox) && d.bbox.length >= 4 && d.bbox.slice(0, 4).every((n) => Number.isFinite(Number(n)));
+    const nextBbox = hasBbox ? d.bbox.slice(0, 4).map(Number) : null;
+    if (!hasDetail && !nextType && !hasBbox) return;
+    try {
+      tnApi.setState((prev) => {
+        const list = prev && prev.byFrame && prev.byFrame[frameNo];
+        if (!Array.isArray(list)) return prev;
+        const nextList = list.map((b) => {
+          if (!b || String(b.id) !== targetId) return b;
+          const patch = {};
+          if (nextType) patch.errorType = nextType;
+          if (hasDetail) patch.detail = nextDetail;
+          if (hasBbox) patch.bbox = nextBbox;
+          return { ...b, ...patch };
+        });
+        return { byFrame: { ...prev.byFrame, [frameNo]: nextList } };
+      });
+      scheduleEmitSimplifyState();
+    } catch {
+      try {
+        const st = tnApi.getState();
+        const list = st && st.byFrame && st.byFrame[frameNo];
+        const orig = Array.isArray(list) ? list.find((b) => b && String(b.id) === targetId) : null;
+        if (orig) {
+          st.remove(frameNo, orig.id);
+          const newId = st.add(frameNo, {
+            cameraName: orig.cameraName,
+            errorType: nextType || orig.errorType,
+            detail: hasDetail ? nextDetail : (orig.detail ?? null),
+            bbox: hasBbox ? nextBbox : orig.bbox,
+          });
+          if (newId != null) st.select(newId);
+          if (typeof st.claimDeleteKey === 'function') st.claimDeleteKey();
+          scheduleEmitSimplifyState();
+        }
+      } catch {
+        // ignore fallback update error
+      }
+    }
+  }, listenOpts(false));
+
+  window.addEventListener('cvc-select-camera-2d-bbox', (ev) => {
+    const d = (ev && ev.detail) || {};
+    const cx = Number(d.clientX);
+    const cy = Number(d.clientY);
+    if (!Number.isFinite(cx) || !Number.isFinite(cy)) return;
+    const eng = hookedEngine || findLidarEngine();
+    if (!eng || !eng.annotationStore || !eng.selectionStore) return;
+    try {
+      const el = document.elementFromPoint(cx, cy);
+      if (!el) return;
+      let fib = getReactFiber(el);
+      let tid = null;
+      for (let hop = 0; fib && hop < 6; hop++, fib = fib.return) {
+        if (fib.key != null && /^\d+$/.test(String(fib.key))) {
+          tid = Number(fib.key);
+          break;
+        }
+      }
+      if (!Number.isInteger(tid)) return;
+      const all = typeof eng.annotationStore.getAll === 'function' ? eng.annotationStore.getAll() : [];
+      const hit = Array.isArray(all) ? all.find((item) => item && item.meta && item.meta.tracking_id === tid) : null;
+      if (hit && hit.id != null) {
+        eng.selectionStore.select(hit.id);
+        scheduleEmitSimplifyState();
+      }
+    } catch {
+      // ignore 2D bbox select error
     }
   }, listenOpts(false));
 

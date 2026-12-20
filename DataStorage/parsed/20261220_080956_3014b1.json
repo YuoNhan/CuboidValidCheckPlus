@@ -4005,6 +4005,781 @@
     "vendor": "Pixeltag"
   },
   {
+    "task": "Cuboid_D1287",
+    "package_id": "521b57f9-ab68-4caa-b4cb-651dc4618508",
+    "vendor": "Tektra"
+  },
+  {
+    "task": "Cuboid_D1288",
+    "package_id": "ac7edbe7-2bbd-4642-b369-41ef26bdfc30",
+    "vendor": "Tektra"
+  },
+  {
+    "task": "Cuboid_D1289",
+    "package_id": "4402d49c-93f5-46cb-a94d-eb8b65fef389",
+    "vendor": "Tektra"
+  },
+  {
+    "task": "Cuboid_D1290",
+    "package_id": "ee9376ae-1d35-4647-b561-438397c20dde",
+    "vendor": "Tektra"
+  },
+  {
+    "task": "Cuboid_D1291",
+    "package_id": "658788b4-ec89-42cf-8fc9-fd8bebc9b6d4",
+    "vendor": "Tektra"
+  },
+  {
+    "task": "Cuboid_D1292",
+    "package_id": "59d3dc57-ccf8-4c18-a7a4-09358f3744bd",
+    "vendor": "Herba"
+  },
+  {
+    "task": "Cuboid_D1293",
+    "package_id": "a3ea417e-228f-4dbd-94be-dbbd070b35ab",
+    "vendor": "Herba"
+  },
+  {
+    "task": "Cuboid_D1294",
+    "package_id": "5030ea86-eeae-430b-8009-40b630e9ecb2",
+    "vendor": "Herba"
+  },
+  {
+    "task": "Cuboid_D1301",
+    "package_id": "73d9b492-dc1c-408e-9575-4647b2449968",
+    "vendor": "Herba"
+  },
+  {
+    "task": "Cuboid_D1302",
+    "package_id": "aeed179a-032f-418a-89bb-9572fe37f3bd",
+    "vendor": "Herba"
+  },
+  {
+    "task": "Cuboid_D1303",
+    "package_id": "ec458c26-654b-4159-8f34-6c51205b2a42",
+    "vendor": "Herba"
+  },
+  {
+    "task": "Cuboid_D1304",
+    "package_id": "fa5debc2-18c8-4295-8940-021b4f858493",
+    "vendor": "Herba"
+  },
+  {
+    "task": "Cuboid_D1305",
+    "package_id": "74eb359a-91b9-4d27-a2f3-017ecdc29a3e",
+    "vendor": "Herba"
+  },
+  {
+    "task": "Cuboid_D1306",
+    "package_id": "592b2ba7-b260-4b43-8713-d2c54b816080",
+    "vendor": "Nexter"
+  },
+  {
+    "task": "Cuboid_D1307",
+    "package_id": "5b221682-bf3c-4ed0-9686-2b155c1771db",
+    "vendor": "Nexter"
+  },
+  {
+    "task": "Cuboid_D1308",
+    "package_id": "700fd287-e0ee-4467-ae37-32fb4951f805",
+    "vendor": "Nexter"
+  },
+  {
+    "task": "Cuboid_D1309",
+    "package_id": "1ce0827a-d7af-4ffb-8798-89919595fd87",
+    "vendor": "Nexter"
+  },
+  {
+    "task": "Cuboid_D1310",
+    "package_id": "f28757fd-8668-4164-a5db-2cc74a713021",
+    "vendor": "Nexter"
+  },
+  {
+    "task": "Cuboid_D1311",
+    "package_id": "881e7a55-a90a-4e5a-8b7e-f2330702a935",
+    "vendor": "Nexter"
+  },
+  {
+    "task": "Cuboid_D1312",
+    "package_id": "70e46ce2-2693-42a0-9cb2-d63f14f52ff6",
+    "vendor": "Nexter"
+  },
+  {
+    "task": "Cuboid_D1313",
+    "package_id": "6298a67c-ff24-4e41-8a66-bb9eb1a24015",
+    "vendor": "Viettin"
+  },
+  {
+    "task": "Cuboid_D1314",
+    "package_id": "b16a4ff2-647d-4b39-9f9f-0e0fba2d43d1",
+    "vendor": "Viettin"
+  },
+  {
+    "task": "Cuboid_D1315",
+    "package_id": "8d7815f8-12cf-4f07-a0c1-fd420774d560",
+    "vendor": "Viettin"
+  },
+  {
+    "task": "Cuboid_D1316",
+    "package_id": "c3e25c64-c9db-4ff3-b97c-6d9047ec9ca8",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1317",
+    "package_id": "484f521c-abd2-45c8-beaf-5800e0660f45",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1318",
+    "package_id": "5d713f5c-a14b-4841-a5cd-4451d6d57961",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1319",
+    "package_id": "c8dabba1-63a4-4c1a-b816-9a65340b40a5",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1320",
+    "package_id": "60519955-50ec-4683-8aec-c4545c78cd95",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1321",
+    "package_id": "460da5e5-4f37-4d8e-8a12-dd10d4a82ff5",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1322",
+    "package_id": "e71febca-86fc-4192-b4ae-02f7d698479d",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1323",
+    "package_id": "b83ed4a9-d0a7-4016-972b-94173f7b4456",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1324",
+    "package_id": "e91d9dfa-ba71-46cc-9edc-2ebb50703c09",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1325",
+    "package_id": "a77ded38-4abc-4ff3-88d4-b0163e971bce",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1326",
+    "package_id": "3ab5dd18-078f-49df-8712-664c5fc9d36f",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1327",
+    "package_id": "39c3b760-a2fb-4d06-b778-174998fbe0dd",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1328",
+    "package_id": "289a7761-ff8c-48ef-b1a7-4a06ead2c09f",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1329",
+    "package_id": "df33bfd9-2ed8-49d3-b99e-22ae71315ae5",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1330",
+    "package_id": "218daa4d-7c0b-4aa9-81c8-d89653848608",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1331",
+    "package_id": "6bb8ad67-3bc6-4f09-a423-5233db388a06",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1332",
+    "package_id": "45676fa5-d7b2-4d88-b229-967b27b85eee",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1333",
+    "package_id": "e12420d8-9da3-4d37-b464-ed781384e83a",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1334",
+    "package_id": "2a9598e9-1c52-44e4-a6f0-85a766d004b9",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1335",
+    "package_id": "b016c394-46ff-409d-9796-cef9c2752a52",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1336",
+    "package_id": "abfacb07-abe3-4b58-8439-1a478acc345e",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1337",
+    "package_id": "c5b100ce-bc66-4e1d-8391-25d059c32acb",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1338",
+    "package_id": "8bbe648e-24e7-4ee4-80a6-1fa9fea312cb",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1339",
+    "package_id": "4e82d70b-297d-4687-93d8-15ae09f46b42",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1340",
+    "package_id": "94acdd48-112b-4024-acc3-cf9a7def7159",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1341",
+    "package_id": "13104470-4fa1-4efe-ae78-2b2b59e820bb",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1342",
+    "package_id": "60adfc47-3be0-47ce-a302-e6579e072ff6",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1343",
+    "package_id": "b5bf7235-0ba1-49cd-a213-5832c6bc1b18",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1344",
+    "package_id": "9951a776-37c3-46c1-b110-9c98612c8222",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1345",
+    "package_id": "9eb2af4b-ec57-4d7e-ba12-5b72ab636b56",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1346",
+    "package_id": "71d4c4de-c3fe-4fe5-9ba8-3e3833fdc19e",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1347",
+    "package_id": "d1296bcd-58d4-49a2-b9a7-d724b2376923",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1348",
+    "package_id": "89d911fd-25b6-42af-95cb-1f572d04e04e",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1349",
+    "package_id": "1366a570-84d0-4fd9-a967-272ef7e0e29e",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1350",
+    "package_id": "4afd7291-2a7b-4f59-83e1-ab3bb72b298b",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1351",
+    "package_id": "8d4e0521-4185-4a23-946a-96b09a328817",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1352",
+    "package_id": "50ead6a6-82c4-4b9b-9ffd-bf3ee8979f0c",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1353",
+    "package_id": "681082a1-e715-4252-9b70-a42fa12051bd",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1354",
+    "package_id": "4bccd004-519b-4ee6-a4d9-177cc5536a1d",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1355",
+    "package_id": "17a8b611-0266-4858-8519-aed28c7c54dc",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1356",
+    "package_id": "be7e3bdd-f721-4ae6-8209-b06c567d5b66",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1357",
+    "package_id": "3fced7ba-ff0b-43e4-9d4c-b77a9e1469af",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1358",
+    "package_id": "f513a526-49d2-4761-b6ad-09b8c493813f",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1359",
+    "package_id": "07901063-b449-4938-9e65-c0701ba8ae0d",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1360",
+    "package_id": "7193d75c-882b-4c70-a3d8-f1d38d8823e4",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1361",
+    "package_id": "2951f4c2-d7eb-4ed6-9317-c7d13edf8cc6",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1362",
+    "package_id": "14978352-ebb8-497b-a051-a45698238b73",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1363",
+    "package_id": "342955fb-c7c1-4901-b623-39aafa7d6595",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1364",
+    "package_id": "33f1a8c5-7182-4c76-bd9a-8ad0b42131db",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1365",
+    "package_id": "c7739561-dd7f-4d3d-af2e-36dd7caf65c0",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1366",
+    "package_id": "8838af54-bdbb-460c-885b-fda6b46658a4",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1367",
+    "package_id": "64aa491d-dd8d-4d05-a41f-162e210f1ba3",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1394",
+    "package_id": "5231fa33-c1ce-4696-8240-eab3790ff7c8",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1395",
+    "package_id": "c539ccf3-715e-4949-afce-7d851b3ac05a",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1396",
+    "package_id": "70c8f071-a794-4809-8665-7c82e5127b80",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1397",
+    "package_id": "9cb65f28-91f7-4598-b395-4fa915243094",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1398",
+    "package_id": "41fad708-d5a5-4a9c-aa08-a7cb65e10ad2",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1399",
+    "package_id": "0a5503f8-3d5b-450a-9fdc-6517776d593d",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1400",
+    "package_id": "e58f1eb9-029c-4be0-b148-58a5d7b76043",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1401",
+    "package_id": "e7acc596-d2e4-4ae4-a958-7c2135de79bd",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1409",
+    "package_id": "516ed1d4-67ec-42bd-9d17-9836cbc46107",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1410",
+    "package_id": "f59d91b4-8200-4586-bb6c-ea9d7a41b2ca",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1411",
+    "package_id": "0bc91dee-4f49-4648-ad13-53417f7957d1",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1412",
+    "package_id": "29bb8f6c-8035-4ea7-b545-93a733dff77e",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1413",
+    "package_id": "4618ca33-f994-40c1-b2b1-6b23e43fd510",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1414",
+    "package_id": "63ba2177-8bb5-4a88-80f6-1c354246f965",
+    "vendor": "Nexter"
+  },
+  {
+    "task": "Cuboid_D1415",
+    "package_id": "45386ac5-d43e-4922-9640-988df396b7be",
+    "vendor": "Nexter"
+  },
+  {
+    "task": "Cuboid_D1416",
+    "package_id": "a6df6b83-108e-49cc-86f5-579d1b81798b",
+    "vendor": "Nexter"
+  },
+  {
+    "task": "Cuboid_D1417",
+    "package_id": "85a6e9cb-33e0-4f0f-80a4-dfc5b477f2a5",
+    "vendor": "Nexter"
+  },
+  {
+    "task": "Cuboid_D1418",
+    "package_id": "bc730ede-f9c1-4789-92c5-985588aea049",
+    "vendor": "Nexter"
+  },
+  {
+    "task": "Cuboid_D1432",
+    "package_id": "6fead127-ed96-4745-a0ce-84760723acb1",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1433",
+    "package_id": "2a71aacf-4284-496f-94fb-dec29644d291",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1434",
+    "package_id": "ea4cb2ce-efae-463b-8f7f-bac0183ca17b",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1435",
+    "package_id": "651ea89c-2a8f-4395-baef-2a50a45aa507",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1436",
+    "package_id": "6f09c5a5-ad8c-4d5e-ba1c-712199cadce4",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1437",
+    "package_id": "2b38d811-21d8-4ab2-9602-9edf449ab0cd",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1438",
+    "package_id": "9f110da2-aab9-449e-b220-237ba6399c1c",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1439",
+    "package_id": "fcd88c09-5efa-4030-8044-0861290fdb33",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1440",
+    "package_id": "096735a9-5b59-47a1-a894-db21052542b0",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1441",
+    "package_id": "7bba6cfb-7eed-4331-9eff-686402575149",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1442",
+    "package_id": "e87a0b0e-d648-4e89-b3b2-9004801fd968",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1443",
+    "package_id": "018d97a5-55ba-4b51-8a6d-42bd84a10986",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1444",
+    "package_id": "ce541184-48bb-46db-8889-3d12866a6393",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1445",
+    "package_id": "a26bcfe6-bf51-402d-ba2a-5aceceb3fb93",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1446",
+    "package_id": "fb403efe-9fa8-41c8-b786-e9c916eec65b",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1447",
+    "package_id": "2b5910d5-ba10-4316-9e6c-7de4b2536854",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1448",
+    "package_id": "255281f5-b21a-4f19-8087-0aa93c84467a",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1449",
+    "package_id": "63ba9d7e-9b06-4a09-acd8-ceba540156d0",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1450",
+    "package_id": "f345bd4e-d7fc-40c3-9dd2-236a0f0a2844",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1451",
+    "package_id": "1ed75f05-de82-403c-a46b-4e632eed703d",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1452",
+    "package_id": "c54ef4f4-6835-47ef-915b-bb0d9db09b03",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1453",
+    "package_id": "bb86f9fb-a95d-4f2e-a4ed-34f1a634e604",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1454",
+    "package_id": "bb5062e7-fc53-4367-9186-4d81ef035492",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1455",
+    "package_id": "f94852eb-6292-4ac7-8574-c643e501bc81",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1456",
+    "package_id": "003f0d8f-5cec-48d9-9c5c-c427849e79ba",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1457",
+    "package_id": "c763af51-3926-4d95-9cac-7138725bdcac",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1458",
+    "package_id": "55dca79b-45e3-483e-9775-b6f6b6fe0680",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1459",
+    "package_id": "493a4c7c-41a5-46bc-951b-c7f9c302df0b",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1460",
+    "package_id": "bf93871a-cf00-4fd5-95b7-e37f7807bca1",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1475",
+    "package_id": "3918bab8-ca2a-40e9-8175-5cc6102920e7",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1476",
+    "package_id": "247f52ee-3647-4eac-b1bb-199021ebbb97",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1477",
+    "package_id": "18d691b5-7b4d-4636-9f15-5ab57962b34e",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1478",
+    "package_id": "0db6d8c8-64e1-4b84-b7ac-1fbe0f70e654",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1479",
+    "package_id": "20907850-f8cc-44c6-8b45-73e9e32fe68f",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1480",
+    "package_id": "c922ec15-f674-4a5a-9d7d-bb10a8fb2505",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1481",
+    "package_id": "cfc21247-51c6-4671-bfc8-3a4b4098dae0",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1482",
+    "package_id": "992a945d-6ee0-4f77-8e11-b859f2212284",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1483",
+    "package_id": "6ccc413f-85b8-4d24-9942-97df4653b764",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1484",
+    "package_id": "0c00b707-d7c9-4bc5-a9a6-e42911cee0b1",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1485",
+    "package_id": "b63e46c2-691f-4158-be62-312cecc38f1d",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1486",
+    "package_id": "b2ddcf84-0f4a-4b07-9437-96e253a83daa",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1487",
+    "package_id": "8d3f0152-0b7b-427f-a620-fea57b7d56a5",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1488",
+    "package_id": "ab83dc1d-e882-47c2-9495-908764e5ac55",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1489",
+    "package_id": "26b2f3b5-d04a-44c2-a40e-ab7f24f03c82",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1490",
+    "package_id": "ba664f32-ebf9-479f-8bb8-c2e8b665b23e",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1491",
+    "package_id": "12c57f47-5b89-4e98-a25b-26eb283519c8",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1492",
+    "package_id": "05501d79-29b2-4afd-b053-4b68711f8d7a",
+    "vendor": "Pixeltag"
+  },
+  {
+    "task": "Cuboid_D1493",
+    "package_id": "fcb15296-b18f-4830-9a5b-596aead2607a",
+    "vendor": "Nexter"
+  },
+  {
+    "task": "Cuboid_D1494",
+    "package_id": "521e698e-116e-49ec-82cc-f39557489d5e",
+    "vendor": "Nexter"
+  },
+  {
+    "task": "Cuboid_D1495",
+    "package_id": "ae9b3f2d-4960-4c4e-905a-a7b979cd825c",
+    "vendor": "Nexter"
+  },
+  {
+    "task": "Cuboid_D1496",
+    "package_id": "b278f929-282a-45c1-8e99-db82e3e56ba0",
+    "vendor": "Nexter"
+  },
+  {
+    "task": "Cuboid_D1497",
+    "package_id": "01a0d474-6e11-461d-a9fc-a3f7de5e9c74",
+    "vendor": "Nexter"
+  },
+  {
+    "task": "Cuboid_D1498",
+    "package_id": "2d2e6270-a678-4d90-a44f-73db5aea9605",
+    "vendor": "Nexter"
+  },
+  {
+    "task": "Cuboid_D1499",
+    "package_id": "d6515a72-03bb-4bcd-85d0-fb610aaebdbd",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1500",
+    "package_id": "ac0ec8db-0784-47d1-8f2f-9c436b2792ae",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1501",
+    "package_id": "255c6ee8-daab-4121-ac63-b96861588535",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1502",
+    "package_id": "aed89181-028e-4375-91a5-febef595d340",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1503",
+    "package_id": "263d3c89-3892-4580-adf3-98e377e94646",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1504",
+    "package_id": "ecbb967a-7c79-4561-8b7f-92c3aa84637f",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1505",
+    "package_id": "3355e591-8e87-4a25-9346-9db32cd8d3c0",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1506",
+    "package_id": "3b8bd80d-a696-40df-ae62-3bcf597e1678",
+    "vendor": "SNA"
+  },
+  {
+    "task": "Cuboid_D1507",
+    "package_id": "0e381fed-b508-44cd-bec3-01710e3778a7",
+    "vendor": "SNA"
+  },
+  {
     "task": "D_20260909_gn7_001",
     "package_id": "8292a80f-0df7-4187-89b8-eaaf1146874b",
     "vendor": "SNA"

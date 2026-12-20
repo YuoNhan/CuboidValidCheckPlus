@@ -277,7 +277,7 @@
   document.addEventListener('DOMContentLoaded', () => {
     const verEl = $('extVersionLbl');
     if (verEl && chrome.runtime && chrome.runtime.getManifest) {
-      verEl.textContent = `v${chrome.runtime.getManifest().version || '1.0.31'}`;
+      verEl.textContent = `v${chrome.runtime.getManifest().version || '1.0.33'}`;
     }
 
     wireAccordions();

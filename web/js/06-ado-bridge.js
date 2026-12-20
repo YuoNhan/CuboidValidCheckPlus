@@ -87,27 +87,50 @@ function buildAppliedFrameFiltersPayload() {
     Object.keys(modernStateBySeq).forEach(function (k) { addSeqKey(k, false); });
   }
 
+  var emptyByLow = Object.create(null);
+  if (typeof lastData === 'object' && lastData && lastData.cuboid && Array.isArray(lastData.cuboid.rows)) {
+    for (var ri = 0; ri < lastData.cuboid.rows.length; ri++) {
+      var row = lastData.cuboid.rows[ri];
+      if (!row || String(row.error_type || '').trim().toLowerCase() !== 'empty_json') continue;
+      var rSeq = String(row.sequence || '').trim();
+      var rFrame = parseInt(row.set_num, 10);
+      if (!rSeq || !isFinite(rFrame) || rFrame <= 0) continue;
+      var rLow = rSeq.toLowerCase();
+      if (!emptyByLow[rLow]) emptyByLow[rLow] = Object.create(null);
+      emptyByLow[rLow][rFrame] = true;
+      addSeqKey(rSeq, false);
+    }
+  }
+
   var nowTs = Date.now();
   Object.keys(seen).forEach(function (low) {
     var origName = seen[low];
     var entry = (typeof modernStateBySeq === 'object' && modernStateBySeq && modernStateBySeq[origName]) || stateByLow[low] || null;
     var gf = entry && entry.globalFilter;
     var appliedText = gf && typeof gf.appliedText === 'string' ? gf.appliedText.trim() : '';
-    if (!appliedText) return;
+    var emptyMap = emptyByLow[low];
+    var emptyFrames = emptyMap
+      ? Object.keys(emptyMap).map(function (n) { return parseInt(n, 10); }).filter(function (n) { return isFinite(n) && n > 0; }).sort(function (a, b) { return a - b; })
+      : [];
+    if (!appliedText && emptyFrames.length === 0) return;
 
-    var info = typeof computeCheckFramesForExpr === 'function'
-      ? computeCheckFramesForExpr(origName, appliedText)
-      : { totalFrames: 0, checkNums: [] };
-    var totalFrames = Number(info.totalFrames) || 0;
-    var checkNums = Array.isArray(info.checkNums) ? info.checkNums : [];
-    var checkSet = Object.create(null);
-    for (var c = 0; c < checkNums.length; c++) {
-      checkSet[checkNums[c]] = true;
-    }
+    var totalFrames = 0;
+    var checkNums = [];
     var excludedNums = [];
-    if (totalFrames > 0) {
-      for (var f = 1; f <= totalFrames; f++) {
-        if (!checkSet[f]) excludedNums.push(f);
+    if (appliedText) {
+      var info = typeof computeCheckFramesForExpr === 'function'
+        ? computeCheckFramesForExpr(origName, appliedText)
+        : { totalFrames: 0, checkNums: [] };
+      totalFrames = Number(info.totalFrames) || 0;
+      checkNums = Array.isArray(info.checkNums) ? info.checkNums : [];
+      var checkSet = Object.create(null);
+      for (var c = 0; c < checkNums.length; c++) {
+        checkSet[checkNums[c]] = true;
+      }
+      if (totalFrames > 0) {
+        for (var f = 1; f <= totalFrames; f++) {
+          if (!checkSet[f]) excludedNums.push(f);
+        }
       }
     }
     var storedTs = (gf && typeof gf.updatedAt === 'number' && !isNaN(gf.updatedAt)) ? gf.updatedAt : 0;
@@ -117,6 +140,7 @@ function buildAppliedFrameFiltersPayload() {
       totalFrames: totalFrames,
       checkNums: checkNums,
       excludedNums: excludedNums,
+      emptyFrames: emptyFrames,
       updatedAt: activeSeen[low] ? Math.max(nowTs, storedTs) : storedTs,
     };
   });

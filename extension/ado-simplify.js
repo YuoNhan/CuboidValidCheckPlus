@@ -53,6 +53,10 @@
   let searchDropdownOpen = false;
   let frameMenuOpen = false;
   let frameFilterQuery = '';
+  let frameFilterChip = 'all'; // 'all' | 'rejected' | 'marked' | 'empty' | 'active'
+  let reviewDrawerOpen = false;
+  let editingReviewBoxId = null;
+  let lastReviewSig = '';
   let lastCatOptsSig = '';
   let lastSubOptsSig = '';
   let lastCamStructSig = '';
@@ -751,11 +755,11 @@
       .cvc-se-nav-bar {
         display: inline-flex;
         align-items: center;
-        height: 26px;
+        height: 30px;
         padding: 0;
-        border-radius: 6px;
-        border: 1px solid #1e293b;
-        background: rgba(2, 6, 23, 0.72);
+        border-radius: 7px;
+        border: 1px solid #334155;
+        background: rgba(2, 6, 23, 0.88);
         color: #e2e8f0;
         overflow: hidden;
         box-sizing: border-box;
@@ -763,19 +767,23 @@
         transition: border-color 0.14s ease, background-color 0.14s ease;
       }
       .cvc-se-nav-bar:hover {
-        border-color: #334155;
+        border-color: #475569;
       }
       .cvc-se-nav-bar.is-open {
-        border-color: rgba(56, 189, 248, 0.55);
-        background: rgba(2, 6, 23, 0.92);
+        border-color: rgba(56, 189, 248, 0.65);
+        background: rgba(2, 6, 23, 0.96);
       }
       .cvc-se-nav-bar.is-current-filtered {
         border-color: rgba(245, 158, 11, 0.65);
         background: rgba(69, 26, 3, 0.42);
       }
+      .cvc-se-nav-bar.is-current-empty {
+        border-color: rgba(244, 63, 94, 0.68);
+        background: rgba(76, 5, 25, 0.42);
+      }
       .cvc-se-fstep {
-        width: 24px;
-        height: 24px;
+        width: 28px;
+        height: 28px;
         padding: 0;
         border: 0;
         border-radius: 0;
@@ -803,23 +811,49 @@
         cursor: not-allowed;
       }
       .cvc-se-ftrigger {
-        height: 24px;
+        height: 28px;
         display: inline-flex;
         align-items: center;
-        gap: 6px;
-        padding: 0 8px;
+        gap: 7px;
+        padding: 0 10px;
         border: 0;
         border-radius: 0;
         background: transparent;
         color: #e2e8f0;
-        font-size: 11px;
+        font-size: 12px;
         line-height: 1;
         cursor: pointer;
-        max-width: 256px;
+        max-width: 390px;
         transition: background-color 0.12s ease, color 0.12s ease;
       }
       .cvc-se-ftrigger:hover {
         background: rgba(30, 41, 59, 0.45);
+      }
+      .cvc-se-oar-dots {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        flex-shrink: 0;
+      }
+      .cvc-se-oar-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 999px;
+        background: #334155;
+        flex-shrink: 0;
+      }
+      .cvc-se-oar-dot.is-done {
+        background: #34d399;
+      }
+      .cvc-se-oar-dot.is-rejected {
+        background: #fb7185;
+        box-shadow: 0 0 4px rgba(251, 113, 133, 0.55);
+      }
+      .cvc-se-oar-dot.is-todo {
+        background: #94a3b8;
+      }
+      .cvc-se-oar-dot.is-none {
+        background: #334155;
       }
       .cvc-se-fnum {
         display: inline-flex;
@@ -845,10 +879,10 @@
         color: #94a3b8;
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
         font-variant-numeric: tabular-nums;
-        font-size: 10.5px;
-        padding-left: 6px;
+        font-size: 11.5px;
+        padding-left: 7px;
         border-left: 1px solid rgba(51, 65, 85, 0.65);
-        max-width: 78px;
+        max-width: 88px;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
@@ -856,13 +890,37 @@
       .cvc-se-fname:empty {
         display: none;
       }
+      .cvc-se-fbar-rev {
+        display: inline-flex;
+        align-items: center;
+        border-radius: 999px;
+        padding: 1px 6px;
+        font-size: 10px;
+        font-weight: 700;
+        border: 1px solid rgba(251, 191, 36, 0.42);
+        background: rgba(245, 158, 11, 0.18);
+        color: #fcd34d;
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
+      .cvc-se-fbar-empty {
+        border-radius: 999px;
+        padding: 1px 6px;
+        font-size: 10px;
+        font-weight: 700;
+        border: 1px solid rgba(244, 63, 94, 0.48);
+        background: rgba(244, 63, 94, 0.2);
+        color: #fda4af;
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
       .cvc-se-fbadge {
         border-radius: 999px;
         padding: 1px 6px;
-        font-size: 9.5px;
+        font-size: 10px;
         font-weight: 600;
-        border: 1px solid rgba(245, 158, 11, 0.32);
-        background: rgba(245, 158, 11, 0.14);
+        border: 1px solid rgba(245, 158, 11, 0.35);
+        background: rgba(245, 158, 11, 0.15);
         color: #fbbf24;
         white-space: nowrap;
         flex-shrink: 0;
@@ -917,7 +975,7 @@
       .cvc-se-fmenu {
         position: fixed;
         z-index: 60;
-        width: 248px;
+        width: 326px;
         max-height: 0;
         opacity: 0;
         visibility: hidden;
@@ -934,7 +992,7 @@
         flex-direction: column;
       }
       .cvc-se-fmenu.is-open {
-        max-height: var(--cvc-fmenu-max-h, 330px);
+        max-height: var(--cvc-fmenu-max-h, 360px);
         opacity: var(--cvc-fmenu-opacity, 0.97);
         visibility: visible;
         pointer-events: auto;
@@ -1002,9 +1060,48 @@
       .cvc-se-fsearch:focus {
         border-color: #38bdf8;
       }
+      .cvc-se-fchips {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 4px;
+        padding: 5px 6px 5px;
+        border-bottom: 1px solid rgba(30, 41, 59, 0.6);
+      }
+      .cvc-se-fchip {
+        height: 20px;
+        padding: 0 7px;
+        border-radius: 999px;
+        border: 1px solid rgba(51, 65, 85, 0.85);
+        background: rgba(15, 23, 42, 0.75);
+        color: #94a3b8;
+        font-size: 10px;
+        font-weight: 600;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+      }
+      .cvc-se-fchip:hover {
+        border-color: #475569;
+        color: #e2e8f0;
+      }
+      .cvc-se-fchip.is-active {
+        border-color: rgba(56, 189, 248, 0.75);
+        background: rgba(14, 116, 144, 0.35);
+        color: #e0f2fe;
+      }
+      .cvc-se-fchip-cnt {
+        color: #64748b;
+        font-variant-numeric: tabular-nums;
+      }
+      .cvc-se-fchip.is-active .cvc-se-fchip-cnt {
+        color: #7dd3fc;
+      }
       .cvc-se-fmenu-list {
         overflow-y: auto;
-        max-height: calc(var(--cvc-fmenu-max-h, 330px) - 68px);
+        max-height: calc(var(--cvc-fmenu-max-h, 360px) - 98px);
         padding: 4px;
         display: flex;
         flex-direction: column;
@@ -1113,6 +1210,358 @@
         font-size: 9px;
         font-weight: 600;
         background: rgba(100, 116, 139, 0.22);
+        color: #94a3b8;
+      }
+      .cvc-se-fitem-empty {
+        flex-shrink: 0;
+        border-radius: 4px;
+        padding: 1px 5px;
+        font-size: 9px;
+        font-weight: 700;
+        border: 1px solid rgba(244, 63, 94, 0.42);
+        background: rgba(244, 63, 94, 0.16);
+        color: #fda4af;
+      }
+      .cvc-se-fitem-right {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        flex-shrink: 0;
+        min-width: 0;
+      }
+      .cvc-se-fitem-rev {
+        flex-shrink: 0;
+        border-radius: 999px;
+        padding: 0 5px;
+        font-size: 9.5px;
+        font-weight: 700;
+        line-height: 1.5;
+        border: 1px solid rgba(251, 191, 36, 0.4);
+        background: rgba(245, 158, 11, 0.18);
+        color: #fcd34d;
+        font-variant-numeric: tabular-nums;
+      }
+      /* Compact Review Controls & Drawer inside Simplify Edit HUD */
+      .cvc-se-rev-controls {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        margin-left: 2px;
+      }
+      .cvc-se-rev-toggle {
+        height: 25px;
+        padding: 0 8px;
+        border-radius: 6px;
+        border: 1px solid rgba(51, 65, 85, 0.9);
+        background: rgba(15, 23, 42, 0.9);
+        color: #cbd5e1;
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        transition: border-color 0.12s ease, background-color 0.12s ease, color 0.12s ease;
+      }
+      .cvc-se-rev-toggle:hover {
+        border-color: #475569;
+        color: #f8fafc;
+      }
+      .cvc-se-rev-toggle.is-open {
+        border-color: rgba(56, 189, 248, 0.65);
+        background: rgba(14, 116, 144, 0.3);
+        color: #e0f2fe;
+      }
+      .cvc-se-rev-toggle.is-armed {
+        border-color: rgba(251, 191, 36, 0.8);
+        background: rgba(180, 83, 9, 0.32);
+        color: #fde68a;
+      }
+      .cvc-se-rev-badge {
+        border-radius: 999px;
+        padding: 0 5px;
+        font-size: 9.5px;
+        font-weight: 700;
+        line-height: 1.45;
+        background: rgba(245, 158, 11, 0.24);
+        color: #fcd34d;
+        font-variant-numeric: tabular-nums;
+      }
+      .cvc-se-rev-badge:empty {
+        display: none;
+      }
+      .cvc-se-rev-vis {
+        width: 25px;
+        height: 25px;
+        padding: 0;
+        border-radius: 6px;
+        border: 1px solid rgba(51, 65, 85, 0.9);
+        background: rgba(15, 23, 42, 0.9);
+        color: #94a3b8;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        transition: border-color 0.12s ease, background-color 0.12s ease, color 0.12s ease;
+      }
+      .cvc-se-rev-vis:hover {
+        border-color: #475569;
+        color: #f8fafc;
+      }
+      .cvc-se-rev-vis.is-hidden {
+        border-color: rgba(245, 158, 11, 0.65);
+        background: rgba(120, 53, 15, 0.38);
+        color: #fbbf24;
+      }
+      .cvc-se-review-drawer {
+        display: none;
+        flex-direction: column;
+        gap: 6px;
+        padding-top: 6px;
+        border-top: 1px solid rgba(30, 41, 59, 0.85);
+        min-width: 280px;
+      }
+      .cvc-se-review-drawer.is-open {
+        display: flex;
+      }
+      .cvc-se-rev-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        font-size: 10.5px;
+        color: #94a3b8;
+      }
+      .cvc-se-rev-head-left {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .cvc-se-rev-title {
+        font-weight: 700;
+        color: #e2e8f0;
+      }
+      .cvc-se-rev-role {
+        border-radius: 999px;
+        padding: 1px 6px;
+        font-size: 9px;
+        font-weight: 700;
+        border: 1px solid rgba(51, 65, 85, 0.85);
+        background: rgba(30, 41, 59, 0.7);
+        color: #94a3b8;
+      }
+      .cvc-se-rev-role.is-reviewer {
+        border-color: rgba(16, 185, 129, 0.42);
+        background: rgba(16, 185, 129, 0.16);
+        color: #6ee7b7;
+      }
+      .cvc-se-rev-hint {
+        color: #fde68a;
+        font-size: 10px;
+        font-weight: 600;
+      }
+      .cvc-se-rev-disarm {
+        height: 19px;
+        padding: 0 6px;
+        border-radius: 4px;
+        border: 1px solid rgba(251, 191, 36, 0.45);
+        background: rgba(180, 83, 9, 0.25);
+        color: #fde68a;
+        font-size: 9.5px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .cvc-se-rev-types {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+      }
+      .cvc-se-rev-chip {
+        height: 22px;
+        padding: 0 7px;
+        border-radius: 5px;
+        border: 1px solid rgba(51, 65, 85, 0.9);
+        background: rgba(15, 23, 42, 0.85);
+        color: #cbd5e1;
+        font-size: 10.5px;
+        font-weight: 500;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        transition: border-color 0.12s ease, background-color 0.12s ease, color 0.12s ease;
+      }
+      .cvc-se-rev-chip:hover {
+        border-color: #64748b;
+        color: #f8fafc;
+      }
+      .cvc-se-rev-chip.is-armed {
+        border-color: rgba(251, 191, 36, 0.85);
+        background: rgba(245, 158, 11, 0.18);
+        color: #fef3c7;
+        font-weight: 700;
+      }
+      .cvc-se-rev-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 999px;
+        flex-shrink: 0;
+      }
+      .cvc-se-rev-arm-detail {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+      }
+      .cvc-se-rev-arm-detail input,
+      .cvc-se-rev-arm-detail select {
+        flex: 1;
+        min-width: 140px;
+        height: 24px;
+        border-radius: 5px;
+        border: 1px solid #334155;
+        background: rgba(15, 23, 42, 0.95);
+        color: #e2e8f0;
+        font-size: 11px;
+        padding: 0 7px;
+        outline: none;
+      }
+      .cvc-se-rev-arm-detail input:focus,
+      .cvc-se-rev-arm-detail select:focus {
+        border-color: #38bdf8;
+      }
+      .cvc-se-rev-list {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        max-height: 170px;
+        overflow-y: auto;
+        scrollbar-width: thin;
+        scrollbar-color: rgba(100, 116, 139, 0.45) transparent;
+      }
+      .cvc-se-rev-empty {
+        padding: 7px 6px;
+        text-align: center;
+        color: #64748b;
+        font-size: 10.5px;
+        border-radius: 5px;
+        border: 1px dashed rgba(51, 65, 85, 0.7);
+      }
+      .cvc-se-rev-row-wrap {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+      }
+      .cvc-se-rev-item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        padding: 4px 6px;
+        border-radius: 5px;
+        border: 1px solid rgba(30, 41, 59, 0.85);
+        background: rgba(15, 23, 42, 0.65);
+        color: #cbd5e1;
+        font-size: 11px;
+        cursor: pointer;
+        transition: border-color 0.1s ease, background-color 0.1s ease;
+      }
+      .cvc-se-rev-item:hover {
+        border-color: #475569;
+        background: rgba(30, 41, 59, 0.72);
+      }
+      .cvc-se-rev-item.is-selected {
+        border-color: rgba(56, 189, 248, 0.8);
+        background: rgba(14, 116, 144, 0.24);
+        color: #f0f9ff;
+      }
+      .cvc-se-rev-item-main {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+        flex: 1;
+        overflow: hidden;
+      }
+      .cvc-se-rev-item-txt {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .cvc-se-rev-item-muted {
+        color: #64748b;
+        font-style: italic;
+      }
+      .cvc-se-rev-item-actions {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        flex-shrink: 0;
+      }
+      .cvc-se-rev-cam {
+        border-radius: 4px;
+        padding: 1px 4px;
+        font-size: 9px;
+        font-weight: 700;
+        background: rgba(30, 41, 59, 0.9);
+        color: #94a3b8;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
+      .cvc-se-rev-act {
+        width: 19px;
+        height: 19px;
+        padding: 0;
+        border-radius: 4px;
+        border: 1px solid rgba(51, 65, 85, 0.75);
+        background: rgba(2, 6, 23, 0.7);
+        color: #94a3b8;
+        font-size: 11px;
+        line-height: 1;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .cvc-se-rev-act:hover {
+        border-color: #38bdf8;
+        color: #f8fafc;
+      }
+      .cvc-se-rev-act.is-del:hover {
+        border-color: #fb7185;
+        color: #fda4af;
+      }
+      .cvc-se-rev-edit-row {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        padding: 3px 6px 4px 18px;
+      }
+      .cvc-se-rev-edit-inp,
+      .cvc-se-rev-edit-sel {
+        flex: 1;
+        min-width: 120px;
+        height: 22px;
+        border-radius: 4px;
+        border: 1px solid #38bdf8;
+        background: rgba(2, 6, 23, 0.95);
+        color: #e2e8f0;
+        font-size: 10.5px;
+        padding: 0 6px;
+        outline: none;
+      }
+      .cvc-se-rev-edit-btn {
+        height: 22px;
+        padding: 0 7px;
+        border-radius: 4px;
+        border: 1px solid rgba(56, 189, 248, 0.5);
+        background: rgba(14, 116, 144, 0.35);
+        color: #e0f2fe;
+        font-size: 10px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .cvc-se-rev-edit-btn.is-cancel {
+        border-color: #334155;
+        background: rgba(15, 23, 42, 0.8);
         color: #94a3b8;
       }
       .cvc-se-fmenu-empty {
@@ -1311,6 +1760,14 @@
             <select class="cvc-se-select cvc-se-select-sub" id="cvc-se-sub" title="Subclass"></select>
           </div>
 
+          <div class="cvc-se-rev-controls" id="cvc-se-rev-controls">
+            <button type="button" class="cvc-se-rev-toggle" id="cvc-se-rev-toggle" title="Toggle compact Review marks drawer">
+              <span>Review</span>
+              <span class="cvc-se-rev-badge" id="cvc-se-rev-badge"></span>
+            </button>
+            <button type="button" class="cvc-se-rev-vis" id="cvc-se-rev-vis" title="Show/Hide review bboxes on camera"></button>
+          </div>
+
           <div class="cvc-se-opacity-slot-top" id="cvc-se-opacity-slot-top">
             <div class="cvc-se-opacity-wrap" id="cvc-se-opacity-wrap" title="Adjust Simplify Edit HUD opacity">
               <span>Op</span>
@@ -1334,6 +1791,8 @@
         <div class="cvc-se-details" id="cvc-se-details">
           <div class="cvc-se-cam-grid" id="cvc-se-cam-grid"></div>
         </div>
+
+        <div class="cvc-se-review-drawer" id="cvc-se-review-drawer"></div>
       </div>
 
       <div class="cvc-se-filtered-banner" id="cvc-se-filtered-banner" role="status" aria-live="polite"></div>
@@ -1349,6 +1808,7 @@
         <div class="cvc-se-fsearch-wrap">
           <input type="text" class="cvc-se-fsearch" id="cvc-se-fsearch" placeholder="Filter # or code..." autocomplete="off" spellcheck="false" />
         </div>
+        <div class="cvc-se-fchips" id="cvc-se-fchips"></div>
         <div class="cvc-se-fmenu-list" id="cvc-se-fmenu-list"></div>
       </div>
 
@@ -1760,6 +2220,105 @@
     return excluded;
   }
 
+  function buildEmptyFrameSet(filterEntry) {
+    const emptySet = new Set();
+    if (!filterEntry || !Array.isArray(filterEntry.emptyFrames)) return emptySet;
+    for (const n of filterEntry.emptyFrames) {
+      const num = Number(n);
+      if (Number.isInteger(num) && num > 0) emptySet.add(num);
+    }
+    return emptySet;
+  }
+
+  function getWorkStatusDotMeta(works) {
+    const defs = [
+      { role: 'OBJECT', short: 'O' },
+      { role: 'ATTRIBUTE', short: 'A' },
+      { role: 'REVIEW', short: 'R' },
+    ];
+    let hasRejected = false;
+    let allDone = true;
+    const tipParts = [];
+    const dots = defs.map(({ role, short }) => {
+      const info = works && works[role] ? works[role] : null;
+      const status = info && info.status ? String(info.status).toUpperCase() : 'NONE';
+      const worker = info && info.worker ? String(info.worker) : '';
+      let colorClass = 'is-none';
+      if (status === 'DONE') colorClass = 'is-done';
+      else if (status === 'REJECTED') {
+        colorClass = 'is-rejected';
+        hasRejected = true;
+      } else if (status === 'TODO') {
+        colorClass = 'is-todo';
+      }
+      if (status !== 'DONE') allDone = false;
+      const title = `${short}: ${status}${worker ? ` (${worker})` : ''}`;
+      tipParts.push(title);
+      return { role, short, status, colorClass, title };
+    });
+    return { dots, hasRejected, allDone, tooltip: tipParts.join(' · ') };
+  }
+
+  function fillOarDotsEl(container, works) {
+    if (!container) return { hasRejected: false, allDone: false, tooltip: '' };
+    const meta = getWorkStatusDotMeta(works);
+    container.title = meta.tooltip;
+    const existing = container.children;
+    if (existing.length !== 3) {
+      container.textContent = '';
+      for (const d of meta.dots) {
+        const sp = document.createElement('span');
+        sp.className = `cvc-se-oar-dot ${d.colorClass}`;
+        sp.title = d.title;
+        container.appendChild(sp);
+      }
+    } else {
+      for (let i = 0; i < 3; i++) {
+        const d = meta.dots[i];
+        const sp = existing[i];
+        sp.className = `cvc-se-oar-dot ${d.colorClass}`;
+        sp.title = d.title;
+      }
+    }
+    return meta;
+  }
+
+  function makeEyeSvg(visible, sizePx) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('width', String(sizePx));
+    svg.setAttribute('height', String(sizePx));
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    if (visible) {
+      const p1 = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      p1.setAttribute('d', 'M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0');
+      const c = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+      c.setAttribute('cx', '12');
+      c.setAttribute('cy', '12');
+      c.setAttribute('r', '3');
+      svg.appendChild(p1);
+      svg.appendChild(c);
+    } else {
+      const p1 = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      p1.setAttribute('d', 'M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49');
+      const p2 = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      p2.setAttribute('d', 'M14.084 14.158a3 3 0 0 1-4.242-4.242');
+      const p3 = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      p3.setAttribute('d', 'M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143');
+      const ln = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      ln.setAttribute('d', 'm2 2 20 20');
+      svg.appendChild(p1);
+      svg.appendChild(p2);
+      svg.appendChild(p3);
+      svg.appendChild(ln);
+    }
+    return svg;
+  }
+
   function findAsideTabBtnByHints(aside, hints) {
     if (!aside) return null;
     for (const btn of aside.querySelectorAll('button')) {
@@ -1934,13 +2493,23 @@
     btnEl.textContent = isActive ? 'Off' : 'On';
   }
 
-  function renderFilteredBanner(root, pcdRect, show, frameNum, total) {
+  function renderFilteredBanner(root, pcdRect, isFiltered, isEmpty, frameNum, total) {
     const bannerEl = root.querySelector('#cvc-se-filtered-banner');
     if (!bannerEl) return;
-    bannerEl.classList.toggle('is-visible', Boolean(show));
-    if (!show || !pcdRect) return;
+    const show = Boolean((isFiltered || isEmpty) && pcdRect);
+    bannerEl.classList.toggle('is-visible', show);
+    if (!show) return;
 
-    const mainMsg = `\u26a0 FILTERED FRAME \u00b7 Fr ${frameNum}/${total}`;
+    const mainMsg = isFiltered && isEmpty
+      ? `\u26a0 FILTERED \u00b7 EMPTY JSON \u00b7 Fr ${frameNum}/${total}`
+      : isEmpty
+        ? `\u26a0 EMPTY JSON FRAME \u00b7 Fr ${frameNum}/${total}`
+        : `\u26a0 FILTERED FRAME \u00b7 Fr ${frameNum}/${total}`;
+    const subMsg = isFiltered && isEmpty
+      ? '(excluded by Filter & empty_json)'
+      : isEmpty
+        ? '(marked empty_json by check+)'
+        : '(excluded by Filter Frame Process)';
     if (bannerEl.dataset.cvcMain !== mainMsg) {
       bannerEl.dataset.cvcMain = mainMsg;
       bannerEl.textContent = '';
@@ -1950,7 +2519,7 @@
       txt.textContent = mainMsg;
       const sub = document.createElement('span');
       sub.className = 'cvc-se-filtered-sub';
-      sub.textContent = '(excluded by Filter Frame Process)';
+      sub.textContent = subMsg;
       bannerEl.appendChild(dot);
       bannerEl.appendChild(txt);
       bannerEl.appendChild(sub);
@@ -2079,6 +2648,10 @@
         trigBtn.className = 'cvc-se-ftrigger';
         trigBtn.title = 'Select frame';
 
+        const fbarDotsEl = document.createElement('span');
+        fbarDotsEl.id = 'cvc-se-fbar-dots';
+        fbarDotsEl.className = 'cvc-se-oar-dots';
+
         const fnumEl = document.createElement('span');
         fnumEl.id = 'cvc-se-fnum';
         fnumEl.className = 'cvc-se-fnum';
@@ -2097,6 +2670,17 @@
         fnameEl.id = 'cvc-se-fname';
         fnameEl.className = 'cvc-se-fname';
 
+        const fbarRevEl = document.createElement('span');
+        fbarRevEl.id = 'cvc-se-fbar-rev';
+        fbarRevEl.className = 'cvc-se-fbar-rev';
+        fbarRevEl.style.display = 'none';
+
+        const fbarEmptyEl = document.createElement('span');
+        fbarEmptyEl.id = 'cvc-se-fbar-empty';
+        fbarEmptyEl.className = 'cvc-se-fbar-empty';
+        fbarEmptyEl.textContent = 'Empty';
+        fbarEmptyEl.style.display = 'none';
+
         const fbadgeEl = document.createElement('span');
         fbadgeEl.id = 'cvc-se-fbadge';
         fbadgeEl.className = 'cvc-se-fbadge';
@@ -2104,10 +2688,13 @@
 
         const fchevEl = document.createElement('span');
         fchevEl.className = 'cvc-se-fchev';
-        fchevEl.appendChild(makeNavChevronSvg('down', 12));
+        fchevEl.appendChild(makeNavChevronSvg('down', 13));
 
+        trigBtn.appendChild(fbarDotsEl);
         trigBtn.appendChild(fnumEl);
         trigBtn.appendChild(fnameEl);
+        trigBtn.appendChild(fbarRevEl);
+        trigBtn.appendChild(fbarEmptyEl);
         trigBtn.appendChild(fbadgeEl);
         trigBtn.appendChild(fchevEl);
 
@@ -2167,9 +2754,12 @@
         prevBtn: bar.querySelector('#cvc-se-fprev'),
         nextBtn: bar.querySelector('#cvc-se-fnext'),
         trigBtn: bar.querySelector('#cvc-se-ftrigger'),
+        fbarDotsEl: bar.querySelector('#cvc-se-fbar-dots'),
         fnumCurEl: bar.querySelector('#cvc-se-fnum-cur'),
         fnumTotEl: bar.querySelector('#cvc-se-fnum-tot'),
         fnameEl: bar.querySelector('#cvc-se-fname'),
+        fbarRevEl: bar.querySelector('#cvc-se-fbar-rev'),
+        fbarEmptyEl: bar.querySelector('#cvc-se-fbar-empty'),
         fbadgeEl: bar.querySelector('#cvc-se-fbadge'),
       };
     } finally {
@@ -2195,7 +2785,7 @@
 
     if (!enabled || total <= 0) {
       closeFrameMenu(root);
-      renderFilteredBanner(root, null, false, 0, 0);
+      renderFilteredBanner(root, null, false, false, 0, 0);
       cleanupNativeFrameNav();
       return;
     }
@@ -2204,8 +2794,10 @@
     const curFrame = frames[safeIdx] || { index: safeIdx, frameNo: safeIdx + 1, label: '' };
     const filterEntry = getActiveSeqFilterEntry();
     const excludedSet = buildExcludedFrameSet(filterEntry, total);
+    const emptySet = buildEmptyFrameSet(filterEntry);
     const curIsFiltered = excludedSet.has(safeIdx + 1);
-    renderFilteredBanner(root, canShowPcdStack ? pcdRect : null, Boolean(canShowPcdStack && curIsFiltered), safeIdx + 1, total);
+    const curIsEmpty = emptySet.has(safeIdx + 1);
+    renderFilteredBanner(root, canShowPcdStack ? pcdRect : null, curIsFiltered, curIsEmpty, safeIdx + 1, total);
 
     const nav = findNativeFrameNavGroup();
     const ui = ensureTopFrameNavBar(nav, root);
@@ -2213,15 +2805,33 @@
       ui.prevBtn.disabled = safeIdx <= 0;
       ui.nextBtn.disabled = safeIdx >= total - 1;
       ui.barEl.classList.toggle('is-open', frameMenuOpen);
-      ui.barEl.classList.toggle('is-current-filtered', curIsFiltered);
+      ui.barEl.classList.toggle('is-current-filtered', curIsFiltered && !curIsEmpty);
+      ui.barEl.classList.toggle('is-current-empty', curIsEmpty);
       ui.trigBtn.classList.toggle('is-current-filtered', curIsFiltered);
+      const curOarMeta = fillOarDotsEl(ui.fbarDotsEl, curFrame.works);
       ui.fnumCurEl.textContent = String(safeIdx + 1);
       ui.fnumTotEl.textContent = `/ ${total}`;
       const lbl = curFrame.label ? String(curFrame.label) : '';
       ui.fnameEl.textContent = lbl && lbl !== String(safeIdx + 1) ? lbl : '';
-      ui.trigBtn.title = curFrame.fileName
-        ? `${curFrame.fileName} (click for frame list)`
-        : 'Open frame list';
+      const tipLines = [];
+      if (curFrame.fileName) tipLines.push(curFrame.fileName);
+      if (curOarMeta.tooltip) tipLines.push(curOarMeta.tooltip);
+      tipLines.push('Click for frame list');
+      ui.trigBtn.title = tipLines.join('\n');
+
+      const curRevCount = Number(curFrame.reviewCount) || 0;
+      if (ui.fbarRevEl) {
+        if (curRevCount > 0) {
+          ui.fbarRevEl.textContent = `${curRevCount}`;
+          ui.fbarRevEl.title = `${curRevCount} review bbox${curRevCount > 1 ? 'es' : ''} in this frame`;
+          ui.fbarRevEl.style.display = 'inline-flex';
+        } else {
+          ui.fbarRevEl.style.display = 'none';
+        }
+      }
+      if (ui.fbarEmptyEl) {
+        ui.fbarEmptyEl.style.display = curIsEmpty ? 'inline-block' : 'none';
+      }
 
       if (excludedSet.size > 0) {
         ui.fbadgeEl.textContent = `${excludedSet.size} filtered`;
@@ -2245,29 +2855,98 @@
     fmenuEl.style.left = 'auto';
     fmenuEl.style.maxHeight = '';
     fmenuEl.style.opacity = '';
-    fmenuEl.style.setProperty('--cvc-fmenu-max-h', `${Math.max(160, Math.min(340, window.innerHeight - topPx - 12))}px`);
+    fmenuEl.style.setProperty('--cvc-fmenu-max-h', `${Math.max(180, Math.min(390, window.innerHeight - topPx - 12))}px`);
     fmenuEl.style.setProperty('--cvc-fmenu-opacity', String(Math.max(0.95, hudOpacity)));
     fmenuEl.classList.add('is-open');
 
+    const itemCount = frames.length > 0 ? frames.length : total;
+    let rejectedCount = 0;
+    let markedCount = 0;
+    let emptyCount = 0;
+    let activeCount = 0;
+    const statusParts = [];
+    for (let i = 0; i < itemCount; i++) {
+      const f = frames[i] || {};
+      const fn = i + 1;
+      const meta = getWorkStatusDotMeta(f.works);
+      const rc = Number(f.reviewCount) || 0;
+      const isEm = emptySet.has(fn);
+      const isFl = excludedSet.has(fn);
+      if (meta.hasRejected) rejectedCount++;
+      if (rc > 0) markedCount++;
+      if (isEm) emptyCount++;
+      if (!isFl) activeCount++;
+      statusParts.push(`${meta.dots.map((d) => d.status[0]).join('')}:${rc}`);
+    }
+
     const normFilter = String(frameFilterQuery || '').trim().toLowerCase();
     const exclSig = Array.from(excludedSet).sort((a, b) => a - b).join(',');
-    const menuSig = `${latestSnapshot.sequenceName || ''}|${safeIdx}|${total}|${frames.length}|${exclSig}|${normFilter}`;
+    const emptySig = Array.from(emptySet).sort((a, b) => a - b).join(',');
+    const menuSig = `${latestSnapshot.sequenceName || ''}|${safeIdx}|${total}|${frames.length}|${exclSig}|${emptySig}|${statusParts.join(',')}|${frameFilterChip}|${normFilter}`;
     if (menuSig === lastFrameMenuSig) return;
     lastFrameMenuSig = menuSig;
 
+    const hintParts = [];
+    if (excludedSet.size > 0) hintParts.push(`${activeCount} active`);
+    if (excludedSet.size > 0) hintParts.push(`${excludedSet.size} filt`);
+    if (emptyCount > 0) hintParts.push(`${emptyCount} empty`);
     const hintEl = root.querySelector('#cvc-se-fmenu-hint');
-    hintEl.textContent = excludedSet.size > 0 ? `${total - excludedSet.size} active · ${excludedSet.size} filtered` : `${total} total`;
+    hintEl.textContent = hintParts.length > 0 ? hintParts.join(' · ') : `${total} total`;
+
+    const chipsEl = root.querySelector('#cvc-se-fchips');
+    if (chipsEl) {
+      chipsEl.textContent = '';
+      const chipDefs = [
+        { key: 'all', label: 'All', count: itemCount },
+        { key: 'rejected', label: 'Rejected', count: rejectedCount },
+        { key: 'marked', label: 'Marked', count: markedCount },
+        { key: 'empty', label: 'Empty', count: emptyCount },
+        { key: 'active', label: 'Active', count: activeCount },
+      ];
+      for (const cd of chipDefs) {
+        const cb = document.createElement('button');
+        cb.type = 'button';
+        cb.className = 'cvc-se-fchip' + (frameFilterChip === cd.key ? ' is-active' : '');
+        const lbSp = document.createElement('span');
+        lbSp.textContent = cd.label;
+        cb.appendChild(lbSp);
+        if (cd.key !== 'all' || cd.count > 0) {
+          const cntSp = document.createElement('span');
+          cntSp.className = 'cvc-se-fchip-cnt';
+          cntSp.textContent = String(cd.count);
+          cb.appendChild(cntSp);
+        }
+        cb.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          frameFilterChip = cd.key;
+          lastFrameMenuSig = '';
+          renderFrameSelector(root, findPcdViewportEl()?.getBoundingClientRect() || null);
+        });
+        chipsEl.appendChild(cb);
+      }
+    }
 
     const listEl = root.querySelector('#cvc-se-fmenu-list');
-    listEl.innerHTML = '';
-    const itemCount = frames.length > 0 ? frames.length : total;
+    listEl.textContent = '';
     let activeRowEl = null;
     let renderedCount = 0;
 
     for (let i = 0; i < itemCount; i++) {
-      const f = frames[i] || { index: i, frameNo: i + 1, label: String(i + 1), fileName: '' };
+      const f = frames[i] || { index: i, frameNo: i + 1, label: String(i + 1), fileName: '', works: null, reviewCount: 0 };
       const frameNum = i + 1;
       const lblText = f.label || String(f.frameNo ?? frameNum);
+      const isCurrent = i === safeIdx;
+      const isFiltered = excludedSet.has(frameNum);
+      const isEmpty = emptySet.has(frameNum);
+      const revCount = Number(f.reviewCount) || 0;
+      const oarMeta = getWorkStatusDotMeta(f.works);
+
+      if (frameFilterChip === 'rejected' && !oarMeta.hasRejected) continue;
+      if (frameFilterChip === 'marked' && revCount <= 0) continue;
+      if (frameFilterChip === 'empty' && !isEmpty) continue;
+      if (frameFilterChip === 'active' && isFiltered) continue;
+
       if (normFilter) {
         const idxStr = `#${frameNum}`;
         if (
@@ -2280,24 +2959,38 @@
         }
       }
 
-      const isCurrent = i === safeIdx;
-      const isFiltered = excludedSet.has(frameNum);
       renderedCount++;
 
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'cvc-se-fitem' + (isCurrent ? ' is-current' : '') + (isFiltered ? ' is-filtered' : '');
-      if (f.fileName) btn.title = f.fileName;
+      const rowTips = [];
+      if (f.fileName) rowTips.push(f.fileName);
+      if (oarMeta.tooltip) rowTips.push(oarMeta.tooltip);
+      if (isEmpty) rowTips.push('Marked empty_json');
+      if (revCount > 0) rowTips.push(`${revCount} review bbox${revCount > 1 ? 'es' : ''}`);
+      if (rowTips.length > 0) btn.title = rowTips.join('\n');
 
       const left = document.createElement('span');
       left.className = 'cvc-se-fitem-left';
       const dotSp = document.createElement('span');
       dotSp.className = 'cvc-se-fitem-dot';
+      const oarEl = document.createElement('span');
+      oarEl.className = 'cvc-se-oar-dots';
+      fillOarDotsEl(oarEl, f.works);
       const idxSp = document.createElement('span');
       idxSp.className = 'cvc-se-fitem-idx';
       idxSp.textContent = `#${frameNum}`;
       left.appendChild(dotSp);
+      left.appendChild(oarEl);
       left.appendChild(idxSp);
+
+      if (isEmpty) {
+        const empTag = document.createElement('span');
+        empTag.className = 'cvc-se-fitem-empty';
+        empTag.textContent = 'Empty';
+        left.appendChild(empTag);
+      }
 
       if (isFiltered) {
         const tag = document.createElement('span');
@@ -2306,12 +2999,24 @@
         left.appendChild(tag);
       }
 
+      const right = document.createElement('span');
+      right.className = 'cvc-se-fitem-right';
+
+      if (revCount > 0) {
+        const revBadge = document.createElement('span');
+        revBadge.className = 'cvc-se-fitem-rev';
+        revBadge.textContent = `${revCount}`;
+        revBadge.title = `${revCount} review bbox${revCount > 1 ? 'es' : ''}`;
+        right.appendChild(revBadge);
+      }
+
       const lblSp = document.createElement('span');
       lblSp.className = 'cvc-se-fitem-lbl';
       lblSp.textContent = lblText;
+      right.appendChild(lblSp);
 
       btn.appendChild(left);
-      btn.appendChild(lblSp);
+      btn.appendChild(right);
 
       btn.addEventListener('click', () => {
         closeFrameMenu(root);
@@ -2331,7 +3036,7 @@
       emptyEl.className = 'cvc-se-fmenu-empty';
       emptyEl.textContent = 'No matching frame';
       listEl.appendChild(emptyEl);
-    } else if (activeRowEl && !normFilter) {
+    } else if (activeRowEl && !normFilter && frameFilterChip === 'all') {
       requestAnimationFrame(() => {
         activeRowEl.scrollIntoView({ block: 'nearest' });
       });
@@ -2394,6 +3099,7 @@
     opValEl.textContent = `${opPct}%`;
 
     renderSearchDropdown(root);
+    renderReviewDrawer(root);
     placeOpacityControl(root, dom.hasSingleSelection);
 
     const classGroupEl = root.querySelector('#cvc-se-class-group');
@@ -2723,7 +3429,437 @@
     }
   }
 
+  function populateSubclassSelect(selEl, categories, selectedVal, placeholderText) {
+    selEl.textContent = '';
+    const emptyOpt = document.createElement('option');
+    emptyOpt.value = '';
+    emptyOpt.textContent = placeholderText || '— Select subclass —';
+    selEl.appendChild(emptyOpt);
+    for (const cat of categories || []) {
+      const og = document.createElement('optgroup');
+      og.label = cat.label;
+      for (const sc of cat.subclasses || []) {
+        const opt = document.createElement('option');
+        opt.value = sc;
+        opt.textContent = sc;
+        if (sc === selectedVal) opt.selected = true;
+        og.appendChild(opt);
+      }
+      selEl.appendChild(og);
+    }
+    if (selectedVal) selEl.value = selectedVal;
+  }
+
+  function renderReviewDrawer(root) {
+    const toggleBtn = root.querySelector('#cvc-se-rev-toggle');
+    const badgeEl = root.querySelector('#cvc-se-rev-badge');
+    const visBtn = root.querySelector('#cvc-se-rev-vis');
+    const drawer = root.querySelector('#cvc-se-review-drawer');
+    if (!toggleBtn || !visBtn || !drawer) return;
+
+    const rev = (latestSnapshot && latestSnapshot.review) || {
+      available: false,
+      isReviewer: false,
+      frameNo: null,
+      visible: true,
+      armedType: null,
+      armedSubclass: null,
+      armedText: '',
+      selectedId: null,
+      errorTypes: [],
+      categories: [],
+      boxes: [],
+    };
+    const boxes = Array.isArray(rev.boxes) ? rev.boxes : [];
+    const errorTypes = Array.isArray(rev.errorTypes) ? rev.errorTypes : [];
+    const categories = Array.isArray(rev.categories) ? rev.categories : [];
+    const colorByName = new Map();
+    const detailByName = new Map();
+    for (const et of errorTypes) {
+      colorByName.set(et.name, et.color || '#38bdf8');
+      detailByName.set(et.name, et.detail || null);
+    }
+
+    if (badgeEl) {
+      badgeEl.textContent = boxes.length > 0 ? String(boxes.length) : '';
+    }
+    toggleBtn.classList.toggle('is-open', reviewDrawerOpen);
+    toggleBtn.classList.toggle('is-armed', Boolean(rev.armedType));
+    toggleBtn.title = rev.armedType
+      ? `Armed: ${rev.armedType} (B + Drag on camera to draw)`
+      : 'Toggle compact Review marks drawer';
+
+    const visStr = rev.visible ? '1' : '0';
+    if (visBtn.dataset.cvcVis !== visStr) {
+      visBtn.dataset.cvcVis = visStr;
+      visBtn.textContent = '';
+      visBtn.appendChild(makeEyeSvg(Boolean(rev.visible), 13));
+    }
+    visBtn.classList.toggle('is-hidden', !rev.visible);
+    visBtn.title = rev.visible ? 'Hide review bboxes on camera' : 'Show review bboxes on camera';
+
+    drawer.classList.toggle('is-open', reviewDrawerOpen);
+    if (!reviewDrawerOpen) return;
+
+    // Avoid wiping active typing/selection inside drawer
+    const active = document.activeElement;
+    if (active && drawer.contains(active) && (active.tagName === 'INPUT' || active.tagName === 'SELECT')) {
+      return;
+    }
+
+    if (editingReviewBoxId !== null && !boxes.some((b) => String(b.id) === String(editingReviewBoxId))) {
+      editingReviewBoxId = null;
+    }
+
+    const sig = JSON.stringify({
+      f: rev.frameNo,
+      av: rev.available,
+      ir: rev.isReviewer,
+      v: rev.visible,
+      at: rev.armedType,
+      as: rev.armedSubclass,
+      ax: rev.armedText,
+      sel: rev.selectedId,
+      ed: editingReviewBoxId,
+      et: errorTypes,
+      bx: boxes,
+    });
+    if (sig === lastReviewSig) return;
+    lastReviewSig = sig;
+
+    drawer.textContent = '';
+
+    // Header strip
+    const head = document.createElement('div');
+    head.className = 'cvc-se-rev-head';
+    const headLeft = document.createElement('span');
+    headLeft.className = 'cvc-se-rev-head-left';
+    const title = document.createElement('span');
+    title.className = 'cvc-se-rev-title';
+    title.textContent = `Review (${boxes.length})`;
+    const rolePill = document.createElement('span');
+    rolePill.className = 'cvc-se-rev-role' + (rev.isReviewer ? ' is-reviewer' : '');
+    rolePill.textContent = rev.isReviewer ? 'Reviewer' : 'Worker (Read-only)';
+    headLeft.appendChild(title);
+    headLeft.appendChild(rolePill);
+    head.appendChild(headLeft);
+
+    if (rev.isReviewer && rev.armedType) {
+      const armedKind = detailByName.get(rev.armedType) || null;
+      const headRight = document.createElement('span');
+      headRight.className = 'cvc-se-rev-head-left';
+      const hint = document.createElement('span');
+      hint.className = 'cvc-se-rev-hint';
+      hint.textContent = (armedKind === 'subclass' && !rev.armedSubclass)
+        ? 'Select subclass first'
+        : 'B + Drag on camera';
+      headRight.appendChild(hint);
+      head.appendChild(headRight);
+    }
+    drawer.appendChild(head);
+
+    // Reviewer error-type chips + pre-draw detail input
+    if (rev.isReviewer && errorTypes.length > 0) {
+      const typesRow = document.createElement('div');
+      typesRow.className = 'cvc-se-rev-types';
+      for (const et of errorTypes) {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        const isArmedChip = rev.armedType === et.name;
+        chip.className = 'cvc-se-rev-chip' + (isArmedChip ? ' is-armed' : '');
+        chip.title = isArmedChip
+          ? 'Active — click again to unselect'
+          : 'Select, then B + Drag on camera';
+        const dot = document.createElement('span');
+        dot.className = 'cvc-se-rev-dot';
+        dot.style.background = et.color || '#38bdf8';
+        const lb = document.createElement('span');
+        lb.textContent = et.name;
+        chip.appendChild(dot);
+        chip.appendChild(lb);
+        chip.addEventListener('click', (e) => {
+          e.stopPropagation();
+          window.dispatchEvent(new CustomEvent('cvc-review-arm-type', { detail: { errorType: et.name } }));
+          scheduleSnapshotRequest();
+        });
+        typesRow.appendChild(chip);
+      }
+      drawer.appendChild(typesRow);
+
+      const armedDetailKind = rev.armedType ? (detailByName.get(rev.armedType) || null) : null;
+      if (armedDetailKind === 'subclass') {
+        const detRow = document.createElement('div');
+        detRow.className = 'cvc-se-rev-arm-detail';
+        const subSel = document.createElement('select');
+        subSel.id = 'cvc-se-rev-sub';
+        populateSubclassSelect(subSel, categories, rev.armedSubclass || '', 'Select subclass before drawing...');
+        subSel.addEventListener('change', () => {
+          window.dispatchEvent(new CustomEvent('cvc-review-set-subclass', { detail: { subclass: subSel.value || null } }));
+          scheduleSnapshotRequest();
+        });
+        subSel.addEventListener('keydown', (e) => e.stopPropagation());
+        detRow.appendChild(subSel);
+        drawer.appendChild(detRow);
+      } else if (armedDetailKind === 'text') {
+        const detRow = document.createElement('div');
+        detRow.className = 'cvc-se-rev-arm-detail';
+        const txtInp = document.createElement('input');
+        txtInp.type = 'text';
+        txtInp.id = 'cvc-se-rev-text';
+        txtInp.maxLength = 100;
+        txtInp.placeholder = 'Optional note (or edit after drawing)...';
+        txtInp.value = rev.armedText || '';
+        txtInp.addEventListener('input', () => {
+          window.dispatchEvent(new CustomEvent('cvc-review-set-text', { detail: { text: txtInp.value } }));
+        });
+        txtInp.addEventListener('keydown', (e) => {
+          e.stopPropagation();
+          if (e.key === 'Escape') txtInp.blur();
+        });
+        detRow.appendChild(txtInp);
+        drawer.appendChild(detRow);
+      }
+    }
+
+    // Boxes list
+    const listEl = document.createElement('div');
+    listEl.className = 'cvc-se-rev-list';
+    if (boxes.length === 0) {
+      const emp = document.createElement('div');
+      emp.className = 'cvc-se-rev-empty';
+      emp.textContent = rev.available ? 'No review bboxes in this frame' : 'Open a frame with cameras to load review marks';
+      listEl.appendChild(emp);
+    } else {
+      for (const box of boxes) {
+        const rowWrap = document.createElement('div');
+        rowWrap.className = 'cvc-se-rev-row-wrap';
+        const isSel = String(rev.selectedId) === String(box.id);
+        const detKind = detailByName.get(box.errorType) || (box.errorType === 'other' ? 'text' : box.errorType === 'subclass error' ? 'subclass' : null);
+
+        const row = document.createElement('div');
+        row.className = 'cvc-se-rev-item' + (isSel ? ' is-selected' : '');
+
+        const main = document.createElement('span');
+        main.className = 'cvc-se-rev-item-main';
+        const dot = document.createElement('span');
+        dot.className = 'cvc-se-rev-dot';
+        dot.style.background = colorByName.get(box.errorType) || '#38bdf8';
+        main.appendChild(dot);
+
+        const txt = document.createElement('span');
+        txt.className = 'cvc-se-rev-item-txt';
+        if (box.detail) {
+          txt.textContent = `${box.errorType} \u2192 ${box.detail}`;
+          txt.title = `${box.errorType} \u2192 ${box.detail}`;
+        } else if (detKind === 'text') {
+          const base = document.createElement('span');
+          base.textContent = box.errorType;
+          const muted = document.createElement('span');
+          muted.className = 'cvc-se-rev-item-muted';
+          muted.textContent = ' (no note)';
+          txt.appendChild(base);
+          txt.appendChild(muted);
+        } else {
+          txt.textContent = box.errorType;
+        }
+        main.appendChild(txt);
+
+        const acts = document.createElement('span');
+        acts.className = 'cvc-se-rev-item-actions';
+
+        const camChip = document.createElement('span');
+        camChip.className = 'cvc-se-rev-cam';
+        camChip.textContent = String(box.cameraName || '').toUpperCase() || '?';
+        acts.appendChild(camChip);
+
+        const focusBox = () => {
+          window.dispatchEvent(new CustomEvent('cvc-review-select', { detail: { id: box.id } }));
+          if (box.cameraName && Array.isArray(box.bbox) && box.bbox.length >= 4) {
+            window.dispatchEvent(new CustomEvent('cvc-focus-review-bbox', {
+              detail: { cameraName: box.cameraName, bbox: box.bbox, force: true },
+            }));
+          }
+          scheduleSnapshotRequest();
+        };
+
+        const focusBtn = document.createElement('button');
+        focusBtn.type = 'button';
+        focusBtn.className = 'cvc-se-rev-act';
+        focusBtn.textContent = '\u2316';
+        focusBtn.title = 'Focus camera view & zoom onto this error bbox';
+        focusBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          focusBox();
+        });
+        acts.appendChild(focusBtn);
+
+        if (rev.isReviewer && (detKind === 'text' || detKind === 'subclass')) {
+          const editBtn = document.createElement('button');
+          editBtn.type = 'button';
+          editBtn.className = 'cvc-se-rev-act';
+          editBtn.textContent = '\u270e';
+          editBtn.title = detKind === 'text' ? 'Edit note' : 'Edit subclass';
+          editBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            editingReviewBoxId = String(editingReviewBoxId) === String(box.id) ? null : box.id;
+            lastReviewSig = '';
+            renderReviewDrawer(root);
+          });
+          acts.appendChild(editBtn);
+        }
+
+        if (rev.isReviewer) {
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'cvc-se-rev-act is-del';
+          delBtn.textContent = '\u00d7';
+          delBtn.title = 'Delete review bbox';
+          delBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (String(editingReviewBoxId) === String(box.id)) editingReviewBoxId = null;
+            window.dispatchEvent(new CustomEvent('cvc-review-remove', { detail: { frameNo: rev.frameNo, id: box.id } }));
+            scheduleSnapshotRequest();
+          });
+          acts.appendChild(delBtn);
+        }
+
+        row.appendChild(main);
+        row.appendChild(acts);
+        row.addEventListener('click', focusBox);
+        rowWrap.appendChild(row);
+
+        // Inline post-draw editor
+        if (rev.isReviewer && String(editingReviewBoxId) === String(box.id) && (detKind === 'text' || detKind === 'subclass')) {
+          const edRow = document.createElement('div');
+          edRow.className = 'cvc-se-rev-edit-row';
+          let valGetter = () => '';
+          let inputEl = null;
+
+          if (detKind === 'text') {
+            const inp = document.createElement('input');
+            inp.type = 'text';
+            inp.className = 'cvc-se-rev-edit-inp';
+            inp.maxLength = 100;
+            inp.placeholder = 'Enter note...';
+            inp.value = box.detail || '';
+            valGetter = () => inp.value;
+            inputEl = inp;
+            edRow.appendChild(inp);
+          } else {
+            const sel = document.createElement('select');
+            sel.className = 'cvc-se-rev-edit-sel';
+            populateSubclassSelect(sel, categories, box.detail || '', 'Select subclass...');
+            valGetter = () => sel.value;
+            inputEl = sel;
+            edRow.appendChild(sel);
+          }
+
+          const saveEdit = () => {
+            const nextVal = String(valGetter() || '').trim().slice(0, 100);
+            window.dispatchEvent(new CustomEvent('cvc-review-update-box', {
+              detail: { frameNo: rev.frameNo, id: box.id, detail: nextVal || null },
+            }));
+            editingReviewBoxId = null;
+            lastReviewSig = '';
+            scheduleSnapshotRequest();
+            requestAnimationFrame(() => renderReviewDrawer(root));
+          };
+
+          const cancelEdit = () => {
+            editingReviewBoxId = null;
+            lastReviewSig = '';
+            renderReviewDrawer(root);
+          };
+
+          if (inputEl) {
+            inputEl.addEventListener('keydown', (e) => {
+              e.stopPropagation();
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                saveEdit();
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                cancelEdit();
+              }
+            });
+          }
+
+          const saveBtn = document.createElement('button');
+          saveBtn.type = 'button';
+          saveBtn.className = 'cvc-se-rev-edit-btn';
+          saveBtn.textContent = 'Save';
+          saveBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            saveEdit();
+          });
+
+          const cancelBtn = document.createElement('button');
+          cancelBtn.type = 'button';
+          cancelBtn.className = 'cvc-se-rev-edit-btn is-cancel';
+          cancelBtn.textContent = 'Cancel';
+          cancelBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            cancelEdit();
+          });
+
+          edRow.appendChild(saveBtn);
+          edRow.appendChild(cancelBtn);
+          rowWrap.appendChild(edRow);
+          if (inputEl && detKind === 'text') {
+            requestAnimationFrame(() => {
+              try {
+                rowWrap.scrollIntoView({ block: 'nearest' });
+                inputEl.focus();
+              } catch {}
+            });
+          }
+        }
+
+        listEl.appendChild(rowWrap);
+      }
+    }
+    drawer.appendChild(listEl);
+  }
+
+  window.addEventListener('cvc-review-box-created', (ev) => {
+    const d = (ev && ev.detail) || {};
+    if (!d.autoEditNote || d.id == null) return;
+    reviewDrawerOpen = true;
+    editingReviewBoxId = String(d.id);
+    lastReviewSig = '';
+    scheduleSnapshotRequest();
+    scheduleRender();
+    window.setTimeout(() => {
+      if (editingReviewBoxId === String(d.id)) {
+        lastReviewSig = '';
+        scheduleSnapshotRequest();
+        scheduleRender();
+      }
+    }, 80);
+  });
+
   function wireHudEvents(root) {
+    const revToggleBtn = root.querySelector('#cvc-se-rev-toggle');
+    const revVisBtn = root.querySelector('#cvc-se-rev-vis');
+    if (revToggleBtn) {
+      revToggleBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        reviewDrawerOpen = !reviewDrawerOpen;
+        lastReviewSig = '';
+        scheduleSnapshotRequest();
+        renderReviewDrawer(root);
+      });
+    }
+    if (revVisBtn) {
+      revVisBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const curVis = latestSnapshot && latestSnapshot.review ? Boolean(latestSnapshot.review.visible) : true;
+        window.dispatchEvent(new CustomEvent('cvc-review-set-visible', { detail: { visible: !curVis } }));
+        scheduleSnapshotRequest();
+      });
+    }
     const searchEl = root.querySelector('#cvc-se-search');
     const clearEl = root.querySelector('#cvc-se-search-clear');
     const catSel = root.querySelector('#cvc-se-cat');
@@ -2976,6 +4112,8 @@
 
   function hideSimplifyUi() {
     searchDropdownOpen = false;
+    editingReviewBoxId = null;
+    lastReviewSig = '';
     closeFrameMenu();
     cleanupNativeFrameNav();
     const root = document.getElementById(ROOT_ID);

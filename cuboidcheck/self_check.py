@@ -933,10 +933,12 @@ def check_audit_regressions():
         + adv_pipe_res["addition"]["error_count"]
     )
 
-    # 10. Extension filtered-frame banner, size adjuster, marquee select, toast, merged frame nav & v1.0.31 consistency
+    # 10. Extension filtered-frame banner, size adjuster, marquee select, toast, merged frame nav, Review HUD & v1.0.33 consistency
     simplify_src = (EXT_DIR / "ado-simplify.js").read_text(encoding="utf-8")
     main_hook_src = (EXT_DIR / "ado-main-hook.js").read_text(encoding="utf-8")
     better_src = (EXT_DIR / "ado-better.js").read_text(encoding="utf-8")
+    bg_src = (EXT_DIR / "background.js").read_text(encoding="utf-8")
+    bridge_js_src = (WEB_DIR / "js" / "06-ado-bridge.js").read_text(encoding="utf-8")
     popup_src = (EXT_DIR / "popup.js").read_text(encoding="utf-8")
     popup_html = (EXT_DIR / "popup.html").read_text(encoding="utf-8")
     assert "cvc-se-filtered-banner" in simplify_src
@@ -954,9 +956,47 @@ def check_audit_regressions():
     assert "cvcCompactToast" in better_src and "data-sonner-toast" in better_src
     assert "compactToast" in popup_src and "optCompactToast" in popup_html
     assert "sizeWheelAdjust" in popup_src and "marqueeSelect" in popup_src
+    assert "empty_json" in bridge_js_src and "emptyFrames" in bridge_js_src
+    assert "emptyFrames" in bg_src
+    for tok in (
+        "findZustandStoreApi",
+        "findWorkStatusStoreApi",
+        "findReviewBboxStoreApi",
+        "cvc-review-set-visible",
+        "cvc-review-arm-type",
+        "cvc-review-add-box",
+        "cvc-review-box-created",
+        "cvc-review-update-box",
+        "cvc-review-select",
+        "cvc-review-remove",
+        "cvc-select-camera-2d-bbox",
+        "claimDeleteKey",
+    ):
+        assert tok in main_hook_src, f"Missing {tok} in ado-main-hook.js"
+    for tok in (
+        "cvc-focus-review-bbox",
+        "Edit Cuboid/BBox/Review: ON",
+        "cvc-edit-pill-close",
+        "cvc-review-add-box",
+        "cvc-select-camera-2d-bbox",
+        "data-cvc-rev-editor",
+        "cvc-rev-draw-preview",
+    ):
+        assert tok in better_src, f"Missing {tok} in ado-better.js"
+    for tok in (
+        "cvc-se-fchips",
+        "cvc-se-oar-dot",
+        "cvc-se-review-drawer",
+        "cvc-review-update-box",
+        "cvc-focus-review-bbox",
+        "B + Drag on camera",
+        "cvc-review-box-created",
+    ):
+        assert tok in simplify_src, f"Missing {tok} in ado-simplify.js"
+    assert "cvc-review-disarm" not in simplify_src
     manifest = json.loads((EXT_DIR / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "1.0.31"
-    assert "HOOK_VER = '1.0.31'" in main_hook_src
+    assert manifest["version"] == "1.0.33"
+    assert "HOOK_VER = '1.0.33'" in main_hook_src
 
     # 11. Heading / Auto-Fix regressions: Euler<->Quat round-trip, ego-drift parallel exemption,
     # mixed L>W swap + parallel Auto-Fix, and roll/pitch already-optimal discrete yaw guard
