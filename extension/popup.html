@@ -7,94 +7,100 @@
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      width: 344px;
-      max-height: 580px;
+      width: 348px;
+      max-height: 590px;
       overflow-y: auto;
-      background: #0f172a;
+      background: #0b1220;
       color: #e2e8f0;
       font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
-      font-size: 12.5px;
-      line-height: 1.45;
+      font-size: 12px;
+      line-height: 1.38;
     }
+    body::-webkit-scrollbar { width: 6px; }
+    body::-webkit-scrollbar-track { background: #0b1220; }
+    body::-webkit-scrollbar-thumb { background: #26354d; border-radius: 999px; }
+    body::-webkit-scrollbar-thumb:hover { background: #384e70; }
     .wrap {
-      padding: 12px 13px;
+      padding: 10px 11px 11px;
       display: flex;
       flex-direction: column;
-      gap: 9px;
+      gap: 7px;
     }
     .head {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      padding-bottom: 8px;
-      border-bottom: 1px solid #1e293b;
+      padding-bottom: 7px;
+      border-bottom: 1px solid #1c283e;
     }
     .head-title {
       font-weight: 700;
-      font-size: 13px;
+      font-size: 12.5px;
       color: #f8fafc;
       display: flex;
       align-items: center;
       gap: 7px;
     }
     .head-dot {
-      width: 9px;
-      height: 9px;
+      width: 8px;
+      height: 8px;
       border-radius: 999px;
       background: #38bdf8;
-      box-shadow: 0 0 8px rgba(56, 189, 248, 0.7);
+      box-shadow: 0 0 8px rgba(56, 189, 248, 0.8);
       flex-shrink: 0;
     }
     .badges {
       display: flex;
       align-items: center;
-      gap: 5px;
+      gap: 4px;
     }
     .badge {
-      padding: 2px 6px;
+      padding: 1.5px 6px;
       border-radius: 999px;
-      font-size: 10px;
+      font-size: 9.5px;
       font-weight: 700;
       letter-spacing: 0.03em;
       text-transform: uppercase;
+      line-height: 1.35;
+      white-space: nowrap;
     }
     .badge-exp {
-      background: rgba(245, 158, 11, 0.16);
+      background: rgba(245, 158, 11, 0.14);
       color: #fbbf24;
       border: 1px solid rgba(251, 191, 36, 0.35);
     }
     .badge-ver {
-      background: #1e293b;
+      background: #172033;
       color: #94a3b8;
-      border: 1px solid #334155;
+      border: 1px solid #2b3a55;
     }
     .badge-on {
-      background: rgba(16, 185, 129, 0.16);
+      background: rgba(16, 185, 129, 0.14);
       color: #34d399;
       border: 1px solid rgba(52, 211, 153, 0.35);
     }
     .badge-off {
-      background: rgba(148, 163, 184, 0.12);
+      background: rgba(148, 163, 184, 0.1);
       color: #94a3b8;
-      border: 1px solid #334155;
+      border: 1px solid #2b3a55;
     }
     .acc {
-      background: #131c2e;
-      border: 1px solid #24324a;
-      border-radius: 9px;
+      background: #11192a;
+      border: 1px solid #1f2d45;
+      border-radius: 8px;
       overflow: hidden;
-      transition: border-color 0.16s ease;
+      transition: border-color 0.14s ease;
     }
     .acc.is-open {
-      border-color: #33476b;
+      border-color: #2d4061;
     }
     .acc-head {
       width: 100%;
       background: transparent;
       border: 0;
       color: inherit;
-      padding: 9px 11px;
+      padding: 7px 10px;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -112,23 +118,34 @@
       gap: 7px;
       min-width: 0;
     }
+    .grp-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      flex-shrink: 0;
+    }
+    .grp-dot.is-sky { background: #38bdf8; box-shadow: 0 0 6px rgba(56, 189, 248, 0.65); }
+    .grp-dot.is-emerald { background: #34d399; box-shadow: 0 0 6px rgba(52, 211, 153, 0.6); }
+    .grp-dot.is-violet { background: #a78bfa; box-shadow: 0 0 6px rgba(167, 139, 250, 0.6); }
+    .grp-dot.is-amber { background: #fbbf24; box-shadow: 0 0 6px rgba(251, 191, 36, 0.6); }
     .acc-title {
       font-weight: 700;
-      font-size: 12.5px;
+      font-size: 11.8px;
       color: #f1f5f9;
       white-space: nowrap;
+      letter-spacing: 0.01em;
     }
     .acc-head-right {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 5px;
       flex-shrink: 0;
     }
     .acc-chevron {
-      width: 14px;
-      height: 14px;
-      color: #94a3b8;
-      transition: transform 0.2s ease, color 0.16s ease;
+      width: 13px;
+      height: 13px;
+      color: #64748b;
+      transition: transform 0.18s ease, color 0.14s ease;
       flex-shrink: 0;
     }
     .acc.is-open .acc-chevron {
@@ -138,47 +155,51 @@
     .acc-panel {
       display: grid;
       grid-template-rows: 0fr;
-      transition: grid-template-rows 0.22s ease;
+      transition: grid-template-rows 0.18s ease;
     }
     .acc.is-open .acc-panel {
       grid-template-rows: 1fr;
     }
-    .acc-inner {
-      overflow: hidden;
-    }
+    .acc-inner { overflow: hidden; }
     .acc-body {
-      padding: 9px 11px 11px;
-      border-top: 1px solid #1e293b;
+      padding: 6px 10px 8px;
+      border-top: 1px solid #1a2538;
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 0;
+    }
+    .row-item {
+      padding: 6px 0;
+      display: flex;
+      flex-direction: column;
+      gap: 0;
+    }
+    .row-item + .row-item {
+      border-top: 1px solid rgba(30, 41, 59, 0.72);
     }
     .master-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
+      gap: 9px;
       cursor: pointer;
     }
-    .master-row + .master-row {
-      padding-top: 9px;
-      border-top: 1px solid #1e293b;
-    }
     .master-title {
-      font-weight: 700;
-      font-size: 12.5px;
+      font-weight: 600;
+      font-size: 11.6px;
       color: #f1f5f9;
+      line-height: 1.25;
     }
     .master-sub {
-      font-size: 11px;
+      font-size: 10.2px;
       color: #94a3b8;
-      margin-top: 2px;
-      line-height: 1.38;
+      margin-top: 1.5px;
+      line-height: 1.3;
     }
     .switch {
       position: relative;
-      width: 38px;
-      height: 21px;
+      width: 32px;
+      height: 18px;
       flex-shrink: 0;
     }
     .switch input {
@@ -189,113 +210,103 @@
     .slider {
       position: absolute;
       inset: 0;
-      background: #334155;
+      background: #2b3a52;
       border-radius: 999px;
-      transition: background 0.16s ease;
+      transition: background 0.14s ease;
       cursor: pointer;
     }
     .slider::before {
       content: "";
       position: absolute;
-      width: 15px;
-      height: 15px;
+      width: 12px;
+      height: 12px;
       left: 3px;
       top: 3px;
       border-radius: 999px;
       background: #f8fafc;
-      transition: transform 0.16s ease;
+      transition: transform 0.14s ease;
     }
     .switch input:checked + .slider {
       background: #2563eb;
     }
     .switch input:checked + .slider::before {
-      transform: translateX(17px);
+      transform: translateX(14px);
     }
     .sub-opts {
       display: flex;
       flex-direction: column;
-      gap: 9px;
-      padding-top: 9px;
+      gap: 7px;
+      margin-top: 7px;
+      padding-top: 7px;
       border-top: 1px solid #1e293b;
-      transition: opacity 0.15s ease;
+      transition: opacity 0.14s ease;
     }
     .sub-opts.is-disabled {
-      opacity: 0.48;
+      opacity: 0.46;
       pointer-events: none;
     }
     .sec-lbl {
-      font-size: 10.5px;
+      font-size: 9.8px;
       font-weight: 700;
       text-transform: uppercase;
-      letter-spacing: 0.05em;
+      letter-spacing: 0.04em;
       color: #94a3b8;
-      margin-bottom: 4px;
+      margin-bottom: 3px;
     }
     .mode-grid {
       display: grid;
       grid-template-columns: 1fr 1fr;
-      gap: 6px;
+      gap: 5px;
     }
     .mode-opt {
       display: flex;
       flex-direction: column;
-      gap: 2px;
-      padding: 7px 8px;
-      border-radius: 7px;
-      border: 1px solid #293852;
-      background: #0f172a;
+      gap: 1px;
+      padding: 6px 7px;
+      border-radius: 6px;
+      border: 1px solid #26364f;
+      background: #0d1526;
       cursor: pointer;
-      transition: border-color 0.14s ease, background 0.14s ease;
+      transition: border-color 0.12s ease, background 0.12s ease;
     }
-    .mode-opt input {
-      display: none;
-    }
+    .mode-opt input { display: none; }
     .mode-opt.is-selected {
       border-color: #38bdf8;
-      background: rgba(56, 189, 248, 0.12);
+      background: rgba(14, 116, 144, 0.2);
     }
     .mode-name {
-      font-size: 11.5px;
+      font-size: 11px;
       font-weight: 700;
       color: #f1f5f9;
     }
     .mode-desc {
-      font-size: 10px;
+      font-size: 9.8px;
       color: #94a3b8;
-      line-height: 1.3;
     }
     .check-row {
       display: flex;
       align-items: flex-start;
-      gap: 8px;
-      cursor: pointer;
-      font-size: 11.5px;
+      gap: 6px;
+      font-size: 10.6px;
       color: #cbd5e1;
+      cursor: pointer;
+      line-height: 1.3;
     }
     .check-row input {
       margin-top: 2px;
-      accent-color: #3b82f6;
+      accent-color: #38bdf8;
       cursor: pointer;
     }
-    .foot {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      font-size: 11px;
-      color: #94a3b8;
-      padding-top: 2px;
-    }
-    .foot strong {
-      color: #34d399;
-    }
-    .foot strong.is-zero {
-      color: #94a3b8;
-    }
     .z-box {
-      padding-top: 7px;
+      margin-top: 6px;
+      padding: 6px 7px;
+      border-radius: 6px;
+      border: 1px solid #1f2e47;
+      background: #0b1220;
       display: flex;
       flex-direction: column;
-      gap: 6px;
+      gap: 5px;
+      transition: opacity 0.14s ease;
     }
     .z-box.is-disabled {
       opacity: 0.45;
@@ -307,14 +318,14 @@
       gap: 5px;
     }
     .z-num {
-      width: 66px;
-      padding: 4px 6px;
-      border-radius: 6px;
-      border: 1px solid #293852;
-      background: #0f172a;
-      color: #f1f5f9;
-      font-family: ui-monospace, Consolas, monospace;
+      width: 68px;
+      padding: 3px 5px;
+      border-radius: 5px;
+      border: 1px solid #2b3c58;
+      background: #11192a;
+      color: #f8fafc;
       font-size: 11px;
+      font-variant-numeric: tabular-nums;
     }
     .z-num:focus {
       outline: none;
@@ -325,36 +336,40 @@
       font-size: 11px;
     }
     .z-btn {
-      padding: 4px 8px;
-      border-radius: 6px;
-      border: 1px solid #334155;
-      background: #1e293b;
+      padding: 3px 8px;
+      border-radius: 5px;
+      border: 1px solid #2b3c58;
+      background: #162035;
       color: #e2e8f0;
-      font-size: 11px;
+      font-size: 10.5px;
       font-weight: 600;
       cursor: pointer;
     }
+    .z-btn:hover { background: #1e2d48; }
     .z-btn-apply {
-      border-color: rgba(34, 211, 238, 0.45);
-      background: rgba(14, 116, 144, 0.35);
-      color: #cffafe;
-      margin-left: auto;
+      background: rgba(14, 116, 144, 0.34);
+      border-color: rgba(56, 189, 248, 0.55);
+      color: #e0f2fe;
     }
-    .z-btn-apply:hover {
-      border-color: #22d3ee;
-      background: rgba(14, 116, 144, 0.6);
-    }
-    .z-btn:hover {
-      border-color: #475569;
-    }
+    .z-btn-apply:hover { background: rgba(14, 116, 144, 0.54); }
     .z-status {
-      font-size: 10.5px;
+      font-size: 10px;
       color: #94a3b8;
     }
     .z-status.is-active {
       color: #22d3ee;
       font-weight: 600;
     }
+    .foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 10.5px;
+      color: #64748b;
+      padding: 2px 2px 0;
+    }
+    .foot strong { color: #34d399; }
+    .foot strong.is-zero { color: #fbbf24; }
   </style>
 </head>
 <body>
@@ -365,17 +380,20 @@
         <span>Cuboid Check+ Bridge</span>
       </div>
       <div class="badges">
-        <span class="badge badge-ver" id="extVersionLbl">v1.0.39</span>
+        <span class="badge badge-on" id="betterBadge">15/16 ON</span>
+        <span class="badge badge-ver" id="extVersionLbl">v1.0.43</span>
       </div>
     </div>
 
-    <section class="acc is-open" id="accBetter">
-      <button type="button" class="acc-head" data-acc-toggle="accBetter" aria-expanded="true">
+    <!-- Group 1: Editor & Creation -->
+    <section class="acc is-open" id="accEditor">
+      <button type="button" class="acc-head" data-acc-toggle="accEditor" aria-expanded="true">
         <span class="acc-head-left">
-          <span class="acc-title">Make Features Better</span>
+          <span class="grp-dot is-sky"></span>
+          <span class="acc-title">Editor &amp; Creation</span>
         </span>
         <span class="acc-head-right">
-          <span class="badge badge-on" id="betterBadge">ON</span>
+          <span class="badge badge-on" id="badgeEditor">5/5</span>
           <svg class="acc-chevron" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
             <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd" />
           </svg>
@@ -384,44 +402,155 @@
       <div class="acc-panel">
         <div class="acc-inner">
           <div class="acc-body">
-            <label class="master-row" for="optSmartFocus">
-              <div>
-                <div class="master-title">Smart Focus Selected Object</div>
-                <div class="master-sub">Keep focused camera view(s) &amp; zoom when turning Follow OFF (no reset, and fixes native zoom position drift).</div>
-              </div>
-              <span class="switch">
-                <input type="checkbox" id="optSmartFocus" />
-                <span class="slider"></span>
-              </span>
-            </label>
+            <div class="row-item">
+              <label class="master-row" for="optDoubleClickEdit">
+                <div>
+                  <div class="master-title">Double-Click to Move / Resize</div>
+                  <div class="master-sub">Unlock drag/resize at same spot. Hold Click + Shift/B deletes Cuboid, 2D BBox, or Review BBox.</div>
+                </div>
+                <span class="switch">
+                  <input type="checkbox" id="optDoubleClickEdit" />
+                  <span class="slider"></span>
+                </span>
+              </label>
+            </div>
 
-            <label class="master-row" for="optBClickCreate">
-              <div>
-                <div class="master-title">Hold B + Left Click Create Cuboid / Review</div>
-                <div class="master-sub">Hold B/b + Left Click on 3D LiDAR to create a cuboid, or Hold B/b + Left Drag on Camera to draw a Review bbox.</div>
-              </div>
-              <span class="switch">
-                <input type="checkbox" id="optBClickCreate" />
-                <span class="slider"></span>
-              </span>
-            </label>
+            <div class="row-item">
+              <label class="master-row" for="optBClickCreate">
+                <div>
+                  <div class="master-title">B + Left Click Create</div>
+                  <div class="master-sub">Hold or tap B + Click/Drag for Cuboid, 2D BBox (2D BOX), or Review BBox.</div>
+                </div>
+                <span class="switch">
+                  <input type="checkbox" id="optBClickCreate" />
+                  <span class="slider"></span>
+                </span>
+              </label>
+            </div>
 
-            <label class="master-row" for="optDoubleClickEdit">
-              <div>
-                <div class="master-title">Double-Click to Move / Resize</div>
-                <div class="master-sub">Double-click same spot to unlock drag/resize (auto-unlocks new cuboids; Hold Click + Shift/B deletes while unlocked).</div>
+            <div class="row-item">
+              <label class="master-row" for="optOneMouseMode">
+                <div>
+                  <div class="master-title">One Mouse Cuboid Nudge Pad</div>
+                  <div class="master-sub">Shows while Editor is ON: 4 edge arrows, corner yaw, Z, &plusmn;90&deg; &amp; Pitch/Roll (T&middot;G&middot;Y&middot;H).</div>
+                </div>
+                <span class="switch">
+                  <input type="checkbox" id="optOneMouseMode" />
+                  <span class="slider"></span>
+                </span>
+              </label>
+              <div class="z-box" id="oneMouseControls">
+                <div class="z-inputs" style="align-items:center; gap:7px;">
+                  <span class="sec-lbl" style="margin:0; white-space:nowrap;">Opacity</span>
+                  <input type="range" id="oneMouseOpacityRange" min="25" max="100" step="5" style="flex:1; accent-color:#38bdf8; cursor:pointer;" />
+                  <span class="z-status" id="oneMouseOpacityVal" style="min-width:34px; text-align:right; font-weight:700; color:#7dd3fc;">90%</span>
+                </div>
               </div>
-              <span class="switch">
-                <input type="checkbox" id="optDoubleClickEdit" />
-                <span class="slider"></span>
-              </span>
-            </label>
+            </div>
 
-            <div class="master-row" style="flex-direction:column; align-items:stretch; gap:0; cursor:default;">
+            <div class="row-item">
+              <label class="master-row" for="optSizeWheelAdjust">
+                <div>
+                  <div class="master-title">Wheel &amp; Arrow Size Adjuster (L/W/H)</div>
+                  <div class="master-sub">Hover scroll or ▲/▼ with configurable Step (default 0.01m).</div>
+                </div>
+                <span class="switch">
+                  <input type="checkbox" id="optSizeWheelAdjust" />
+                  <span class="slider"></span>
+                </span>
+              </label>
+            </div>
+
+            <div class="row-item">
+              <label class="master-row" for="optMarqueeSelect">
+                <div>
+                  <div class="master-title">Box Select &amp; Group Drag (LiDAR)</div>
+                  <div class="master-sub">Click ▭ Box pill or Alt + Drag to select &amp; move multiple cuboids.</div>
+                </div>
+                <span class="switch">
+                  <input type="checkbox" id="optMarqueeSelect" />
+                  <span class="slider"></span>
+                </span>
+              </label>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Group 2: Camera & View -->
+    <section class="acc is-open" id="accCamera">
+      <button type="button" class="acc-head" data-acc-toggle="accCamera" aria-expanded="true">
+        <span class="acc-head-left">
+          <span class="grp-dot is-emerald"></span>
+          <span class="acc-title">Camera &amp; View</span>
+        </span>
+        <span class="acc-head-right">
+          <span class="badge badge-on" id="badgeCamera">4/4</span>
+          <svg class="acc-chevron" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+            <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd" />
+          </svg>
+        </span>
+      </button>
+      <div class="acc-panel">
+        <div class="acc-inner">
+          <div class="acc-body">
+            <div class="row-item">
+              <label class="master-row" for="optSmartFocus">
+                <div>
+                  <div class="master-title">Smart Focus Selected Object</div>
+                  <div class="master-sub">Keep zoom on Follow OFF, fix drift, &amp; block same-ID re-click zoom reset.</div>
+                </div>
+                <span class="switch">
+                  <input type="checkbox" id="optSmartFocus" />
+                  <span class="slider"></span>
+                </span>
+              </label>
+            </div>
+
+            <div class="row-item">
+              <label class="master-row" for="optCameraLoupe">
+                <div>
+                  <div class="master-title">Floating Camera Magnifier</div>
+                  <div class="master-sub">Draggable icon &rarr; open lens &rarr; drag, scroll zoom, rim-drag resize, &times; minimize.</div>
+                </div>
+                <span class="switch">
+                  <input type="checkbox" id="optCameraLoupe" />
+                  <span class="slider"></span>
+                </span>
+              </label>
+              <div class="z-box" id="loupeControls">
+                <div class="z-inputs" style="align-items:center; gap:7px;">
+                  <span class="sec-lbl" style="margin:0; white-space:nowrap;">Zoom</span>
+                  <input type="range" id="loupeZoomRange" min="1.5" max="20" step="0.5" style="flex:1; accent-color:#38bdf8; cursor:pointer;" />
+                  <span class="z-status" id="loupeZoomVal" style="min-width:36px; text-align:right; font-weight:700; color:#7dd3fc;">3.0×</span>
+                </div>
+                <div class="z-inputs" style="align-items:center; gap:7px;">
+                  <span class="sec-lbl" style="margin:0; white-space:nowrap;">Radius</span>
+                  <input type="range" id="loupeRadiusRange" min="70" max="220" step="5" style="flex:1; accent-color:#38bdf8; cursor:pointer;" />
+                  <span class="z-status" id="loupeRadiusVal" style="min-width:36px; text-align:right; font-weight:700; color:#7dd3fc;">110px</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="row-item">
+              <label class="master-row" for="optPcdObjectIds">
+                <div>
+                  <div class="master-title">Show Object IDs on 3D PCD (Syncs with I)</div>
+                  <div class="master-sub">Floating tracking IDs on 3D LiDAR alongside Camera views.</div>
+                </div>
+                <span class="switch">
+                  <input type="checkbox" id="optPcdObjectIds" />
+                  <span class="slider"></span>
+                </span>
+              </label>
+            </div>
+
+            <div class="row-item">
               <label class="master-row" for="optSavedZFilter">
                 <div>
                   <div class="master-title">Saved Height (Z) Filter</div>
-                  <div class="master-sub">Lock your Height Range across all frames &amp; sequences (prevents auto-reset on frame change).</div>
+                  <div class="master-sub">Lock Height Range across all frames &amp; sequences.</div>
                 </div>
                 <span class="switch">
                   <input type="checkbox" id="optSavedZFilter" />
@@ -439,171 +568,150 @@
                 <div class="z-status" id="zStatusLbl">Drag Height range in Settings or enter Min/Max here.</div>
               </div>
             </div>
+          </div>
+        </div>
+      </div>
+    </section>
 
-            <label class="master-row" for="optSmartFrameSelect">
-              <div>
-                <div class="master-title">Smart Frame Selection</div>
-                <div class="master-sub">No auto-select on load or empty switch; keeps same ID only if present in next frame.</div>
-              </div>
-              <span class="switch">
-                <input type="checkbox" id="optSmartFrameSelect" />
-                <span class="slider"></span>
-              </span>
-            </label>
-
-            <label class="master-row" for="optKeepFocusOnSave">
-              <div>
-                <div class="master-title">Keep Focus After Save</div>
-                <div class="master-sub">Preserve selected object &amp; focus after saving a frame (merged mode).</div>
-              </div>
-              <span class="switch">
-                <input type="checkbox" id="optKeepFocusOnSave" />
-                <span class="slider"></span>
-              </span>
-            </label>
-
-            <label class="master-row" for="optSimplifyEdit">
-              <div>
-                <div class="master-title">Simplify Edit HUD</div>
-                <div class="master-sub">Compact top-left object editor when left menu collapses, plus merged top-right frame selector dropdown with filtered marks &amp; bottom-left Height (Z) bar.</div>
-              </div>
-              <span class="switch">
-                <input type="checkbox" id="optSimplifyEdit" />
-                <span class="slider"></span>
-              </span>
-            </label>
-
-            <label class="master-row" for="optSmartMinId">
-              <div>
-                <div class="master-title">Smart Min Available ID</div>
-                <div class="master-sub">Assign the smallest unused tracking ID across all frames in the sequence when creating a new cuboid.</div>
-              </div>
-              <span class="switch">
-                <input type="checkbox" id="optSmartMinId" />
-                <span class="slider"></span>
-              </span>
-            </label>
-
-            <label class="master-row" for="optDblRightClickPreview">
-              <div>
-                <div class="master-title">Double Right-Click Preview (M)</div>
-                <div class="master-sub">Double right-click on 3D LiDAR with an object selected to open the all-frames preview (M).</div>
-              </div>
-              <span class="switch">
-                <input type="checkbox" id="optDblRightClickPreview" />
-                <span class="slider"></span>
-              </span>
-            </label>
-
-            <label class="master-row" for="optSizeUnifyUndo">
-              <div>
-                <div class="master-title">Undo for Size Unify (M)</div>
-                <div class="master-sub">Snapshot affected frames before M Apply so you can 1-click Undo size changes and accidental ID splits (Default OFF).</div>
-              </div>
-              <span class="switch">
-                <input type="checkbox" id="optSizeUnifyUndo" />
-                <span class="slider"></span>
-              </span>
-            </label>
-
-            <label class="master-row" for="optSizeWheelAdjust">
-              <div>
-                <div class="master-title">Wheel &amp; Arrow Size Adjuster (L/W/H)</div>
-                <div class="master-sub">Hover &amp; scroll or click ▲/▼ on L/W/H with configurable Step (default 0.01m) in both main menu and Simplify HUD.</div>
-              </div>
-              <span class="switch">
-                <input type="checkbox" id="optSizeWheelAdjust" />
-                <span class="slider"></span>
-              </span>
-            </label>
-
-            <label class="master-row" for="optMarqueeSelect">
-              <div>
-                <div class="master-title">Box Select &amp; Group Drag (LiDAR)</div>
-                <div class="master-sub">Click ▭ Box pill (or hold Alt + Left Drag) on 3D LiDAR to select multiple cuboids and drag them together.</div>
-              </div>
-              <span class="switch">
-                <input type="checkbox" id="optMarqueeSelect" />
-                <span class="slider"></span>
-              </span>
-            </label>
-
-            <label class="master-row" for="optCompactToast">
-              <div>
-                <div class="master-title">Compact 1-Line Scrollable Toast</div>
-                <div class="master-sub">Keep top-center notification popups compact (1 line) with mouse-wheel scrolling for long messages.</div>
-              </div>
-              <span class="switch">
-                <input type="checkbox" id="optCompactToast" />
-                <span class="slider"></span>
-              </span>
-            </label>
-
-            <label class="master-row" for="optPcdObjectIds">
-              <div>
-                <div class="master-title">Show Object IDs on 3D PCD (Syncs with I)</div>
-                <div class="master-sub">Display cuboid tracking IDs on 3D LiDAR alongside Camera views. Press I to toggle both together.</div>
-              </div>
-              <span class="switch">
-                <input type="checkbox" id="optPcdObjectIds" />
-                <span class="slider"></span>
-              </span>
-            </label>
-
-            <div class="master-row" style="flex-direction:column; align-items:stretch; gap:0; cursor:default;">
-              <label class="master-row" for="optOneMouseMode">
+    <!-- Group 3: Workflow & HUD -->
+    <section class="acc" id="accWorkflow">
+      <button type="button" class="acc-head" data-acc-toggle="accWorkflow" aria-expanded="false">
+        <span class="acc-head-left">
+          <span class="grp-dot is-violet"></span>
+          <span class="acc-title">Workflow &amp; HUD</span>
+        </span>
+        <span class="acc-head-right">
+          <span class="badge badge-on" id="badgeWorkflow">5/5</span>
+          <svg class="acc-chevron" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+            <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd" />
+          </svg>
+        </span>
+      </button>
+      <div class="acc-panel">
+        <div class="acc-inner">
+          <div class="acc-body">
+            <div class="row-item">
+              <label class="master-row" for="optSimplifyEdit">
                 <div>
-                  <div class="master-title">One Mouse Cuboid Nudge Pad</div>
-                  <div class="master-sub">4 edge arrows + 2 front-corner rotate handles on the cuboid, plus a slim Z / &plusmn;90&deg; / Step micro-pad (full Undo).</div>
+                  <div class="master-title">Simplify Edit HUD</div>
+                  <div class="master-sub">Compact draggable object editor, merged frame bar &amp; mini Z-range slider.</div>
                 </div>
                 <span class="switch">
-                  <input type="checkbox" id="optOneMouseMode" />
+                  <input type="checkbox" id="optSimplifyEdit" />
                   <span class="slider"></span>
                 </span>
               </label>
-              <div class="z-box" id="oneMouseControls">
-                <div class="z-inputs" style="align-items:center; gap:8px;">
-                  <span class="sec-lbl" style="margin:0; white-space:nowrap;">Pad Opacity</span>
-                  <input type="range" id="oneMouseOpacityRange" min="25" max="100" step="5" style="flex:1; accent-color:#38bdf8; cursor:pointer;" />
-                  <span class="z-status" id="oneMouseOpacityVal" style="min-width:34px; text-align:right; font-weight:700; color:#7dd3fc;">90%</span>
-                </div>
-              </div>
             </div>
 
-            <div class="master-row" style="flex-direction:column; align-items:stretch; gap:0; cursor:default;">
-              <label class="master-row" for="optCameraLoupe">
+            <div class="row-item">
+              <label class="master-row" for="optSmartFrameSelect">
                 <div>
-                  <div class="master-title">Floating Camera Magnifier</div>
-                  <div class="master-sub">Draggable floating icon — click to open circular lens, drag anywhere to inspect, scroll to zoom, drag rim edge to resize, click &times; to minimize.</div>
+                  <div class="master-title">Smart Frame Selection</div>
+                  <div class="master-sub">Keep same ID on frame switch only if present; no auto-select on load.</div>
                 </div>
                 <span class="switch">
-                  <input type="checkbox" id="optCameraLoupe" />
+                  <input type="checkbox" id="optSmartFrameSelect" />
                   <span class="slider"></span>
                 </span>
               </label>
-              <div class="z-box" id="loupeControls">
-                <div class="z-inputs" style="align-items:center; gap:8px;">
-                  <span class="sec-lbl" style="margin:0; white-space:nowrap;">Magnifier Zoom</span>
-                  <input type="range" id="loupeZoomRange" min="1.5" max="20" step="0.5" style="flex:1; accent-color:#38bdf8; cursor:pointer;" />
-                  <span class="z-status" id="loupeZoomVal" style="min-width:38px; text-align:right; font-weight:700; color:#7dd3fc;">3.0×</span>
+            </div>
+
+            <div class="row-item">
+              <label class="master-row" for="optKeepFocusOnSave">
+                <div>
+                  <div class="master-title">Keep Focus After Save</div>
+                  <div class="master-sub">Preserve selected cuboid &amp; focus after saving a frame.</div>
                 </div>
-                <div class="z-inputs" style="align-items:center; gap:8px; margin-top:6px;">
-                  <span class="sec-lbl" style="margin:0; white-space:nowrap;">Lens Radius</span>
-                  <input type="range" id="loupeRadiusRange" min="70" max="220" step="5" style="flex:1; accent-color:#38bdf8; cursor:pointer;" />
-                  <span class="z-status" id="loupeRadiusVal" style="min-width:38px; text-align:right; font-weight:700; color:#7dd3fc;">110px</span>
+                <span class="switch">
+                  <input type="checkbox" id="optKeepFocusOnSave" />
+                  <span class="slider"></span>
+                </span>
+              </label>
+            </div>
+
+            <div class="row-item">
+              <label class="master-row" for="optSmartMinId">
+                <div>
+                  <div class="master-title">Smart Min Available ID</div>
+                  <div class="master-sub">Pick smallest unused tracking ID across all sequence frames.</div>
                 </div>
-              </div>
+                <span class="switch">
+                  <input type="checkbox" id="optSmartMinId" />
+                  <span class="slider"></span>
+                </span>
+              </label>
+            </div>
+
+            <div class="row-item">
+              <label class="master-row" for="optCompactToast">
+                <div>
+                  <div class="master-title">Compact 1-Line Scrollable Toast</div>
+                  <div class="master-sub">Constrain top-center toast to 1 line with wheel scroll.</div>
+                </div>
+                <span class="switch">
+                  <input type="checkbox" id="optCompactToast" />
+                  <span class="slider"></span>
+                </span>
+              </label>
             </div>
           </div>
         </div>
       </div>
     </section>
 
+    <!-- Group 4: Batch Preview (M) -->
+    <section class="acc" id="accBatch">
+      <button type="button" class="acc-head" data-acc-toggle="accBatch" aria-expanded="false">
+        <span class="acc-head-left">
+          <span class="grp-dot is-amber"></span>
+          <span class="acc-title">Batch Preview (M)</span>
+        </span>
+        <span class="acc-head-right">
+          <span class="badge badge-on" id="badgeBatch">1/2</span>
+          <svg class="acc-chevron" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+            <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd" />
+          </svg>
+        </span>
+      </button>
+      <div class="acc-panel">
+        <div class="acc-inner">
+          <div class="acc-body">
+            <div class="row-item">
+              <label class="master-row" for="optDblRightClickPreview">
+                <div>
+                  <div class="master-title">Double Right-Click Preview (M)</div>
+                  <div class="master-sub">Double right-click on 3D LiDAR with an object selected to open M preview.</div>
+                </div>
+                <span class="switch">
+                  <input type="checkbox" id="optDblRightClickPreview" />
+                  <span class="slider"></span>
+                </span>
+              </label>
+            </div>
+
+            <div class="row-item">
+              <label class="master-row" for="optSizeUnifyUndo">
+                <div>
+                  <div class="master-title">Undo for Size Unify (M)</div>
+                  <div class="master-sub">Snapshot affected frames for 1-click rollback (Default OFF).</div>
+                </div>
+                <span class="switch">
+                  <input type="checkbox" id="optSizeUnifyUndo" />
+                  <span class="slider"></span>
+                </span>
+              </label>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Group 5: Experimental 360° Camera View -->
     <section class="acc" id="accCam360">
       <button type="button" class="acc-head" data-acc-toggle="accCam360" aria-expanded="false">
         <span class="acc-head-left">
           <span class="acc-title">360° Camera View</span>
-          <span class="badge badge-exp">Experimental</span>
+          <span class="badge badge-exp">Exp</span>
         </span>
         <span class="acc-head-right">
           <span class="badge badge-off" id="cam360Badge">OFF</span>
@@ -615,43 +723,45 @@
       <div class="acc-panel">
         <div class="acc-inner">
           <div class="acc-body">
-            <label class="master-row" for="optEnabled">
-              <div>
-                <div class="master-title">Single-View 360° Drag Camera</div>
-                <div class="master-sub">Shows 1 full camera view; click &amp; drag left/right to rotate 360°</div>
-              </div>
-              <span class="switch">
-                <input type="checkbox" id="optEnabled" />
-                <span class="slider"></span>
-              </span>
-            </label>
-
-            <div class="sub-opts" id="subOpts">
-              <div>
-                <div class="sec-lbl">Rotation Mode</div>
-                <div class="mode-grid">
-                  <label class="mode-opt" id="modeStripCard">
-                    <input type="radio" name="camMode" value="strip" />
-                    <span class="mode-name">L1 · Strip</span>
-                    <span class="mode-desc">Bounded LEFT → REAR drag</span>
-                  </label>
-                  <label class="mode-opt" id="modeLoopCard">
-                    <input type="radio" name="camMode" value="loop360" />
-                    <span class="mode-name">L2 · 360° Loop</span>
-                    <span class="mode-desc">Continuous wrap-around 360°</span>
-                  </label>
+            <div class="row-item">
+              <label class="master-row" for="optEnabled">
+                <div>
+                  <div class="master-title">Single-View 360° Drag Camera</div>
+                  <div class="master-sub">Shows 1 full camera view; drag left/right to rotate 360°.</div>
                 </div>
+                <span class="switch">
+                  <input type="checkbox" id="optEnabled" />
+                  <span class="slider"></span>
+                </span>
+              </label>
+
+              <div class="sub-opts" id="subOpts">
+                <div>
+                  <div class="sec-lbl">Rotation Mode</div>
+                  <div class="mode-grid">
+                    <label class="mode-opt" id="modeStripCard">
+                      <input type="radio" name="camMode" value="strip" />
+                      <span class="mode-name">L1 · Strip</span>
+                      <span class="mode-desc">Bounded LEFT → REAR</span>
+                    </label>
+                    <label class="mode-opt" id="modeLoopCard">
+                      <input type="radio" name="camMode" value="loop360" />
+                      <span class="mode-name">L2 · 360° Loop</span>
+                      <span class="mode-desc">Wrap-around 360°</span>
+                    </label>
+                  </div>
+                </div>
+
+                <label class="check-row" for="optFillCover">
+                  <input type="checkbox" id="optFillCover" />
+                  <span><strong>Fill camera frame</strong> (crop bars &amp; lock vertical scroll)</span>
+                </label>
+
+                <label class="check-row" for="optAutoVertical">
+                  <input type="checkbox" id="optAutoVertical" />
+                  <span>Auto-vertical when <strong>Follow</strong> shows 2+ views</span>
+                </label>
               </div>
-
-              <label class="check-row" for="optFillCover">
-                <input type="checkbox" id="optFillCover" />
-                <span><strong>Fill camera frame</strong> (crop black bars &amp; lock vertical scroll)</span>
-              </label>
-
-              <label class="check-row" for="optAutoVertical">
-                <input type="checkbox" id="optAutoVertical" />
-                <span>Auto-switch back to vertical stack when <strong>Follow selected object</strong> displays 2+ views</span>
-              </label>
             </div>
           </div>
         </div>

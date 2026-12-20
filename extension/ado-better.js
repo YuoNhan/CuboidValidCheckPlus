@@ -9,7 +9,7 @@
   const STORAGE_KEY = 'cvc_better_opts';
   const ZFILTER_STORAGE_KEY = 'cvc_saved_zfilter';
   const UNIFY_UNDO_MIGRATION_KEY = 'cvc_unify_undo_default_off_v26';
-  const MAIN_HOOK_VER = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.0.39';
+  const MAIN_HOOK_VER = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.0.43';
   const {
     isIn2DBoxMode,
     normalizeSavedZ,
@@ -69,8 +69,12 @@
   let styleEl = null;
   let pillEl = null;
 
-  // B Hold state (Hold B/b + Left Click on LiDAR cuboid / Hold B/b + Left Drag on Camera review bbox)
-  let bHeld = false;
+  // B + Left Click / Drag create state (dual Hold + One-Shot Arm, decoupled from floating loupe)
+  let isKeyBDown = false;
+  let bArmed = false;
+  let bUsedWhileHeld = false;
+  let bDownAt = 0;
+  let suppressNextBKeyUp = false;
   let bPillEl = null;
 
   // Double-click to Move / Resize & Reverse Delete & Auto-unlock state
@@ -81,14 +85,17 @@
   let pendingLidarGuard = null;
   let pendingCreateUnlockPointerId = null;
   let activeLidarLeftPress = null;
+  let activeCam2DLeftPress = null;
+  let isDispatching2DBoxDelete = false;
   let suppressNextCamDblClickUntil = 0;
   let isDispatchingCancel = false;
   let editPillEl = null;
   let editWatchTimer = null;
 
-  // Review BBox B+Drag draw & Editor Move/Resize overlay state
+  // Review BBox & 2D BBox B+Click/Drag draw & Editor Move/Resize overlay state
   let hoveredSurface = '';
   let activeReviewDraw = null;
+  let active2DBboxDraw = null;
   let activeReviewEdit = null;
   let lastPointerClient = { x: 0, y: 0, target: null };
 
@@ -400,6 +407,11 @@
         grid-template-columns: 1fr 1fr;
         gap: 3px;
       }
+      .cvc-om-trow {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 2px;
+      }
       .cvc-om-btn {
         height: 21px;
         padding: 0 2px;
@@ -436,6 +448,18 @@
       .cvc-om-btn.is-q90:hover {
         border-color: #fbbf24;
         background: rgba(180, 83, 9, 0.38);
+      }
+      .cvc-om-btn.is-tilt {
+        height: 20px;
+        font-size: 9px;
+        color: #ddd6fe;
+        border-color: rgba(167, 139, 250, 0.42);
+        background: rgba(76, 29, 149, 0.34);
+      }
+      .cvc-om-btn.is-tilt:hover {
+        border-color: #c4b5fd;
+        background: rgba(109, 40, 217, 0.52);
+        color: #ffffff;
       }
       .cvc-om-steps {
         display: flex;
@@ -527,6 +551,11 @@
         border-color: #fbbf24;
         background: rgba(180, 83, 9, 0.82);
         color: #fef3c7;
+      }
+      /* Hide native top-right corner X delete button on Review BBoxes */
+      main svg[role="img"][aria-label] g:has(> text[dominant-baseline="central"]) {
+        display: none !important;
+        pointer-events: none !important;
       }
       /* Floating Camera Magnifier Icon (FAB) & Draggable / Rim-Resizable Lens */
       #cvc-loupe-fab {
@@ -1005,7 +1034,7 @@
       e.stopPropagation();
       if (!opts.marqueeSelect || isIn2DBoxMode()) return;
       marqueeArmed = !marqueeArmed;
-      if (marqueeArmed && bHeld) {
+      if (marqueeArmed && (isKeyBDown || bArmed)) {
         cancelBCreate();
       }
       repositionMarqueePill();
@@ -1243,19 +1272,43 @@
     };
   }
 
+  function isTileIn2DBoxMode(tileEl) {
+    if (!tileEl || !tileEl.querySelectorAll) return false;
+    for (const sp of tileEl.querySelectorAll('span')) {
+      if (sp.isConnected && D.normText(sp.textContent) === '2D BOX' && D.isVisible(sp)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function canBCreate2DBboxNow() {
+    return Boolean(isIn2DBoxMode() && document.documentElement.dataset.cvcSelectedCount === '1');
+  }
+
   function isBCreateActiveNow() {
-    return Boolean(bHeld && opts.bClickCreate && (!isIn2DBoxMode() || Boolean(getArmedReviewDrawSpec())));
+    return Boolean(
+      opts.bClickCreate &&
+      (isKeyBDown || bArmed) &&
+      (!isIn2DBoxMode() || Boolean(getArmedReviewDrawSpec()) || canBCreate2DBboxNow())
+    );
   }
 
   function updateBPillText() {
     if (!bPillEl || !bPillEl.isConnected) return;
     const spec = getArmedReviewDrawSpec();
     if (spec && (hoveredSurface === 'camera' || isIn2DBoxMode())) {
-      bPillEl.textContent = `Hold B + Drag: Review (${spec.errorType})`;
-      bPillEl.title = 'Hold B and drag on camera image to draw a review bbox';
+      bPillEl.textContent = `B + Drag · Review: ${spec.errorType} (Esc)`;
+      bPillEl.title = 'Drag on camera image to create review bbox — click here or press Esc to cancel';
+    } else if (canBCreate2DBboxNow()) {
+      bPillEl.textContent = 'B + Click / Drag · Create 2D BBox (Esc)';
+      bPillEl.title = 'Click or drag on 2D BOX camera view to create a 2D bbox for the selected object';
+    } else if (spec) {
+      bPillEl.textContent = 'B + Click LiDAR / B + Drag Camera (Esc)';
+      bPillEl.title = 'Click 3D LiDAR for cuboid, or drag on camera for review bbox — press Esc to cancel';
     } else {
-      bPillEl.textContent = 'Hold B + Click: Create Cuboid';
-      bPillEl.title = 'Hold B and left-click on 3D LiDAR to place a cuboid';
+      bPillEl.textContent = 'B Create · Click LiDAR (Esc)';
+      bPillEl.title = 'Click 3D LiDAR to place a cuboid — click here or press Esc to cancel';
     }
   }
 
@@ -1319,10 +1372,13 @@
   }
 
   function syncBCreateState() {
-    const canLidar = Boolean(bHeld && opts.bClickCreate && !isIn2DBoxMode());
-    const canReview = Boolean(bHeld && opts.bClickCreate && Boolean(getArmedReviewDrawSpec()));
+    const active = Boolean(opts.bClickCreate && (isKeyBDown || bArmed));
+    const canLidar = Boolean(active && !isIn2DBoxMode());
+    const canReview = Boolean(active && Boolean(getArmedReviewDrawSpec()));
+    const canCam2D = Boolean(active && canBCreate2DBboxNow());
     document.documentElement.dataset.cvcBActive = canLidar ? '1' : '0';
     document.documentElement.dataset.cvcRevBReady = canReview ? '1' : '0';
+    document.documentElement.dataset.cvcCam2DBReady = canCam2D ? '1' : '0';
     repositionBottomLeftPills();
     updateBPillText();
   }
@@ -1515,7 +1571,7 @@
     degBtn.type = 'button';
     degBtn.className = 'cvc-om-deg';
     degBtn.textContent = `${oneMouseYawDeg}\u00b0`;
-    degBtn.title = 'Fine rotation step for corner handles (click to cycle 0.5\u00b0 / 1\u00b0 / 5\u00b0)';
+    degBtn.title = 'Fine angle step for corner yaw & P/R tilt (click to cycle 0.5\u00b0 / 1\u00b0 / 5\u00b0)';
     degBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -1574,6 +1630,26 @@
     qRow.appendChild(q90L);
     qRow.appendChild(q90R);
 
+    // Pitch / Roll tilt buttons matching ADO T / G / Y / H hotkeys
+    const tRow = document.createElement('div');
+    tRow.className = 'cvc-om-trow';
+    const makeTiltBtn = (label, titleText, kind, sign) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'cvc-om-btn is-tilt';
+      btn.textContent = label;
+      btn.title = `${titleText} — click, hold, or scroll`;
+      bindHoldAndWheel(btn, (m) => dispatchOneMouseTransform({
+        kind,
+        deltaRad: (sign * m * oneMouseYawDeg * Math.PI) / 180,
+      }));
+      return btn;
+    };
+    tRow.appendChild(makeTiltBtn('P\u2212', 'Pitch \u2212 (T)', 'pitch', -1));
+    tRow.appendChild(makeTiltBtn('P+', 'Pitch + (G)', 'pitch', 1));
+    tRow.appendChild(makeTiltBtn('R\u2212', 'Roll \u2212 (Y)', 'roll', -1));
+    tRow.appendChild(makeTiltBtn('R+', 'Roll + (H)', 'roll', 1));
+
     const stepsRow = document.createElement('div');
     stepsRow.className = 'cvc-om-steps';
     for (const [pVal, pLbl] of [[0.01, '.01'], [0.05, '.05'], [0.1, '.1']]) {
@@ -1621,6 +1697,7 @@
     pad.appendChild(head);
     pad.appendChild(zRow);
     pad.appendChild(qRow);
+    pad.appendChild(tRow);
     pad.appendChild(stepsRow);
     document.body.appendChild(pad);
     oneMousePadEl = pad;
@@ -1645,17 +1722,17 @@
   }
 
   function requestOneMouseRect() {
-    if (!opts.oneMouseMode || oneMouseQueryRaf) return;
+    if (!opts.oneMouseMode || !editUnlocked || oneMouseQueryRaf) return;
     oneMouseQueryRaf = requestAnimationFrame(() => {
       oneMouseQueryRaf = 0;
-      if (opts.oneMouseMode && !isIn2DBoxMode()) {
+      if (opts.oneMouseMode && editUnlocked && !isIn2DBoxMode()) {
         window.dispatchEvent(new CustomEvent('cvc-one-mouse-query-rect'));
       }
     });
   }
 
   function repositionOneMousePad() {
-    if (!opts.oneMouseMode || oneMouseSelectedCount !== 1 || isIn2DBoxMode()) {
+    if (!opts.oneMouseMode || !editUnlocked || oneMouseSelectedCount !== 1 || isIn2DBoxMode()) {
       hideOneMouseAll();
       return;
     }
@@ -2194,7 +2271,7 @@
           clonedSvg.removeAttribute('id');
           clonedSvg.removeAttribute('role');
           clonedSvg.removeAttribute('aria-label');
-          clonedSvg.querySelectorAll('[data-cvc-rev-editor="1"], .cvc-rev-draw-preview').forEach((n) => n.remove());
+          clonedSvg.querySelectorAll('[data-cvc-rev-editor="1"], .cvc-rev-draw-preview, .cvc-2dbox-draw-preview').forEach((n) => n.remove());
           clonedSvg.querySelectorAll('[style]').forEach((el) => {
             if (el.style && el.style.pointerEvents) el.style.pointerEvents = 'none';
           });
@@ -2233,7 +2310,10 @@
   }
 
   function cancelBCreate() {
-    bHeld = false;
+    isKeyBDown = false;
+    bArmed = false;
+    bUsedWhileHeld = false;
+    bDownAt = 0;
     syncBCreateState();
   }
 
@@ -2386,7 +2466,7 @@
     const lbl = tileEl ? readCameraTileLabel(tileEl) : '';
     const cameraName = lbl ? lbl.toLowerCase() : '';
     if (!cameraName) return null;
-    return { svg, cameraName, imgW: sz.imgW, imgH: sz.imgH };
+    return { svg, tileEl, cameraName, imgW: sz.imgW, imgH: sz.imgH };
   }
 
   function clearAllReviewEditOverlays() {
@@ -2494,6 +2574,8 @@
     pendingLidarGuard = null;
     repositionBottomLeftPills();
     renderReviewEditOverlays();
+    requestOneMouseRect();
+    repositionOneMousePad();
     if (editWatchTimer) clearInterval(editWatchTimer);
     editWatchTimer = setInterval(() => {
       if (document.hidden) return;
@@ -2516,6 +2598,7 @@
     lastEditOnClick = null;
     pendingLidarGuard = null;
     activeLidarLeftPress = null;
+    activeCam2DLeftPress = null;
     if (activeReviewEdit) {
       if (activeReviewEdit.previewRect) activeReviewEdit.previewRect.remove();
       activeReviewEdit = null;
@@ -2525,6 +2608,7 @@
       editWatchTimer = null;
     }
     clearAllReviewEditOverlays();
+    hideOneMouseAll();
     repositionBottomLeftPills();
   }
 
@@ -2943,53 +3027,140 @@
   }
 
   window.addEventListener('keydown', (e) => {
+    if (isDispatching2DBoxDelete) return;
     const t = e.target;
     if (t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable)) return;
 
     const isShiftPress = e.code === 'ShiftLeft' || e.code === 'ShiftRight' || e.key === 'Shift';
     const isBKey = (e.code === 'KeyB' || e.key === 'b' || e.key === 'B') && !e.ctrlKey && !e.altKey && !e.metaKey;
 
-    // Reverse Delete: Hold Left Click on LiDAR + Shift/B while Edit Unlocked -> cancel drag + Delete cuboid
-    if (editUnlocked && activeLidarLeftPress && !e.ctrlKey && !e.altKey && !e.metaKey && (isShiftPress || isBKey)) {
-      if (!e.repeat) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        const { canvas, pointerId } = activeLidarLeftPress;
-        activeLidarLeftPress = null;
-        pendingLidarGuard = null;
-
-        isDispatchingCancel = true;
-        try {
-          canvas.dispatchEvent(new PointerEvent('pointercancel', {
-            bubbles: true,
-            cancelable: false,
-            pointerId,
-            pointerType: 'mouse',
-            isPrimary: true,
+    // Reverse Delete: Hold Left Click + Shift/B while Edit Unlocked -> Review BBox / 2D BBox / 3D Cuboid
+    if (editUnlocked && !e.ctrlKey && !e.altKey && !e.metaKey && (isShiftPress || isBKey)) {
+      if (activeReviewEdit) {
+        if (!e.repeat) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          if (isBKey) {
+            suppressNextBKeyUp = true;
+          }
+          const ed = activeReviewEdit;
+          activeReviewEdit = null;
+          if (ed.previewRect) ed.previewRect.remove();
+          ensureMainHookLoaded();
+          window.dispatchEvent(new CustomEvent('cvc-review-remove', {
+            detail: { frameNo: ed.frameNo, id: ed.boxId },
           }));
-        } finally {
-          isDispatchingCancel = false;
+          loupeCloneDirty = true;
+          requestAnimationFrame(() => renderReviewEditOverlays());
+        } else {
+          e.preventDefault();
+          e.stopImmediatePropagation();
         }
-
-        window.dispatchEvent(new KeyboardEvent('keydown', {
-          key: 'Delete',
-          code: 'Delete',
-          keyCode: 46,
-          which: 46,
-          bubbles: true,
-          cancelable: true,
-        }));
-      } else {
-        e.preventDefault();
-        e.stopImmediatePropagation();
+        return;
       }
-      return;
+      if (activeCam2DLeftPress) {
+        if (!e.repeat) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          if (isBKey) {
+            suppressNextBKeyUp = true;
+          }
+          const { target: bboxEl, pointerId } = activeCam2DLeftPress;
+          activeCam2DLeftPress = null;
+          isDispatchingCancel = true;
+          try {
+            if (bboxEl && bboxEl.isConnected) {
+              bboxEl.dispatchEvent(new PointerEvent('pointerup', {
+                bubbles: true,
+                cancelable: false,
+                pointerId,
+                pointerType: 'mouse',
+                isPrimary: true,
+              }));
+            }
+          } finally {
+            isDispatchingCancel = false;
+          }
+          isDispatching2DBoxDelete = true;
+          try {
+            window.dispatchEvent(new KeyboardEvent('keydown', {
+              key: 'b',
+              code: 'KeyB',
+              keyCode: 66,
+              which: 66,
+              bubbles: true,
+              cancelable: true,
+            }));
+          } finally {
+            isDispatching2DBoxDelete = false;
+          }
+          loupeCloneDirty = true;
+          if (loupeOpen && opts.cameraLoupe) scheduleLoupeUpdate();
+        } else {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+        }
+        return;
+      }
+      if (activeLidarLeftPress) {
+        if (!e.repeat) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          if (isBKey) {
+            suppressNextBKeyUp = true;
+          }
+          const { canvas, pointerId } = activeLidarLeftPress;
+          activeLidarLeftPress = null;
+          pendingLidarGuard = null;
+
+          isDispatchingCancel = true;
+          try {
+            canvas.dispatchEvent(new PointerEvent('pointercancel', {
+              bubbles: true,
+              cancelable: false,
+              pointerId,
+              pointerType: 'mouse',
+              isPrimary: true,
+            }));
+          } finally {
+            isDispatchingCancel = false;
+          }
+
+          window.dispatchEvent(new KeyboardEvent('keydown', {
+            key: 'Delete',
+            code: 'Delete',
+            keyCode: 46,
+            which: 46,
+            bubbles: true,
+            cancelable: true,
+          }));
+        } else {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+        }
+        return;
+      }
     }
 
     if (isBKey) {
-      if (opts.bClickCreate && !bHeld) {
-        bHeld = true;
-        ensureMainHookLoaded();
+      if (opts.bClickCreate && (!isIn2DBoxMode() || Boolean(getArmedReviewDrawSpec()) || canBCreate2DBboxNow())) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.repeat) {
+          if (bArmed && !isKeyBDown) {
+            bArmed = false;
+            bUsedWhileHeld = false;
+            bDownAt = 0;
+          } else {
+            bArmed = true;
+            bUsedWhileHeld = false;
+            bDownAt = Date.now();
+            ensureMainHookLoaded();
+          }
+        } else {
+          bArmed = true;
+        }
+        isKeyBDown = true;
         syncBCreateState();
       }
       return;
@@ -3002,10 +3173,14 @@
       repositionMarqueePill();
     }
 
-    if ((bHeld || activeReviewDraw) && e.code === 'Escape') {
+    if ((bArmed || isKeyBDown || activeReviewDraw || active2DBboxDraw) && e.code === 'Escape') {
       if (activeReviewDraw) {
         if (activeReviewDraw.previewRect) activeReviewDraw.previewRect.remove();
         activeReviewDraw = null;
+      }
+      if (active2DBboxDraw) {
+        if (active2DBboxDraw.previewRect) active2DBboxDraw.previewRect.remove();
+        active2DBboxDraw = null;
       }
       cancelBCreate();
     }
@@ -3031,8 +3206,20 @@
 
   window.addEventListener('keyup', (e) => {
     const isBKey = e.code === 'KeyB' || e.key === 'b' || e.key === 'B';
-    if (isBKey && bHeld) {
-      bHeld = false;
+    if (isBKey) {
+      if (suppressNextBKeyUp) {
+        suppressNextBKeyUp = false;
+        isKeyBDown = false;
+        syncBCreateState();
+        return;
+      }
+      const heldMs = bDownAt > 0 ? (Date.now() - bDownAt) : 0;
+      isKeyBDown = false;
+      if (bUsedWhileHeld || heldMs >= 450) {
+        bArmed = false;
+        bUsedWhileHeld = false;
+        bDownAt = 0;
+      }
       syncBCreateState();
     }
     if (e.target && e.target.closest && e.target.closest('aside [role="slider"]')) {
@@ -3041,7 +3228,10 @@
   }, true);
 
   window.addEventListener('blur', () => {
+    isKeyBDown = false;
+    suppressNextBKeyUp = false;
     activeLidarLeftPress = null;
+    activeCam2DLeftPress = null;
     stopOneMouseRepeat();
     if (loupeInteraction) {
       loupeInteraction = null;
@@ -3051,10 +3241,13 @@
         loupeLensEl.style.cursor = 'grab';
       }
     }
-    bHeld = false;
     if (activeReviewDraw) {
       if (activeReviewDraw.previewRect) activeReviewDraw.previewRect.remove();
       activeReviewDraw = null;
+    }
+    if (active2DBboxDraw) {
+      if (active2DBboxDraw.previewRect) active2DBboxDraw.previewRect.remove();
+      active2DBboxDraw = null;
     }
     if (activeReviewEdit) {
       if (activeReviewEdit.previewRect) activeReviewEdit.previewRect.remove();
@@ -3108,7 +3301,7 @@
     if (isMarqueeTrigger) {
       e.stopImmediatePropagation();
       e.preventDefault();
-      if (bHeld) cancelBCreate();
+      if (bArmed || isKeyBDown) cancelBCreate();
       activeMarqueeDrag = {
         pointerId: e.pointerId,
         canvas: target,
@@ -3123,11 +3316,11 @@
       return;
     }
 
-    // Hold B/b + Left Drag on Camera to create Review BBox
+    // B/b + Left Drag on Camera to create Review BBox (Hold or Tap B -> Drag)
     const revSpec = getArmedReviewDrawSpec();
     if (
       opts.bClickCreate &&
-      bHeld &&
+      (isKeyBDown || bArmed) &&
       revSpec &&
       !e.ctrlKey &&
       !e.altKey &&
@@ -3139,6 +3332,7 @@
         if (startPt) {
           e.stopImmediatePropagation();
           e.preventDefault();
+          if (isKeyBDown) bUsedWhileHeld = true;
           const previewRect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
           previewRect.setAttribute('class', 'cvc-rev-draw-preview');
           previewRect.setAttribute('data-cvc-injected', '1');
@@ -3169,13 +3363,60 @@
       }
     }
 
-    // Auto-unlock Edit after creating a cuboid via Hold B + Left Click or Shift + Left Click
+    // B/b + Left Click / Drag on 2D BOX Camera view to create 2D BBox for selected object
+    if (
+      opts.bClickCreate &&
+      (isKeyBDown || bArmed) &&
+      !revSpec &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      !e.metaKey &&
+      document.documentElement.dataset.cvcSelectedCount === '1'
+    ) {
+      const camInfo = getCameraTileSvgInfo(target);
+      if (camInfo && isTileIn2DBoxMode(camInfo.tileEl)) {
+        const startPt = clientToSvgImageCoords(camInfo.svg, e.clientX, e.clientY, camInfo.imgW, camInfo.imgH);
+        if (startPt) {
+          e.stopImmediatePropagation();
+          e.preventDefault();
+          if (isKeyBDown) bUsedWhileHeld = true;
+          const previewRect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+          previewRect.setAttribute('class', 'cvc-2dbox-draw-preview');
+          previewRect.setAttribute('data-cvc-injected', '1');
+          previewRect.setAttribute('x', String(startPt[0]));
+          previewRect.setAttribute('y', String(startPt[1]));
+          previewRect.setAttribute('width', '0');
+          previewRect.setAttribute('height', '0');
+          previewRect.setAttribute('fill', 'rgba(56, 189, 248, 0.16)');
+          previewRect.setAttribute('stroke', '#38bdf8');
+          previewRect.setAttribute('stroke-width', '2');
+          previewRect.setAttribute('stroke-dasharray', '8 5');
+          previewRect.setAttribute('vector-effect', 'non-scaling-stroke');
+          previewRect.style.pointerEvents = 'none';
+          camInfo.svg.appendChild(previewRect);
+          active2DBboxDraw = {
+            pointerId: e.pointerId,
+            svg: camInfo.svg,
+            cameraName: camInfo.cameraName,
+            imgW: camInfo.imgW,
+            imgH: camInfo.imgH,
+            start: startPt,
+            cur: startPt,
+            previewRect,
+          };
+          return;
+        }
+      }
+    }
+
+    // Auto-unlock Edit after creating a cuboid via B + Left Click or Shift + Left Click
     const isBCreateAttempt = Boolean(
       opts.bClickCreate
-      && (bHeld || document.documentElement.dataset.cvcBCreating === String(e.pointerId))
+      && (isKeyBDown || bArmed || document.documentElement.dataset.cvcBCreating === String(e.pointerId))
       && !isIn2DBoxMode()
     );
     if (isLidar3DCanvas(target) && !e.ctrlKey && !e.altKey && !e.metaKey && (isBCreateAttempt || e.shiftKey)) {
+      if (isBCreateAttempt && isKeyBDown) bUsedWhileHeld = true;
       pendingCreateUnlockPointerId = e.pointerId;
       return;
     }
@@ -3257,6 +3498,9 @@
       if (isLidar3DCanvas(target)) {
         activeLidarLeftPress = { pointerId: e.pointerId, canvas: target };
       }
+      if (isCamera2DBboxRect(target)) {
+        activeCam2DLeftPress = { pointerId: e.pointerId, target };
+      }
       return;
     }
 
@@ -3287,6 +3531,7 @@
     if (isCamera2DBboxRect(target)) {
       if (isSameSpotSecondClick('cam2d', e.clientX, e.clientY)) {
         unlockEdit();
+        activeCam2DLeftPress = { pointerId: e.pointerId, target };
         suppressNextCamDblClickUntil = Date.now() + 280;
         return;
       }
@@ -3357,6 +3602,24 @@
         activeReviewDraw.previewRect.setAttribute('y', String(y1));
         activeReviewDraw.previewRect.setAttribute('width', String(Math.max(0, x2 - x1)));
         activeReviewDraw.previewRect.setAttribute('height', String(Math.max(0, y2 - y1)));
+      }
+      return;
+    }
+
+    if (active2DBboxDraw && e.pointerId === active2DBboxDraw.pointerId) {
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      const pt = clientToSvgImageCoords(active2DBboxDraw.svg, e.clientX, e.clientY, active2DBboxDraw.imgW, active2DBboxDraw.imgH);
+      if (pt) {
+        active2DBboxDraw.cur = pt;
+        const x1 = Math.min(active2DBboxDraw.start[0], pt[0]);
+        const y1 = Math.min(active2DBboxDraw.start[1], pt[1]);
+        const x2 = Math.max(active2DBboxDraw.start[0], pt[0]);
+        const y2 = Math.max(active2DBboxDraw.start[1], pt[1]);
+        active2DBboxDraw.previewRect.setAttribute('x', String(x1));
+        active2DBboxDraw.previewRect.setAttribute('y', String(y1));
+        active2DBboxDraw.previewRect.setAttribute('width', String(Math.max(0, x2 - x1)));
+        active2DBboxDraw.previewRect.setAttribute('height', String(Math.max(0, y2 - y1)));
       }
       return;
     }
@@ -3498,6 +3761,50 @@
         }));
         if (opts.doubleClickEdit) unlockEdit();
       }
+      if (bArmed && !isKeyBDown) {
+        bArmed = false;
+        bUsedWhileHeld = false;
+        bDownAt = 0;
+        syncBCreateState();
+      }
+      loupeCloneDirty = true;
+      if (loupeOpen && opts.cameraLoupe) {
+        scheduleLoupeUpdate();
+      }
+      return;
+    }
+
+    if (active2DBboxDraw && e.pointerId === active2DBboxDraw.pointerId) {
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      const draw = active2DBboxDraw;
+      active2DBboxDraw = null;
+      if (draw.previewRect) draw.previewRect.remove();
+      if (e.type === 'pointerup') {
+        let x1 = Math.min(draw.start[0], draw.cur[0]);
+        let y1 = Math.min(draw.start[1], draw.cur[1]);
+        let x2 = Math.max(draw.start[0], draw.cur[0]);
+        let y2 = Math.max(draw.start[1], draw.cur[1]);
+        if ((x2 - x1) < 4 || (y2 - y1) < 4) {
+          const halfW = Math.min(70, draw.imgW * 0.06);
+          const halfH = Math.min(50, draw.imgH * 0.06);
+          x1 = Math.max(0, draw.start[0] - halfW);
+          y1 = Math.max(0, draw.start[1] - halfH);
+          x2 = Math.min(draw.imgW, draw.start[0] + halfW);
+          y2 = Math.min(draw.imgH, draw.start[1] + halfH);
+        }
+        ensureMainHookLoaded();
+        window.dispatchEvent(new CustomEvent('cvc-create-camera-2d-bbox', {
+          detail: { cameraName: draw.cameraName, bbox: [x1, y1, x2, y2] },
+        }));
+        if (opts.doubleClickEdit) unlockEdit();
+      }
+      if (bArmed && !isKeyBDown) {
+        bArmed = false;
+        bUsedWhileHeld = false;
+        bDownAt = 0;
+        syncBCreateState();
+      }
       loupeCloneDirty = true;
       if (loupeOpen && opts.cameraLoupe) {
         scheduleLoupeUpdate();
@@ -3551,6 +3858,9 @@
     if (activeLidarLeftPress && e.pointerId === activeLidarLeftPress.pointerId) {
       activeLidarLeftPress = null;
     }
+    if (activeCam2DLeftPress && e.pointerId === activeCam2DLeftPress.pointerId) {
+      activeCam2DLeftPress = null;
+    }
 
     if (e.target && e.target.closest && e.target.closest('aside [role="slider"]')) {
       setTimeout(captureZSliderFromSettings, 40);
@@ -3572,6 +3882,17 @@
         e.stopImmediatePropagation();
         e.preventDefault();
       }
+    }
+
+    if (bArmed && !isKeyBDown && (document.documentElement.dataset.cvcBCreating === String(e.pointerId) || isLidar3DCanvas(e.target))) {
+      queueMicrotask(() => {
+        if (!isKeyBDown) {
+          bArmed = false;
+          bUsedWhileHeld = false;
+          bDownAt = 0;
+          syncBCreateState();
+        }
+      });
     }
   }
 
@@ -4301,7 +4622,7 @@
       renderUnifyUndoUI();
     }
     if (editUnlocked) renderReviewEditOverlays();
-    if (opts.oneMouseMode && oneMouseSelectedCount === 1) {
+    if (opts.oneMouseMode && editUnlocked && oneMouseSelectedCount === 1) {
       requestOneMouseRect();
     }
     repositionMarqueePill();

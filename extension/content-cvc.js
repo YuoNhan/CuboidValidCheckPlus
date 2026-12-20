@@ -4,7 +4,7 @@
   if (window.__CVC_WEB_BRIDGE_LOADED__) return;
   window.__CVC_WEB_BRIDGE_LOADED__ = true;
 
-  const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.0.39';
+  const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.0.43';
   const ALLOWED_ACTIONS = new Set(['list_ado_tabs', 'open_sequence', 'focus_ado_tab', 'jump_to_object', 'sync_frame_filters', 'sync_hud_layout']);
   document.documentElement.dataset.cvcAdoBridge = EXT_VERSION;
 

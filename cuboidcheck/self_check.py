@@ -933,7 +933,7 @@ def check_audit_regressions():
         + adv_pipe_res["addition"]["error_count"]
     )
 
-    # 10. Extension filtered-frame banner, size adjuster, marquee select, toast, merged frame nav, Review HUD & v1.0.39 consistency
+    # 10. Extension filtered-frame banner, size adjuster, marquee select, toast, merged frame nav, Review HUD & v1.0.43 consistency
     simplify_src = (EXT_DIR / "ado-simplify.js").read_text(encoding="utf-8")
     main_hook_src = (EXT_DIR / "ado-main-hook.js").read_text(encoding="utf-8")
     better_src = (EXT_DIR / "ado-better.js").read_text(encoding="utf-8")
@@ -985,6 +985,8 @@ def check_audit_regressions():
         "cvcPcdObjectIds",
         "cvcFocusGuardHooked",
         "curSel.length === 1 && curSel[0] === id",
+        "cvc-create-camera-2d-bbox",
+        "d.kind === 'pitch' || d.kind === 'roll'",
     ):
         assert tok in main_hook_src, f"Missing {tok} in ado-main-hook.js"
     for tok in (
@@ -994,10 +996,21 @@ def check_audit_regressions():
         "cvc-edit-pill-close",
         "cvc-edit-pill-sep",
         "cvc-review-add-box",
+        "cvc-review-remove",
+        'g:has(> text[dominant-baseline="central"])',
+        "activeCam2DLeftPress",
+        "isDispatching2DBoxDelete",
         "cvc-select-camera-2d-bbox",
+        "cvc-create-camera-2d-bbox",
+        "active2DBboxDraw",
+        "isTileIn2DBoxMode",
         "data-cvc-rev-editor",
         "cvc-rev-draw-preview",
         "cvc-onemouse-pad",
+        "cvc-om-trow",
+        "Pitch \\u2212 (T)",
+        "Roll + (H)",
+        "!opts.oneMouseMode || !editUnlocked",
         "cvc-onemouse-handles",
         "cvc-om-handle",
         "cvc-cam-loupe",
@@ -1015,9 +1028,11 @@ def check_audit_regressions():
         "cameraLoupe",
         "pcdObjectIds",
         "cvc-pcd-ids-refresh",
-        "bHeld",
+        "isKeyBDown",
+        "bArmed",
+        "bUsedWhileHeld",
         "loupeCloneDirty",
-        "Hold B + Click: Create Cuboid",
+        "B Create · Click LiDAR (Esc)",
     ):
         assert tok in better_src, f"Missing {tok} in ado-better.js"
     for tok in (
@@ -1041,6 +1056,8 @@ def check_audit_regressions():
         assert tok in popup_html and tok in popup_src, f"Missing {tok} in popup"
     assert "oneMouseOpacity" in popup_src and "loupeRadius" in popup_src and "pcdObjectIds" in popup_src
     assert "Floating Camera Magnifier" in popup_html
+    for tok in ("accEditor", "accCamera", "accWorkflow", "accBatch"):
+        assert tok in popup_html, f"Missing {tok} in popup.html"
 
     # /api/hud_layout persistence + cross-origin guard (restoring original file)
     hud_path = srv.HUD_LAYOUT_PATH
@@ -1074,8 +1091,8 @@ def check_audit_regressions():
             hud_path.unlink()
 
     manifest = json.loads((EXT_DIR / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "1.0.39"
-    assert "HOOK_VER = '1.0.39'" in main_hook_src
+    assert manifest["version"] == "1.0.43"
+    assert "HOOK_VER = '1.0.43'" in main_hook_src
 
     # 11. Heading / Auto-Fix regressions: Euler<->Quat round-trip, ego-drift parallel exemption,
     # mixed L>W swap + parallel Auto-Fix, and roll/pitch already-optimal discrete yaw guard

@@ -180,24 +180,44 @@
       loupeRadValEl.textContent = `${clampLoupeRadius(betterOpts.loupeRadius)}px`;
     }
 
-    const activeCount = [
-      betterOpts.smartFocus,
-      betterOpts.bClickCreate,
+    const setGroupBadge = (id, vals) => {
+      const el = $(id);
+      if (!el) return;
+      const on = vals.filter(Boolean).length;
+      el.textContent = on > 0 ? `${on}/${vals.length}` : 'OFF';
+      el.classList.toggle('badge-on', on > 0);
+      el.classList.toggle('badge-off', on === 0);
+    };
+    const editorVals = [
       betterOpts.doubleClickEdit,
-      betterOpts.savedZFilter,
-      betterOpts.smartFrameSelect,
-      betterOpts.keepFocusOnSave,
-      betterOpts.simplifyEdit,
-      betterOpts.smartMinId,
-      betterOpts.dblRightClickPreview,
-      betterOpts.sizeUnifyUndo,
+      betterOpts.bClickCreate,
+      betterOpts.oneMouseMode,
       betterOpts.sizeWheelAdjust,
       betterOpts.marqueeSelect,
-      betterOpts.compactToast,
-      betterOpts.pcdObjectIds,
-      betterOpts.oneMouseMode,
+    ];
+    const cameraVals = [
+      betterOpts.smartFocus,
       betterOpts.cameraLoupe,
-    ].filter(Boolean).length;
+      betterOpts.pcdObjectIds,
+      betterOpts.savedZFilter,
+    ];
+    const workflowVals = [
+      betterOpts.simplifyEdit,
+      betterOpts.smartFrameSelect,
+      betterOpts.keepFocusOnSave,
+      betterOpts.smartMinId,
+      betterOpts.compactToast,
+    ];
+    const batchVals = [
+      betterOpts.dblRightClickPreview,
+      betterOpts.sizeUnifyUndo,
+    ];
+    setGroupBadge('badgeEditor', editorVals);
+    setGroupBadge('badgeCamera', cameraVals);
+    setGroupBadge('badgeWorkflow', workflowVals);
+    setGroupBadge('badgeBatch', batchVals);
+
+    const activeCount = [...editorVals, ...cameraVals, ...workflowVals, ...batchVals].filter(Boolean).length;
     const badgeEl = $('betterBadge');
     if (badgeEl) {
       badgeEl.textContent = activeCount > 0 ? `${activeCount}/16 ON` : 'OFF';
@@ -345,7 +365,7 @@
   document.addEventListener('DOMContentLoaded', () => {
     const verEl = $('extVersionLbl');
     if (verEl && chrome.runtime && chrome.runtime.getManifest) {
-      verEl.textContent = `v${chrome.runtime.getManifest().version || '1.0.39'}`;
+      verEl.textContent = `v${chrome.runtime.getManifest().version || '1.0.43'}`;
     }
 
     wireAccordions();

@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const HOOK_VER = '1.0.39';
+  const HOOK_VER = '1.0.43';
   if (window.__CVC_ADO_MAIN_HOOK_VER__ === HOOK_VER) return;
   if (typeof window.__CVC_ADO_MAIN_HOOK_CLEANUP__ === 'function') {
     try { window.__CVC_ADO_MAIN_HOOK_CLEANUP__(); } catch {}
@@ -2582,6 +2582,84 @@
     }
   }, listenOpts(false));
 
+  window.addEventListener('cvc-create-camera-2d-bbox', (ev) => {
+    const d = (ev && ev.detail) || {};
+    const requestedCam = String(d.cameraName || '').trim().toLowerCase();
+    const rawBox = d.bbox;
+    if (!requestedCam || !Array.isArray(rawBox) || rawBox.length < 4) return;
+    const x1 = Number(rawBox[0]);
+    const y1 = Number(rawBox[1]);
+    const x2 = Number(rawBox[2]);
+    const y2 = Number(rawBox[3]);
+    if (![x1, y1, x2, y2].every(Number.isFinite) || !(x2 > x1 && y2 > y1)) return;
+
+    const eng = hookedEngine || findLidarEngine();
+    const ds = findDatasetStoreState();
+    if (!eng || eng.state === 'disposed' || !eng.annotationStore || !eng.selectionStore) return;
+    if (!ds || typeof ds.patchObjectCamera !== 'function') return;
+
+    try {
+      const selIds = readSelectedIds(eng.selectionStore);
+      if (selIds.length !== 1) return;
+      const item = typeof eng.annotationStore.getById === 'function' ? eng.annotationStore.getById(selIds[0]) : null;
+      if (!item) return;
+
+      let tid = item.meta && item.meta.tracking_id;
+      const objList = ds.annotation && Array.isArray(ds.annotation.object_list) ? ds.annotation.object_list : [];
+      if (tid == null && typeof item.id === 'string') {
+        const m = /^ado-(\d+)$/.exec(item.id);
+        if (m) tid = Number(m[1]);
+      }
+      if (tid == null) return;
+
+      const dsObj = objList.find((o) => o && o.tracking_id === tid) || null;
+      const cams = (dsObj && Array.isArray(dsObj.cameras))
+        ? dsObj.cameras
+        : (item.meta && Array.isArray(item.meta.cameras) ? item.meta.cameras : []);
+      const camEntry = cams.find((c) => c && String(c.name || '').toLowerCase() === requestedCam);
+      if (!camEntry || !camEntry.name) return;
+
+      const camName = camEntry.name;
+      const nextPatch = {
+        bbox: [x1, y1, x2, y2],
+        is_decoupled_bounding_box: true,
+        is_hidden_forcibly: false,
+      };
+      const prevPatch = {
+        bbox: Array.isArray(camEntry.bbox) ? camEntry.bbox.slice(0, 4) : null,
+        is_decoupled_bounding_box: Boolean(camEntry.is_decoupled_bounding_box),
+        is_hidden_forcibly: Boolean(camEntry.is_hidden_forcibly),
+      };
+
+      const applyCameraPatch = (patch) => {
+        const liveDs = findDatasetStoreState() || ds;
+        if (liveDs && typeof liveDs.patchObjectCamera === 'function') {
+          liveDs.patchObjectCamera(tid, camName, patch);
+        }
+        if (typeof eng.annotationStore.getById === 'function' && typeof eng.annotationStore.update === 'function') {
+          const liveItem = eng.annotationStore.getById(item.id);
+          const curMeta = liveItem && liveItem.meta;
+          if (liveItem && curMeta && Array.isArray(curMeta.cameras)) {
+            const nextCams = curMeta.cameras.map((c) => (c && c.name === camName ? { ...c, ...patch } : c));
+            eng.annotationStore.update(liveItem.id, { meta: { ...curMeta, cameras: nextCams } });
+          }
+        }
+        scheduleEmitSimplifyState();
+      };
+
+      if (eng.history && typeof eng.history.push === 'function') {
+        eng.history.push({
+          do: () => applyCameraPatch(nextPatch),
+          undo: () => applyCameraPatch(prevPatch),
+        });
+      } else {
+        applyCameraPatch(nextPatch);
+      }
+    } catch {
+      // ignore 2D bbox create error
+    }
+  }, listenOpts(false));
+
   window.addEventListener('cvc-select-camera-2d-bbox', (ev) => {
     const d = (ev && ev.detail) || {};
     const cx = Number(d.clientX);
@@ -3105,10 +3183,10 @@
           op = { kind: 'translateWorld', delta: vec };
         }
       }
-    } else if (d.kind === 'yaw') {
+    } else if (d.kind === 'yaw' || d.kind === 'pitch' || d.kind === 'roll') {
       const rad = Number(d.deltaRad);
       if (Number.isFinite(rad) && rad !== 0) {
-        op = { kind: 'yaw', deltaRad: rad };
+        op = { kind: d.kind, deltaRad: rad };
       }
     }
     if (!op) return;

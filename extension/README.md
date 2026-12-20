@@ -1,4 +1,4 @@
-# Cuboid Check+ ADO Bridge (Vivaldi Extension `v1.0.39`)
+# Cuboid Check+ ADO Bridge (Vivaldi Extension `v1.0.43`)
 
 Browser bridge connecting **Cuboid & Ratio Validation Check+** (`http://127.0.0.1:5050`) with **`https://ado.treed.ai/`** tabs inside **Vivaldi** (supports Tab Stacks, Workspaces, multiple windows, and MV3 service-worker sleep persistence via `chrome.storage.session`).
 
@@ -31,13 +31,14 @@ Browser bridge connecting **Cuboid & Ratio Validation Check+** (`http://127.0.0.
 
 ---
 
-## Popup Controls (`Make Features Better` & `360° Strip`)
+## Popup Controls (Grouped: `Editor & Creation`, `Camera & View`, `Workflow & HUD`, `Batch Preview (M)`, `360°`)
 
-- **Make Features Better** *(enabled by default unless noted)*:
+- **Editor & Creation** / **Camera & View** / **Workflow & HUD** / **Batch Preview (M)** *(enabled by default unless noted)*:
+  - **One Mouse Cuboid Nudge Pad**: Active only while **Editor is ON** (`editUnlocked`) with 1 cuboid selected — 4 edge arrows + 2 front-corner yaw handles + slim micro-pad with `Z±`, `±90°`, **Pitch/Roll tilt (`T`/`G`/`Y`/`H`)**, angle step (`0.5°/1°/5°`), and move step.
   - **Smart Focus Selected Object**: One-shot zoom/focus without resetting camera & PCD views on toggle off, fixes native camera zoom/pan position drift, resolves live cuboid coordinates after moves (never snapping back to stale pre-move location), and resets held/zoomed state across frame changes.
-  - **Hold `B` + Left Click Create / Review**: Hold `B`/`b` + Left Click on 3D LiDAR to create a cuboid (unlocks edit immediately), or Hold `B`/`b` + Left Drag on Camera to draw a Review bbox.
+  - **`B` + Left Click Create / 2D BBox / Review**: Hold `B` or Tap `B` + Left Click/Drag to create a 3D Cuboid (LiDAR), decoupled 2D BBox (camera in `2D BOX` mode, undoable with `Ctrl+Z`), or Review bbox (unlocks edit immediately).
   - **Floating Camera Magnifier**: Draggable floating icon — click to open the circular lens, drag over any camera tile to inspect, scroll to zoom (`1.5×–20×`), drag the rim edge to resize (`70–220px`), and click `×` on the upper-right rim to minimize.
-  - **Double-Click Move / Resize + Reverse Delete**: Requires double-click at the same spot before moving/resizing a cuboid or 2D bbox; supports Left Click + `Shift`/`B` reverse delete when unlocked.
+  - **Double-Click Move / Resize + Reverse Delete**: Requires double-click at the same spot before moving/resizing a cuboid, 2D bbox, or review bbox; hides the native review box corner `×` and supports Left Click + `Shift`/`B` reverse delete across **Cuboid, 2D BBox, and Review BBox** when unlocked.
   - **Saved Height Filter**: Remembers and restores Height (`Z`) Range settings across frames.
   - **Smart Frame Selection**: Preserves selection across frames only when the same `tracking_id` exists.
   - **Keep Focus on Save**: Keeps the active cuboid focused after saving a frame.

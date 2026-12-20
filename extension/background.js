@@ -11,7 +11,7 @@ const SESSION_META_KEY = 'cvc_opened_meta_by_tab';
 const SESSION_CAM360_ENABLED_KEY = 'cvc_cam360_enabled';
 const FRAME_FILTERS_STORAGE_KEY = 'cvc_applied_frame_filters';
 const HUD_LAYOUT_STORAGE_KEY = 'cvc_simplify_hud_layout';
-const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.0.39';
+const EXT_VERSION = (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.0.43';
 
 function normalizeHudLayout(raw) {
   const o = raw && typeof raw === 'object' ? raw : {};
